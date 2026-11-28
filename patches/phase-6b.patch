@@ -1,0 +1,201 @@
+diff --git a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+index 1a81cde..838b356 100644
+--- a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
++++ b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+@@ -6,6 +6,7 @@ import android.graphics.Bitmap
+ import android.graphics.BitmapFactory
+ import android.media.MediaMetadataRetriever
+ import android.net.Uri
++import android.os.Build
+ import android.provider.DocumentsContract
+ import android.provider.MediaStore
+ import androidx.documentfile.provider.DocumentFile
+@@ -34,6 +35,19 @@ import java.nio.charset.StandardCharsets
+ import java.security.MessageDigest
+ import java.util.Locale
+ 
++/**
++ * MediaStore directories that hold music and system sounds rather than audiobooks.
++ * The scan groups every .mp3 by folder, so without this the Music directory becomes
++ * an audiobook and shows up in Studio's "continue" rows.
++ */
++private val MUSIC_DIRECTORIES = listOf(
++    "Music/",
++    "Ringtones/",
++    "Alarms/",
++    "Notifications/",
++    "Podcasts/"
++)
++
+ class AudiobookRepository(
+     private val context: Context,
+     private val audiobookDao: AudiobookDao,
+@@ -391,11 +405,20 @@ class AudiobookRepository(
+         fromAudioCollection: Boolean,
+         out: MutableList<MediaStoreAudioCandidate>
+     ) {
+-        val projection = arrayOf(
+-            MediaStore.MediaColumns._ID,
+-            MediaStore.MediaColumns.DISPLAY_NAME,
+-            MediaStore.MediaColumns.SIZE
+-        )
++        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            arrayOf(
++                MediaStore.MediaColumns._ID,
++                MediaStore.MediaColumns.DISPLAY_NAME,
++                MediaStore.MediaColumns.SIZE,
++                MediaStore.MediaColumns.RELATIVE_PATH
++            )
++        } else {
++            arrayOf(
++                MediaStore.MediaColumns._ID,
++                MediaStore.MediaColumns.DISPLAY_NAME,
++                MediaStore.MediaColumns.SIZE
++            )
++        }
+         val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR " +
+             "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+         val selectionArgs = arrayOf("%.m4b", "%.mp3")
+@@ -407,11 +430,21 @@ class AudiobookRepository(
+                     val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                     val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                     val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
++                    val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                     while (cursor.moveToNext()) {
+                         val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
+                         val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                         val lower = name.lowercase(Locale.ROOT)
+                         if (!lower.endsWith(".m4b") && !lower.endsWith(".mp3")) continue
++                        // Music, ringtones and alarm sounds are audio files too, and the
++                        // scan groups every .mp3 by its folder — which turned the user's
++                        // Music directory into an audiobook. Skip those directories.
++                        if (relIdx >= 0) {
++                            val relative = cursor.getString(relIdx).orEmpty()
++                            if (MUSIC_DIRECTORIES.any { relative.startsWith(it, ignoreCase = true) }) {
++                                continue
++                            }
++                        }
+                         val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else -1L
+                         out.add(
+                             MediaStoreAudioCandidate(
+@@ -431,7 +464,7 @@ class AudiobookRepository(
+      * unreadable volume, missing permission, provider error — returns false so the
+      * row survives.
+      */
+-    private fun isFolderProvablyGone(folderKey: String): Boolean {
++    fun isFolderProvablyGone(folderKey: String): Boolean {
+         if (!folderKey.startsWith("folder://")) return false
+         val target = folderKey.removePrefix("folder://")
+ 
+diff --git a/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt b/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
+index b55c5f3..bd4f072 100644
+--- a/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
+@@ -87,10 +87,11 @@ import com.example.export.M4bCompileRequest
+ import com.example.export.M4bCompileService
+ import com.example.export.M4bCompileStateHolder
+ import com.example.ui.AudiobooksViewModel
++import java.io.File
++import java.util.Locale
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+-import java.io.File
+ 
+ @OptIn(ExperimentalMaterial3Api::class)
+ @Composable
+@@ -108,6 +109,22 @@ fun M4bBuilderScreen(
+     val compileState by M4bCompileStateHolder.state.collectAsStateWithLifecycle()
+     val savedFolders by app.preferencesRepository.savedExportFolders.collectAsStateWithLifecycle(emptyList())
+ 
++    // "Continue from an export" (S14). Derived from indexed folder audiobooks, in the
++    // order observeAllAudiobooks already returns — played first, newest within each
++    // group — so a folder cannot sit in a different position here than in Listen.
++    // Music directories are skipped: the scan used to register them as audiobooks.
++    val continueRows = remember(audiobooks) {
++        audiobooks.filter { audiobook ->
++            if (!audiobook.isFolderAudiobook) return@filter false
++            // chapterCount is coerceAtLeast(1) everywhere, so count the real files.
++            val files = SyncAlignmentSerializer.decodeChapterFiles(audiobook.chapterFilesJson)
++            if (files.size <= 1) return@filter false
++            val key = audiobook.folderUri ?: audiobook.fileUri
++            if (isUnderMusicDirectory(key)) return@filter false
++            !app.audiobookRepository.isFolderProvablyGone(audiobook.fileUri)
++        }.take(3)
++    }
++
+     val mp3FolderBooks = remember(audiobooks) {
+         audiobooks.filter { it.isFolderAudiobook }
+     }
+@@ -231,6 +248,60 @@ fun M4bBuilderScreen(
+                 .padding(paddingValues)
+                 .navigationBarsPadding()
+         ) {
++            if (continueRows.isNotEmpty()) {
++                item {
++                    Text(
++                        text = "Continue",
++                        style = MaterialTheme.typography.titleSmall,
++                        color = MaterialTheme.colorScheme.primary,
++                        modifier = Modifier.testTag("continue_section_header")
++                    )
++                }
++                items(continueRows, key = { "continue_${it.id}" }) { audiobook ->
++                    val fileCount = remember(audiobook.chapterFilesJson) {
++                        SyncAlignmentSerializer.decodeChapterFiles(audiobook.chapterFilesJson).size
++                    }
++                    Card(
++                        colors = CardDefaults.cardColors(
++                            containerColor = MaterialTheme.colorScheme.surfaceContainer
++                        ),
++                        shape = RoundedCornerShape(14.dp),
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .testTag("continue_row_${audiobook.id}")
++                    ) {
++                        Row(
++                            modifier = Modifier.padding(12.dp),
++                            verticalAlignment = Alignment.CenterVertically
++                        ) {
++                            Column(modifier = Modifier.weight(1f)) {
++                                Text(
++                                    text = audiobook.title,
++                                    style = MaterialTheme.typography.titleSmall,
++                                    maxLines = 2,
++                                    overflow = TextOverflow.Ellipsis
++                                )
++                                Text(
++                                    text = "$fileCount chapters · " + if (audiobook.sourceEpubKey != null) {
++                                        "Continue from an export"
++                                    } else {
++                                        "Continue building"
++                                    },
++                                    style = MaterialTheme.typography.bodySmall,
++                                    color = MaterialTheme.colorScheme.onSurfaceVariant
++                                )
++                            }
++                            TextButton(
++                                onClick = { activeCompileTarget = seedFromAudiobookEntity(audiobook) },
++                                modifier = Modifier.testTag("continue_build_${audiobook.id}")
++                            ) {
++                                Text("Build")
++                            }
++                        }
++                    }
++                }
++            }
++
+             if (compileState.isRunning || compileState.isCompleted || compileState.errorMessage != null) {
+                 item {
+                     Card(
+@@ -819,3 +890,10 @@ fun CompileMp3sToM4bDialog(
+         }
+     )
+ }
++
++/** True when a folder key points into a MediaStore music or system-sound directory. */
++private fun isUnderMusicDirectory(folderKey: String): Boolean {
++    val decoded = runCatching { Uri.decode(folderKey) }.getOrDefault(folderKey).lowercase(Locale.ROOT)
++    return listOf("/music/", "/ringtones/", "/alarms/", "/notifications/", "/podcasts/")
++        .any { decoded.contains(it) }
++}
