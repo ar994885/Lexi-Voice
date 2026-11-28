@@ -150,6 +150,7 @@ fun ReaderScreen(
     onOpenPronunciationRules: (Long) -> Unit = {},
     onOpenAudiobook: (Long) -> Unit = {},
     onOpenBookDetails: (Long) -> Unit = {},
+    onExportEditedBook: (Long) -> Unit = {},
     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -1100,21 +1101,7 @@ fun ReaderScreen(
                     modifier = Modifier
                         .clickable {
                             showMoreMenu = false
-                            if (uiState.book == null) return@clickable
-                            // Metadata first: the dialog feeds the export, and
-                            // cancelling it leaves the original untouched.
-                            pendingExportMetadata = null
-                            val openBook = uiState.book
-                            if (openBook != null) {
-                                metadataDraft = ReaderMetadataDraft(
-                                    title = openBook.title,
-                                    author = openBook.author,
-                                    language = openBook.language
-                                )
-                            }
-                            pickedCoverBytes = null
-                            pickedCoverMime = null
-                            showReaderMetadataDialog = true
+                            onExportEditedBook(bookId)
                         }
                         .testTag("reader_export_edited_epub_button")
                 )

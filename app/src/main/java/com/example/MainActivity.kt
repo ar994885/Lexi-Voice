@@ -422,6 +422,11 @@ private fun LexiVoiceAppRoot(
                                 launchSingleTop = true
                             }
                         },
+                        onExportEditedBook = { id ->
+                            navController.navigate(Routes.exportEpubRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
                         onOpenAudiobook = { id ->
                             forceReadAlongTrigger = System.currentTimeMillis()
                             navController.navigate(Routes.m4bPlayerRoute(id)) {
@@ -437,6 +442,11 @@ private fun LexiVoiceAppRoot(
                                 isDirectPath = book.isDirectPath,
                                 coverPath = book.coverPath
                             )
+                        },
+                        onExportEditedBook = { id ->
+                            navController.navigate(Routes.exportEpubRoute(id)) {
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }

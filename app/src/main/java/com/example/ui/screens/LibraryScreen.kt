@@ -74,10 +74,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -143,6 +141,7 @@ fun LibraryScreen(
     onOpenBookDetails: (Long) -> Unit = {},
     onOpenAudiobook: (Long) -> Unit = {},
     onCreateAudiobook: (BookEntity) -> Unit = {},
+    onExportEditedBook: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -180,7 +179,6 @@ fun LibraryScreen(
     var bookToDeleteConfirm by remember { mutableStateOf<BookEntity?>(null) }
     var showShelfPickerForBook by remember { mutableStateOf<BookEntity?>(null) }
     var shelfToDelete by remember { mutableStateOf<ShelfEntity?>(null) }
-    var pendingExportEpubBook by remember { mutableStateOf<BookEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -206,39 +204,6 @@ fun LibraryScreen(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) viewModel.addSafFolder(uri)
-    }
-
-    val exportEditedEpubLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/epub+zip")
-    ) { uri ->
-        val bookToExport = pendingExportEpubBook
-        pendingExportEpubBook = null
-        if (uri != null && bookToExport != null) {
-            scope.launch { snackbarHostState.showSnackbar("Exporting edited EPUB...") }
-            viewModel.exportEditedEpubForBook(bookToExport, uri) { result ->
-                scope.launch {
-                    if (result.success) {
-                        val snackResult = snackbarHostState.showSnackbar(
-                            message = "Saved edited EPUB (${result.processedChapters} chapter(s) updated)",
-                            actionLabel = "Import Copy to Library",
-                            duration = SnackbarDuration.Long
-                        )
-                        if (snackResult == SnackbarResult.ActionPerformed) {
-                            viewModel.importEditedCopyToLibrary(uri) { imported ->
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        if (imported != null) "Imported \"${imported.title}\" to Library"
-                                        else "Saved EPUB; could not auto-import copy"
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        snackbarHostState.showSnackbar(result.errorMessage ?: "EPUB export failed.")
-                    }
-                }
-            }
-        }
     }
 
     val singleEpubLauncher = rememberLauncherForActivityResult(
@@ -1003,9 +968,9 @@ fun LibraryScreen(
                     },
                     modifier = Modifier
                         .clickable {
-                            pendingExportEpubBook = actionBook
+                            val id = actionBook.id
                             selectedBookForAction = null
-                            exportEditedEpubLauncher.launch("${actionBook.title} (Edited).epub")
+                            onExportEditedBook(id)
                         }
                         .testTag("book_action_export_edited_epub")
                 )
