@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
@@ -33,6 +34,19 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
+
+/**
+ * MediaStore directories that hold music and system sounds rather than audiobooks.
+ * The scan groups every .mp3 by folder, so without this the Music directory becomes
+ * an audiobook and shows up in Studio's "continue" rows.
+ */
+private val MUSIC_DIRECTORIES = listOf(
+    "Music/",
+    "Ringtones/",
+    "Alarms/",
+    "Notifications/",
+    "Podcasts/"
+)
 
 class AudiobookRepository(
     private val context: Context,
@@ -391,11 +405,20 @@ class AudiobookRepository(
         fromAudioCollection: Boolean,
         out: MutableList<MediaStoreAudioCandidate>
     ) {
-        val projection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.SIZE
-        )
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.RELATIVE_PATH
+            )
+        } else {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE
+            )
+        }
         val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR " +
             "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
         val selectionArgs = arrayOf("%.m4b", "%.mp3")
@@ -407,11 +430,21 @@ class AudiobookRepository(
                     val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                     val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                     while (cursor.moveToNext()) {
                         val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
                         val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
                         val lower = name.lowercase(Locale.ROOT)
                         if (!lower.endsWith(".m4b") && !lower.endsWith(".mp3")) continue
+                        // Music, ringtones and alarm sounds are audio files too, and the
+                        // scan groups every .mp3 by its folder — which turned the user's
+                        // Music directory into an audiobook. Skip those directories.
+                        if (relIdx >= 0) {
+                            val relative = cursor.getString(relIdx).orEmpty()
+                            if (MUSIC_DIRECTORIES.any { relative.startsWith(it, ignoreCase = true) }) {
+                                continue
+                            }
+                        }
                         val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else -1L
                         out.add(
                             MediaStoreAudioCandidate(
@@ -431,7 +464,7 @@ class AudiobookRepository(
      * unreadable volume, missing permission, provider error — returns false so the
      * row survives.
      */
-    private fun isFolderProvablyGone(folderKey: String): Boolean {
+    fun isFolderProvablyGone(folderKey: String): Boolean {
         if (!folderKey.startsWith("folder://")) return false
         val target = folderKey.removePrefix("folder://")
 

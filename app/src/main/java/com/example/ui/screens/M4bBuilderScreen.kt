@@ -87,10 +87,11 @@ import com.example.export.M4bCompileRequest
 import com.example.export.M4bCompileService
 import com.example.export.M4bCompileStateHolder
 import com.example.ui.AudiobooksViewModel
+import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +108,22 @@ fun M4bBuilderScreen(
     val audiobooks by viewModel.audiobooks.collectAsStateWithLifecycle()
     val compileState by M4bCompileStateHolder.state.collectAsStateWithLifecycle()
     val savedFolders by app.preferencesRepository.savedExportFolders.collectAsStateWithLifecycle(emptyList())
+
+    // "Continue from an export" (S14). Derived from indexed folder audiobooks, in the
+    // order observeAllAudiobooks already returns — played first, newest within each
+    // group — so a folder cannot sit in a different position here than in Listen.
+    // Music directories are skipped: the scan used to register them as audiobooks.
+    val continueRows = remember(audiobooks) {
+        audiobooks.filter { audiobook ->
+            if (!audiobook.isFolderAudiobook) return@filter false
+            // chapterCount is coerceAtLeast(1) everywhere, so count the real files.
+            val files = SyncAlignmentSerializer.decodeChapterFiles(audiobook.chapterFilesJson)
+            if (files.size <= 1) return@filter false
+            val key = audiobook.folderUri ?: audiobook.fileUri
+            if (isUnderMusicDirectory(key)) return@filter false
+            !app.audiobookRepository.isFolderProvablyGone(audiobook.fileUri)
+        }.take(3)
+    }
 
     val mp3FolderBooks = remember(audiobooks) {
         audiobooks.filter { it.isFolderAudiobook }
@@ -231,6 +248,60 @@ fun M4bBuilderScreen(
                 .padding(paddingValues)
                 .navigationBarsPadding()
         ) {
+            if (continueRows.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Continue",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("continue_section_header")
+                    )
+                }
+                items(continueRows, key = { "continue_${it.id}" }) { audiobook ->
+                    val fileCount = remember(audiobook.chapterFilesJson) {
+                        SyncAlignmentSerializer.decodeChapterFiles(audiobook.chapterFilesJson).size
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("continue_row_${audiobook.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = audiobook.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$fileCount chapters · " + if (audiobook.sourceEpubKey != null) {
+                                        "Continue from an export"
+                                    } else {
+                                        "Continue building"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = { activeCompileTarget = seedFromAudiobookEntity(audiobook) },
+                                modifier = Modifier.testTag("continue_build_${audiobook.id}")
+                            ) {
+                                Text("Build")
+                            }
+                        }
+                    }
+                }
+            }
+
             if (compileState.isRunning || compileState.isCompleted || compileState.errorMessage != null) {
                 item {
                     Card(
@@ -818,4 +889,11 @@ fun CompileMp3sToM4bDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+/** True when a folder key points into a MediaStore music or system-sound directory. */
+private fun isUnderMusicDirectory(folderKey: String): Boolean {
+    val decoded = runCatching { Uri.decode(folderKey) }.getOrDefault(folderKey).lowercase(Locale.ROOT)
+    return listOf("/music/", "/ringtones/", "/alarms/", "/notifications/", "/podcasts/")
+        .any { decoded.contains(it) }
 }
