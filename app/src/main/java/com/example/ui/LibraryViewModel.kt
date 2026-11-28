@@ -292,6 +292,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Phase 2 — per-row Refresh in S16. Forwards the single-folder sync that already
+     * exists on the repository; no new query, no schema change.
+     */
+    fun syncFolder(folder: WatchedFolderEntity) {
+        viewModelScope.launch {
+            libraryRepo.syncSingleFolder(folder)
+        }
+    }
+
     fun commonStorageDirectories(): List<File> {
         val ext = Environment.getExternalStorageDirectory()
         return listOf(

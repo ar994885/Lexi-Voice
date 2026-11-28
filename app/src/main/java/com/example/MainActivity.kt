@@ -420,7 +420,6 @@ private fun LexiVoiceAppRoot(
                 composable(Routes.LIBRARY) {
                     LibraryScreen(
                         viewModel = libraryViewModel,
-                        onOpenDrawer = openMoreAction,
                         onOpenBook = { bookId ->
                             navController.navigate(Routes.readerRoute(bookId))
                         },
@@ -468,7 +467,6 @@ private fun LexiVoiceAppRoot(
                 composable(Routes.FOLDERS) {
                     FoldersAndPermissionsScreen(
                         viewModel = libraryViewModel,
-                        onOpenDrawer = openMoreAction,
                         onNavigateToSettings = { navigateTopLevel(Routes.SETTINGS) }
                     )
                 }
