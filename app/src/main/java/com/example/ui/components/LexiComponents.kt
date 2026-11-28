@@ -627,12 +627,13 @@ fun LexiStepHeader(
     totalSteps: Int,
     title: String,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    testTag: String = "lexi_step_header"
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("lexi_step_header"),
+            .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onBack, modifier = Modifier.testTag("lexi_step_back")) {
