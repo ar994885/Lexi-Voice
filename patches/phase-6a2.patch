@@ -1,0 +1,146 @@
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index 6ac26da..9cd0904 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -422,6 +422,11 @@ private fun LexiVoiceAppRoot(
+                                 launchSingleTop = true
+                             }
+                         },
++                        onExportEditedBook = { id ->
++                            navController.navigate(Routes.exportEpubRoute(id)) {
++                                launchSingleTop = true
++                            }
++                        },
+                         onOpenAudiobook = { id ->
+                             forceReadAlongTrigger = System.currentTimeMillis()
+                             navController.navigate(Routes.m4bPlayerRoute(id)) {
+@@ -437,6 +442,11 @@ private fun LexiVoiceAppRoot(
+                                 isDirectPath = book.isDirectPath,
+                                 coverPath = book.coverPath
+                             )
++                        },
++                        onExportEditedBook = { id ->
++                            navController.navigate(Routes.exportEpubRoute(id)) {
++                                launchSingleTop = true
++                            }
+                         }
+                     )
+                 }
+diff --git a/app/src/main/java/com/example/ui/screens/LibraryScreen.kt b/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+index 8254d96..a6c0449 100644
+--- a/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+@@ -74,10 +74,8 @@ import androidx.compose.material3.OutlinedButton
+ import androidx.compose.material3.OutlinedTextField
+ import androidx.compose.material3.RadioButton
+ import androidx.compose.material3.Scaffold
+-import androidx.compose.material3.SnackbarDuration
+ import androidx.compose.material3.SnackbarHost
+ import androidx.compose.material3.SnackbarHostState
+-import androidx.compose.material3.SnackbarResult
+ import androidx.compose.material3.Surface
+ import androidx.compose.material3.Switch
+ import androidx.compose.material3.Text
+@@ -143,6 +141,7 @@ fun LibraryScreen(
+     onOpenBookDetails: (Long) -> Unit = {},
+     onOpenAudiobook: (Long) -> Unit = {},
+     onCreateAudiobook: (BookEntity) -> Unit = {},
++    onExportEditedBook: (Long) -> Unit = {},
+     modifier: Modifier = Modifier
+ ) {
+     val context = LocalContext.current
+@@ -180,7 +179,6 @@ fun LibraryScreen(
+     var bookToDeleteConfirm by remember { mutableStateOf<BookEntity?>(null) }
+     var showShelfPickerForBook by remember { mutableStateOf<BookEntity?>(null) }
+     var shelfToDelete by remember { mutableStateOf<ShelfEntity?>(null) }
+-    var pendingExportEpubBook by remember { mutableStateOf<BookEntity?>(null) }
+     val snackbarHostState = remember { SnackbarHostState() }
+     val scope = rememberCoroutineScope()
+ 
+@@ -208,39 +206,6 @@ fun LibraryScreen(
+         if (uri != null) viewModel.addSafFolder(uri)
+     }
+ 
+-    val exportEditedEpubLauncher = rememberLauncherForActivityResult(
+-        contract = ActivityResultContracts.CreateDocument("application/epub+zip")
+-    ) { uri ->
+-        val bookToExport = pendingExportEpubBook
+-        pendingExportEpubBook = null
+-        if (uri != null && bookToExport != null) {
+-            scope.launch { snackbarHostState.showSnackbar("Exporting edited EPUB...") }
+-            viewModel.exportEditedEpubForBook(bookToExport, uri) { result ->
+-                scope.launch {
+-                    if (result.success) {
+-                        val snackResult = snackbarHostState.showSnackbar(
+-                            message = "Saved edited EPUB (${result.processedChapters} chapter(s) updated)",
+-                            actionLabel = "Import Copy to Library",
+-                            duration = SnackbarDuration.Long
+-                        )
+-                        if (snackResult == SnackbarResult.ActionPerformed) {
+-                            viewModel.importEditedCopyToLibrary(uri) { imported ->
+-                                scope.launch {
+-                                    snackbarHostState.showSnackbar(
+-                                        if (imported != null) "Imported \"${imported.title}\" to Library"
+-                                        else "Saved EPUB; could not auto-import copy"
+-                                    )
+-                                }
+-                            }
+-                        }
+-                    } else {
+-                        snackbarHostState.showSnackbar(result.errorMessage ?: "EPUB export failed.")
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+     val singleEpubLauncher = rememberLauncherForActivityResult(
+         contract = ActivityResultContracts.OpenDocument()
+     ) { uri ->
+@@ -1003,9 +968,9 @@ fun LibraryScreen(
+                     },
+                     modifier = Modifier
+                         .clickable {
+-                            pendingExportEpubBook = actionBook
++                            val id = actionBook.id
+                             selectedBookForAction = null
+-                            exportEditedEpubLauncher.launch("${actionBook.title} (Edited).epub")
++                            onExportEditedBook(id)
+                         }
+                         .testTag("book_action_export_edited_epub")
+                 )
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index 80062da..67e0fce 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -150,6 +150,7 @@ fun ReaderScreen(
+     onOpenPronunciationRules: (Long) -> Unit = {},
+     onOpenAudiobook: (Long) -> Unit = {},
+     onOpenBookDetails: (Long) -> Unit = {},
++    onExportEditedBook: (Long) -> Unit = {},
+     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit = {},
+     modifier: Modifier = Modifier
+ ) {
+@@ -1100,21 +1101,7 @@ fun ReaderScreen(
+                     modifier = Modifier
+                         .clickable {
+                             showMoreMenu = false
+-                            if (uiState.book == null) return@clickable
+-                            // Metadata first: the dialog feeds the export, and
+-                            // cancelling it leaves the original untouched.
+-                            pendingExportMetadata = null
+-                            val openBook = uiState.book
+-                            if (openBook != null) {
+-                                metadataDraft = ReaderMetadataDraft(
+-                                    title = openBook.title,
+-                                    author = openBook.author,
+-                                    language = openBook.language
+-                                )
+-                            }
+-                            pickedCoverBytes = null
+-                            pickedCoverMime = null
+-                            showReaderMetadataDialog = true
++                            onExportEditedBook(bookId)
+                         }
+                         .testTag("reader_export_edited_epub_button")
+                 )
