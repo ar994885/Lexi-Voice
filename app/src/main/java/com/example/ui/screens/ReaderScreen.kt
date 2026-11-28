@@ -976,7 +976,6 @@ fun ReaderScreen(
                     onJumpToPage = { pg -> targetPageTrigger = pg to System.nanoTime() },
                     onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
                     onOpenTypographySheet = { showAppearanceSheet = true },
-                    onOpenCustomThemeDialog = { showCustomThemeDialog = true },
                     onReadAloudClick = { triggerReadAloudAction() },
                     onOpenMore = { showMoreMenu = true }
                 )
@@ -1284,6 +1283,7 @@ fun ReaderScreen(
             readerSettings = readerSettings,
             onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
             onOpenCustomCssDialog = { showCustomCssDialog = true },
+            onOpenCustomThemeDialog = { showCustomThemeDialog = true },
             onPickCustomFont = { fontPickerLauncher.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/font-sfnt", "*/*")) },
             importedFonts = importedCustomFonts,
             onSelectImportedFont = { name -> viewModel.selectCustomFont(name) },

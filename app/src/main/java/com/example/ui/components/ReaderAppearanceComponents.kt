@@ -113,7 +113,6 @@ fun ReaderAppearanceBottomBar(
     onJumpToPage: (Int) -> Unit,
     onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onOpenTypographySheet: () -> Unit,
-    onOpenCustomThemeDialog: () -> Unit,
     onReadAloudClick: () -> Unit = {},
     onOpenMore: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -340,6 +339,7 @@ fun ReaderTypographySheet(
     readerSettings: ReaderSettings,
     onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onOpenCustomCssDialog: () -> Unit,
+    onOpenCustomThemeDialog: () -> Unit = {},
     onPickCustomFont: () -> Unit,
     importedFonts: List<String> = emptyList(),
     onSelectImportedFont: (String) -> Unit = {},
