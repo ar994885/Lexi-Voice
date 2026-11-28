@@ -1,0 +1,261 @@
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index 6aa1c0d..d6f8888 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -381,6 +381,14 @@ private fun LexiVoiceAppRoot(
+ 
+     val backStackEntry by navController.currentBackStackEntryAsState()
+     val currentRoute = backStackEntry?.destination?.route
++
++    // The reader hides the system bubble while it is in front. Keyed on the route rather
++    // than on the reader's composable, so a rotation neither flashes the bubble nor
++    // touches the hide the user may have chosen themselves.
++    val readerIsFront: Boolean = currentRoute == Routes.READER
++    LaunchedEffect(readerIsFront) {
++        FloatingOverlayController.setReaderActive(readerIsFront)
++    }
+     val showBottomBar = currentRoute == null || currentRoute !in BAR_HIDDEN_ROUTES
+ 
+     fun navigateTopLevel(route: String) {
+diff --git a/app/src/main/java/com/example/overlay/FloatingOverlayState.kt b/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
+index 60d393d..6a6145b 100644
+--- a/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
++++ b/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
+@@ -74,6 +74,12 @@ object OverlayStyleHelper {
+ data class FloatingOverlayConfig(
+     val isVisible: Boolean = false,
+     val isTemporarilyHidden: Boolean = false,
++    /**
++     * True while a screen that must not have the bubble over it (the reader) is in
++     * front. Kept separate from [isTemporarilyHidden] so that leaving such a screen
++     * cannot undo a hide the user chose for themselves.
++     */
++    val readerActive: Boolean = false,
+     val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE
+ )
+ 
+@@ -127,7 +133,7 @@ object FloatingOverlayController {
+                 FloatingOverlayState(
+                     isVisible = effectiveVisible,
+                     masterEnabled = appearance.masterEnabled,
+-                    isTemporarilyHidden = cfg.isTemporarilyHidden,
++                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+                     activeSource = UnifiedOverlaySource.AUDIOBOOK,
+                     isPlaying = m4b.isPlaying,
+                     displayText = text,
+@@ -147,7 +153,7 @@ object FloatingOverlayController {
+                 FloatingOverlayState(
+                     isVisible = effectiveVisible,
+                     masterEnabled = appearance.masterEnabled,
+-                    isTemporarilyHidden = cfg.isTemporarilyHidden,
++                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+                     activeSource = UnifiedOverlaySource.TTS,
+                     isPlaying = tts.isPlaying,
+                     displayText = text,
+@@ -162,7 +168,7 @@ object FloatingOverlayController {
+                 FloatingOverlayState(
+                     isVisible = effectiveVisible,
+                     masterEnabled = appearance.masterEnabled,
+-                    isTemporarilyHidden = cfg.isTemporarilyHidden,
++                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+                     activeSource = UnifiedOverlaySource.NONE,
+                     isPlaying = false,
+                     displayText = "Open an EPUB or Audiobook to play",
+@@ -232,6 +238,14 @@ object FloatingOverlayController {
+         }
+     }
+ 
++    /**
++     * The reader's own claim on the bubble. ORed with the user's setting, so it can hide
++     * the bubble while reading without being able to show one the user hid.
++     */
++    fun setReaderActive(active: Boolean) {
++        config.update { it.copy(readerActive = active) }
++    }
++
+     fun setTemporarilyHidden(hidden: Boolean) {
+         config.update { it.copy(isTemporarilyHidden = hidden) }
+         TtsStateHolder.updateState { it.copy(floatingPopupTemporarilyHidden = hidden) }
+diff --git a/app/src/main/java/com/example/ui/LibraryViewModel.kt b/app/src/main/java/com/example/ui/LibraryViewModel.kt
+index 17012fc..3c76bab 100644
+--- a/app/src/main/java/com/example/ui/LibraryViewModel.kt
++++ b/app/src/main/java/com/example/ui/LibraryViewModel.kt
+@@ -245,12 +245,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
+         bookmarkDao.getAllBookmarksOnce()
+             .filter { it.bookId in bookIds }
+             .forEach { bookmark -> bookmarkDao.deleteBookmark(bookmark.id) }
++        // One query for every book-scoped rule, then a per-item delete: a folder removal
++        // can touch thousands of books, and this stays a constant number of queries.
+         val rulesRepo = app.pronunciationRepository
+-        bookIds.forEach { id ->
+-            rulesRepo.observeRulesForBook(id).first()
+-                .filter { it.scope == PronunciationScope.BOOK }
+-                .forEach { rule -> rulesRepo.deleteRule(rule.id) }
+-        }
++        rulesRepo.observeAllRules().first()
++            .filter { rule ->
++                rule.scope == PronunciationScope.BOOK &&
++                    rule.bookId?.let { id -> bookIds.contains(id) } == true
++            }
++            .forEach { rule -> rulesRepo.deleteRule(rule.id) }
+     }
+ 
+     /** S4 needs the counts the Book screen shows, from queries that already exist. */
+diff --git a/app/src/main/java/com/example/ui/screens/BookScreen.kt b/app/src/main/java/com/example/ui/screens/BookScreen.kt
+index 7972fea..705eb97 100644
+--- a/app/src/main/java/com/example/ui/screens/BookScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/BookScreen.kt
+@@ -1,5 +1,6 @@
+ package com.example.ui.screens
+ 
++import android.net.Uri
+ import android.text.format.Formatter
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Arrangement
+@@ -67,8 +68,11 @@ import com.example.ui.components.LexiPrimaryButton
+ import com.example.ui.components.LexiScreenScaffold
+ import com.example.ui.components.LexiSecondaryButton
+ import com.example.ui.components.LexiSettingRow
+-import kotlinx.coroutines.delay
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
+ import kotlin.math.roundToInt
++import kotlinx.coroutines.flow.first
+ 
+ /**
+  * S4 — Book, section 8.4.
+@@ -104,12 +108,13 @@ fun BookScreen(
+     val ruleCounts by remember(bookId) { viewModel.observeRuleCounts(bookId) }
+         .collectAsStateWithLifecycle(initialValue = 0 to 0)
+ 
+-    // A null book means "still loading" or "gone". The flow gives no signal, so the
+-    // screen waits briefly and then treats a still-null book as missing (8.4 states).
+-    var missing by remember(bookId) { mutableStateOf(false) }
++    // A null book means "still loading" or "gone". Room always emits once for this
++    // query — null when there is no row — so the first emission is the signal, with no
++    // timeout and no false "not available" flash on a cold start with a large library.
++    var settled by remember(bookId) { mutableStateOf(false) }
+     LaunchedEffect(bookId) {
+-        delay(800)
+-        if (bookState.value == null) missing = true
++        bookFlow.first()
++        settled = true
+     }
+ 
+     var exportMenuOpen by remember { mutableStateOf(false) }
+@@ -172,7 +177,7 @@ fun BookScreen(
+                 contentPadding = innerPadding
+             )
+ 
+-            missing -> LexiEmptyState(
++            book == null && settled -> LexiEmptyState(
+                 icon = Icons.AutoMirrored.Filled.MenuBook,
+                 title = "Book not available",
+                 body = "This book is no longer in your library. It may have been removed, or its file may have moved.",
+@@ -492,12 +497,42 @@ private fun BookContent(
+             showChevron = linkedAudiobook != null,
+             onClick = linkedAudiobook?.let { { onOpenAudiobook(it.id) } }
+         )
++        // A row that says "Title, author, cover, language" and does nothing is worse
++        // than no row, so this one opens and shows the values themselves.
++        var detailsOpen by remember { mutableStateOf(false) }
+         LexiSettingRow(
+             title = "Book details",
+-            explanation = "Title, author, cover, language",
++            explanation = if (detailsOpen) {
++                "Language, file, size and when it was added"
++            } else {
++                "Language, file, size and date added"
++            },
+             icon = Icons.AutoMirrored.Filled.MenuBook,
++            showChevron = true,
++            onClick = { detailsOpen = !detailsOpen },
+             modifier = Modifier.testTag("book_row_details")
+         )
++        if (detailsOpen) {
++            Column(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .padding(start = 50.dp, end = 16.dp, bottom = 8.dp)
++            ) {
++                BookDetailLine("Language", book.language.ifBlank { "Not set" })
++                BookDetailLine(
++                    "File",
++                    Uri.decode(book.fileKey.substringAfterLast('/')).ifBlank { book.fileKey }
++                )
++                BookDetailLine(
++                    "Size",
++                    Formatter.formatShortFileSize(context, book.fileSizeBytes)
++                )
++                BookDetailLine(
++                    "Added",
++                    SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(book.addedAt))
++                )
++            }
++        }
+         LexiSettingRow(
+             title = "Book folder",
+             explanation = book.parentFolderName.ifBlank { "Not from a watched folder" },
+@@ -554,3 +589,23 @@ private fun formatBookDuration(ms: Long): String {
+     val minutes = totalMinutes % 60
+     return if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
+ }
++
++/** One label/value pair inside the expanded Book details row. */
++@Composable
++private fun BookDetailLine(label: String, value: String) {
++    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
++        Text(
++            text = label,
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++            modifier = Modifier.width(84.dp)
++        )
++        Text(
++            text = value,
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurface,
++            maxLines = 2,
++            overflow = TextOverflow.Ellipsis
++        )
++    }
++}
+diff --git a/app/src/main/java/com/example/ui/screens/LibraryScreen.kt b/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+index f0961b8..8254d96 100644
+--- a/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+@@ -992,7 +992,7 @@ fun LibraryScreen(
+                                 onCreateAudiobook(actionBook)
+                             }
+                         }
+-                        .testTag("book_action_listen")
++                        .testTag("book_action_play_or_create")
+                 )
+ 
+                 ListItem(
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index d4ea822..80062da 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -498,20 +498,6 @@ fun ReaderScreen(
+         }
+     }
+ 
+-    // The system overlay bubble is a separate window that Compose cannot draw over, so
+-    // while the reader is in front it is hidden and the docked player is the control
+-    // (8.5, F5). Leaving the reader restores it.
+-    DisposableEffect(Unit) {
+-        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEMP_HIDE_FLOATING) {
+-            putExtra(TtsPlaybackService.EXTRA_BOOL, true)
+-        }
+-        onDispose {
+-            TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEMP_HIDE_FLOATING) {
+-                putExtra(TtsPlaybackService.EXTRA_BOOL, false)
+-            }
+-        }
+-    }
+-
+     val theme = readerSettings.themeMode
+     val isCustomTheme = theme == ReaderThemeMode.CUSTOM
+     val effectiveBg = remember(theme, readerSettings.customThemeBgHex) {
