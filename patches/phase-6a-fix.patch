@@ -1,0 +1,12 @@
+diff --git a/app/src/main/java/com/example/ui/components/LexiComponents.kt b/app/src/main/java/com/example/ui/components/LexiComponents.kt
+index b1fe3b8..1f1646b 100644
+--- a/app/src/main/java/com/example/ui/components/LexiComponents.kt
++++ b/app/src/main/java/com/example/ui/components/LexiComponents.kt
+@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.vector.ImageVector
++import androidx.compose.ui.platform.testTag
+ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
