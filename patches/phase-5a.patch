@@ -1,0 +1,56 @@
+diff --git a/app/src/main/java/com/example/export/ExportChaptersActivity.kt b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+index 5a02613..4e4daf7 100644
+--- a/app/src/main/java/com/example/export/ExportChaptersActivity.kt
++++ b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+@@ -815,14 +815,27 @@ private fun ExportChaptersScreen(
+                         )
+                         Switch(checked = keepMp3s, onCheckedChange = { keepMp3s = it })
+                     }
++                }
+ 
+-                    Spacer(Modifier.height(12.dp))
+-                    Text(
+-                        text = "M4B Audiobook Metadata & Cover Art",
+-                        style = MaterialTheme.typography.titleSmall,
+-                        color = MaterialTheme.colorScheme.secondary
+-                    )
+-                    Spacer(Modifier.height(8.dp))
++                // F8a: details and cover are part of every export, not only M4B. The
++                // service already honours coverOverrideUri for MP3 (APIC frame), so this
++                // is a layout change only.
++                Spacer(Modifier.height(12.dp))
++                Text(
++                    text = "Audiobook Details & Cover Art",
++                    style = MaterialTheme.typography.titleSmall,
++                    color = MaterialTheme.colorScheme.secondary
++                )
++                Text(
++                    text = if (combineM4b) {
++                        "Written into the M4B and into each MP3's tags."
++                    } else {
++                        "Written into each MP3's tags."
++                    },
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant
++                )
++                Spacer(Modifier.height(8.dp))
+ 
+                     // Cover art preview + PickVisualMedia selector
+                     Row(
+@@ -868,7 +881,7 @@ private fun ExportChaptersScreen(
+                                 }
+                                 if (customCoverUri != null) {
+                                     TextButton(onClick = { customCoverUri = null }) {
+-                                        Text("Reset")
++                                        Text("Use the book's cover")
+                                     }
+                                 }
+                             }
+@@ -925,7 +938,6 @@ private fun ExportChaptersScreen(
+                             modifier = Modifier.weight(0.6f)
+                         )
+                     }
+-                }
+ 
+                 Spacer(Modifier.height(18.dp))
+                 fun launchExportNow() {
