@@ -58,10 +58,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -116,9 +114,6 @@ import com.example.ui.components.InBookSearchSheet
 import com.example.ui.components.ReaderAppearanceBottomBar
 import com.example.ui.components.ReaderAudioPlayerDockedBar
 import com.example.ui.components.ReaderControlSheet
-import com.example.ui.components.ReaderEpubCheckPromptDialog
-import com.example.ui.components.ReaderMetadataDialog
-import com.example.ui.components.ReaderMetadataDraft
 import com.example.ui.components.ReaderMiscSheet
 import com.example.ui.components.ReaderPullRing
 import com.example.ui.components.ReaderSettingsHubSheet
@@ -198,22 +193,10 @@ fun ReaderScreen(
     var showReaderSettingsHub by remember { mutableStateOf(false) }
     var showReaderControlSheet by remember { mutableStateOf(false) }
     var showReaderMiscSheet by remember { mutableStateOf(false) }
-    var showReaderMetadataDialog by remember { mutableStateOf(false) }
-    // Metadata for the next export only. Never written back to the library.
-    var pendingExportMetadata by remember { mutableStateOf<com.example.export.EpubMetadataOverride?>(null) }
-    var metadataDraft by remember { mutableStateOf(ReaderMetadataDraft()) }
-    var pickedCoverBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var pickedCoverMime by remember { mutableStateOf<String?>(null) }
-    var validationReport by remember { mutableStateOf<com.example.export.EpubValidationReport?>(null) }
     var noteTargetId by remember { mutableStateOf<Long?>(null) }
     var noteDraftOpen by remember { mutableStateOf(false) }
     var noteDraftImage by remember { mutableStateOf("") }
     var noteImageBase64 by remember { mutableStateOf("") }
-    // EPUBCheck is optional: 21 MB, downloaded only if the reader asks for it.
-    var epubCheckPrompt by remember { mutableStateOf(false) }
-    var epubCheckBusy by remember { mutableStateOf(false) }
-    var epubCheckProgress by remember { mutableStateOf("") }
-    var pendingValidationUri by remember { mutableStateOf<Uri?>(null) }
     var showCustomCssDialog by remember { mutableStateOf(false) }
     var showCustomThemeDialog by remember { mutableStateOf(false) }
     val fontPickerLauncher = rememberLauncherForActivityResult(
@@ -230,63 +213,6 @@ fun ReaderScreen(
                     com.example.ui.components.NoteImages.encode(context, uri)
                 }
                 if (encoded.isNotBlank()) noteImageBase64 = encoded
-            }
-        }
-    }
-    val coverPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val loaded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        if (bytes != null) mime to bytes else null
-                    }.getOrNull()
-                }
-                if (loaded != null) {
-                    pickedCoverMime = loaded.first
-                    pickedCoverBytes = loaded.second
-                }
-            }
-        }
-    }
-    val exportEditedEpubLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/epub+zip")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch { snackbarHostState.showSnackbar("Exporting edited EPUB...") }
-            viewModel.exportEditedEpub(uri, pendingExportMetadata) { result ->
-                scope.launch {
-                    if (result.success) {
-                        // Check what we just wrote, not what we started from.
-                        // The real EPUBCheck is offered as an optional download;
-                        // without it the built-in structural checker runs instead.
-                        pendingValidationUri = uri
-                        if (com.example.export.EpubCheckRunner.isAvailable(context)) {
-                            val real = com.example.export.EpubCheckRunner.validate(context, uri)
-                            validationReport = real?.asReport()
-                                ?: com.example.export.EpubValidator.validate(context, uri)
-                        } else {
-                            epubCheckPrompt = true
-                        }
-                        val snackResult = snackbarHostState.showSnackbar(
-                            message = "Saved edited EPUB (${result.processedChapters} chapter(s) updated)",
-                            actionLabel = "Import Copy to Library",
-                            duration = SnackbarDuration.Long
-                        )
-                        if (snackResult == SnackbarResult.ActionPerformed) {
-                            val imported = app.libraryRepository.importSingleEpubUri(uri)
-                            snackbarHostState.showSnackbar(
-                                if (imported != null) "Imported \"${imported.title}\" to Library"
-                                else "Saved EPUB; could not auto-import copy"
-                            )
-                        }
-                    } else {
-                        snackbarHostState.showSnackbar(result.errorMessage ?: "EPUB export failed.")
-                    }
-                }
             }
         }
     }
@@ -1350,104 +1276,6 @@ fun ReaderScreen(
         )
     }
 
-    if (showReaderMetadataDialog && uiState.book != null) {
-        val currentBook = uiState.book!!
-        ReaderMetadataDialog(
-            initial = metadataDraft,
-            coverPreviewModel = pickedCoverBytes ?: currentBook.coverPath,
-            hasPickedCover = pickedCoverBytes != null,
-            onPickCover = { coverPickerLauncher.launch("image/*") },
-            onClearCover = {
-                pickedCoverBytes = null
-                pickedCoverMime = null
-            },
-            onDismiss = { showReaderMetadataDialog = false },
-            onConfirm = { draft ->
-                showReaderMetadataDialog = false
-                metadataDraft = draft
-                pendingExportMetadata = com.example.export.EpubMetadataOverride(
-                    title = draft.title.trim().ifBlank { null },
-                    subtitle = draft.subtitle.trim().ifBlank { null },
-                    author = draft.author.trim().ifBlank { null },
-                    publisher = draft.publisher.trim().ifBlank { null },
-                    language = draft.language.trim().ifBlank { null },
-                    date = draft.date.trim().ifBlank { null },
-                    identifier = draft.identifier.trim().ifBlank { null },
-                    rights = draft.rights.trim().ifBlank { null },
-                    series = draft.series.trim().ifBlank { null },
-                    seriesIndex = draft.seriesIndex.trim().ifBlank { null },
-                    subjects = draft.subjects.split(',')
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() },
-                    synopsis = draft.synopsis.trim().ifBlank { null },
-                    coverBytes = pickedCoverBytes,
-                    coverFileName = when (pickedCoverMime) {
-                        "image/png" -> "lexi-cover.png"
-                        "image/webp" -> "lexi-cover.webp"
-                        "image/gif" -> "lexi-cover.gif"
-                        else -> "lexi-cover.jpg"
-                    },
-                    coverMimeType = pickedCoverMime
-                )
-                val baseName = draft.title.trim().ifBlank { currentBook.title }
-                exportEditedEpubLauncher.launch("$baseName (Edited).epub")
-            }
-        )
-    }
-
-    if (epubCheckPrompt) {
-        ReaderEpubCheckPromptDialog(
-            sizeLabel = com.example.export.EpubCheckRunner.downloadSizeLabel(),
-            busy = epubCheckBusy,
-            progressText = epubCheckProgress,
-            onDownloadAndCheck = {
-                val uri = pendingValidationUri
-                if (uri == null) {
-                    epubCheckPrompt = false
-                } else {
-                    epubCheckBusy = true
-                    epubCheckProgress = "Starting download…"
-                    scope.launch {
-                        val installed = com.example.export.EpubCheckRunner.download(context) { fraction ->
-                            scope.launch {
-                                epubCheckProgress = if (fraction >= 1f) {
-                                    "Installed. Validating…"
-                                } else {
-                                    "Downloading EPUBCheck… " + (fraction * 100).toInt() + "%"
-                                }
-                            }
-                        }
-                        epubCheckBusy = false
-                        epubCheckPrompt = false
-                        epubCheckProgress = ""
-                        validationReport = if (installed) {
-                            com.example.export.EpubCheckRunner.validate(context, uri)?.asReport()
-                                ?: com.example.export.EpubValidator.validate(context, uri)
-                        } else {
-                            // The download is optional; a failure must not block the export.
-                            com.example.export.EpubValidator.validate(context, uri)
-                        }
-                        pendingValidationUri = null
-                    }
-                }
-            },
-            onUseBuiltIn = {
-                val uri = pendingValidationUri
-                epubCheckPrompt = false
-                if (uri != null) {
-                    scope.launch {
-                        validationReport = com.example.export.EpubValidator.validate(context, uri)
-                        pendingValidationUri = null
-                    }
-                }
-            },
-            onSkip = {
-                epubCheckPrompt = false
-                pendingValidationUri = null
-            }
-        )
-    }
-
     if (noteDraftOpen) {
         com.example.ui.components.ReaderNoteDialog(
             quotedText = selectedWordForRule,
@@ -1508,13 +1336,6 @@ fun ReaderScreen(
                 noteTargetId = null
                 noteImageBase64 = ""
             }
-        )
-    }
-
-    validationReport?.let { report ->
-        com.example.ui.components.ReaderValidationDialog(
-            report = report,
-            onDismiss = { validationReport = null }
         )
     }
 
