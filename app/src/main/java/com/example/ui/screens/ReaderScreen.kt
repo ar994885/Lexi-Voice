@@ -648,13 +648,17 @@ fun ReaderScreen(
                                 if (selectedWordForRule.isNotBlank()) {
                                     clearTextSelection()
                                 } else {
-                                    // The bottom bar shows when chrome is on OR the audio
-                                    // player is up, so hiding the chrome alone left the
-                                    // player visible and a centre tap looked dead while
-                                    // TTS was running. Collapse the player too.
+                                    // A centre tap always leaves the page clear: with the
+                                    // chrome hidden it dismisses the docked player, and
+                                    // with the chrome showing it hides the chrome and the
+                                    // player together.
                                     val hiding = showReaderChrome
-                                    showReaderChrome = !showReaderChrome
-                                    if (hiding) showAudioPlayerBar = false
+                                    if (!hiding && showAudioPlayerBar) {
+                                        showAudioPlayerBar = false
+                                    } else {
+                                        showReaderChrome = !showReaderChrome
+                                        if (hiding) showAudioPlayerBar = false
+                                    }
                                 }
                             },
                             onExternalLinkClicked = { url ->
@@ -947,9 +951,11 @@ fun ReaderScreen(
 
         // Floating Bottom Appearance Capsule or Docked TTS Bar
         AnimatedVisibility(
-            // While this book is being read aloud the docked player is the control,
-            // so nothing floats over the text (8.5, F5).
-            visible = showReaderChrome || showAudioPlayerBar || isTtsPlayingThisBook,
+            // The docked player appears when the reader asks for it (play, or the
+            // audio control) and goes away when it is collapsed or the chrome is
+            // hidden. It must never be pinned by the playback state alone: doing that
+            // left the appearance bar unreachable while TTS kept running.
+            visible = showReaderChrome || showAudioPlayerBar,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -957,7 +963,7 @@ fun ReaderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp)
         ) {
-            if (showAudioPlayerBar || isTtsPlayingThisBook) {
+            if (showAudioPlayerBar) {
                 ReaderAudioPlayerDockedBar(
                     ttsState = ttsState,
                     onOpenControlsSheet = { showTtsSheet = true },

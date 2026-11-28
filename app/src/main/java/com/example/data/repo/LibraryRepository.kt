@@ -81,6 +81,21 @@ class LibraryRepository(
 
     fun observeBook(bookId: Long): Flow<BookEntity?> = bookDao.observeBookById(bookId)
 
+    /**
+     * Puts every book on a shelf back to "no shelf". Uses the DAO calls that already
+     * exist (read all, upsert), so no query, entity or schema changes.
+     *
+     * Without this, deleting a shelf left its books pointing at a row that no longer
+     * exists, which made them invisible in every shelf view.
+     */
+    suspend fun clearShelfAssignment(shelfId: Long): Int = withContext(Dispatchers.IO) {
+        val affected = bookDao.getAllBooksOnce().filter { it.shelfId == shelfId }
+        affected.forEach { book ->
+            bookDao.upsertBook(book.copy(shelfId = 0L))
+        }
+        affected.size
+    }
+
     suspend fun getBookById(bookId: Long): BookEntity? = bookDao.getBookById(bookId)
 
     suspend fun getBookByFileKey(fileKey: String): BookEntity? = bookDao.getBookByFileKey(fileKey)

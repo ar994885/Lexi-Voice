@@ -202,7 +202,7 @@ fun BookScreen(
                             icon = Icons.Filled.Headphones,
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("book_primary_listen")
+                                .testTag("book_primary_create")
                         )
                     }
                     Box(modifier = Modifier.weight(1f)) {

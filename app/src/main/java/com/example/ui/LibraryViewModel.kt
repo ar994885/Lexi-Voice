@@ -197,6 +197,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             if (_selectedShelfId.value == shelfId) {
                 _selectedShelfId.value = null
             }
+            // Books on this shelf stay in the library: clear the assignment first so
+            // they fall back to "No shelf" rather than pointing at a deleted row.
+            libraryRepo.clearShelfAssignment(shelfId)
             shelfDao.deleteShelf(shelfId)
         }
     }

@@ -423,7 +423,12 @@ private fun LexiVoiceAppRoot(
                         onOpenBook = { bookId ->
                             navController.navigate(Routes.readerRoute(bookId))
                         },
-                        onNavigateToFolders = { navigateTopLevel(Routes.FOLDERS) }
+                        onNavigateToFolders = { navigateTopLevel(Routes.FOLDERS) },
+                        onOpenBookDetails = { id ->
+                            navController.navigate(Routes.bookRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
 

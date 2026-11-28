@@ -48,7 +48,7 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
@@ -119,9 +119,9 @@ import com.example.ui.components.LexiBookRow
 import com.example.ui.components.LexiChip
 import com.example.ui.components.LexiEmptyState
 import com.example.ui.components.LexiProgressRow
-import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /**
  * S1 — Library (home), section 8.1.
@@ -139,6 +139,7 @@ fun LibraryScreen(
     viewModel: LibraryViewModel,
     onOpenBook: (Long) -> Unit,
     onNavigateToFolders: () -> Unit,
+    onOpenBookDetails: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -934,6 +935,21 @@ fun LibraryScreen(
                     )
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+
+                // The hub for one book: everything else on this sheet is an action
+                // that also lives there (8.4, 8.5.5).
+                ListItem(
+                    headlineContent = { Text("Book details") },
+                    supportingContent = { Text("Cover, progress, rules and book actions") },
+                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            val id = actionBook.id
+                            selectedBookForAction = null
+                            onOpenBookDetails(id)
+                        }
+                        .testTag("book_action_open_details")
+                )
 
                 ListItem(
                     headlineContent = { Text("Add to Shelf") },
