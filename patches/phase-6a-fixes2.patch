@@ -1,0 +1,108 @@
+diff --git a/app/src/main/java/com/example/ui/components/LexiComponents.kt b/app/src/main/java/com/example/ui/components/LexiComponents.kt
+index 1f1646b..217802a 100644
+--- a/app/src/main/java/com/example/ui/components/LexiComponents.kt
++++ b/app/src/main/java/com/example/ui/components/LexiComponents.kt
+@@ -627,12 +627,13 @@ fun LexiStepHeader(
+     totalSteps: Int,
+     title: String,
+     onBack: () -> Unit,
+-    modifier: Modifier = Modifier
++    modifier: Modifier = Modifier,
++    testTag: String = "lexi_step_header"
+ ) {
+     Row(
+         modifier = modifier
+             .fillMaxWidth()
+-            .testTag("lexi_step_header"),
++            .testTag(testTag),
+         verticalAlignment = Alignment.CenterVertically
+     ) {
+         IconButton(onClick = onBack, modifier = Modifier.testTag("lexi_step_back")) {
+diff --git a/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt b/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
+index d0e0d5a..f2d82fa 100644
+--- a/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
+@@ -140,17 +140,23 @@ fun StudioExportEpubScreen(
+         result = null
+         report = null
+         scope.launch {
++            // getRulesForExport, not the reader-display variant: the reader applies
++            // WORD-scoped ("this word") terms itself by range, so that accessor strips
++            // them. The exporter applies them by range and needs them present.
+             val rules = if (applyRules) {
+-                app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
++                app.pronunciationRepository.getRulesForExport(book.id)
+             } else {
+                 emptyList()
+             }
++            // Only fields that differ from the book are sent, so an untouched details
++            // step leaves EpubMetadataOverride.isEmpty() true and the OPF rewrite does
++            // not run — the v1.1 "byte-identical metadata" guarantee holds.
+             val metadata = EpubMetadataOverride(
+-                title = title.ifBlank { null },
++                title = title.takeIf { it.isNotBlank() && it != book.title },
+                 subtitle = subtitle.ifBlank { null },
+-                author = author.ifBlank { null },
++                author = author.takeIf { it.isNotBlank() && it != book.author },
+                 publisher = publisher.ifBlank { null },
+-                language = language.ifBlank { null },
++                language = language.takeIf { it.isNotBlank() && it != book.language },
+                 date = date.ifBlank { null },
+                 identifier = identifier.ifBlank { null },
+                 rights = rights.ifBlank { null },
+@@ -203,11 +209,12 @@ fun StudioExportEpubScreen(
+             LexiStepHeader(
+                 step = step,
+                 totalSteps = 5,
++                testTag = "epub_step_header",
+                 title = when (step) {
+                     1 -> "Book"
+                     2 -> "Text changes"
+                     3 -> "Details & cover"
+-                    4 -> "Check the file"
++                    4 -> "Choose a check"
+                     else -> "Export"
+                 },
+                 onBack = { if (step > 1) step-- else onBack() }
+@@ -244,7 +251,14 @@ fun StudioExportEpubScreen(
+                             }
+                         }
+                     }
+-                    Spacer(Modifier.height(16.dp))
++                    Spacer(Modifier.height(8.dp))
++                    TextButton(
++                        onClick = onBack,
++                        modifier = Modifier.testTag("epub_change_book")
++                    ) {
++                        Text("Change book")
++                    }
++                    Spacer(Modifier.height(8.dp))
+                     LexiPrimaryButton(
+                         text = "Next: Text changes",
+                         onClick = { step = 2 },
+@@ -275,7 +289,7 @@ fun StudioExportEpubScreen(
+                             checked = applyRules && ruleCounts.first > 0,
+                             onCheckedChange = { applyRules = it },
+                             enabled = ruleCounts.first > 0,
+-                            modifier = Modifier.testTag("epub_apply_rules_switch")
++                            modifier = Modifier.testTag("epub_apply_rules")
+                         )
+                     }
+                     Spacer(Modifier.height(8.dp))
+@@ -373,7 +387,7 @@ fun StudioExportEpubScreen(
+                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                     )
+                                 },
+-                                modifier = Modifier.testTag("epub_pick_cover")
++                                modifier = Modifier.testTag("epub_cover_pick")
+                             ) {
+                                 Text(if (coverBytes != null) "Change image" else "Choose image")
+                             }
+@@ -512,6 +526,7 @@ private fun MetaField(label: String, value: String, onChange: (String) -> Unit)
+         modifier = Modifier
+             .fillMaxWidth()
+             .padding(vertical = 4.dp)
++            .testTag("epub_field_" + label.lowercase().replace(" ", "_"))
+     )
+ }
+ 
