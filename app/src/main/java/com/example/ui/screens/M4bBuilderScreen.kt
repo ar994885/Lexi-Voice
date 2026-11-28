@@ -88,7 +88,6 @@ import com.example.export.M4bCompileService
 import com.example.export.M4bCompileStateHolder
 import com.example.ui.AudiobooksViewModel
 import java.io.File
-import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,15 +111,14 @@ fun M4bBuilderScreen(
     // "Continue from an export" (S14). Derived from indexed folder audiobooks, in the
     // order observeAllAudiobooks already returns — played first, newest within each
     // group — so a folder cannot sit in a different position here than in Listen.
-    // Music directories are skipped: the scan used to register them as audiobooks.
+    // Music and system-sound folders are removed by AudiobookRepository's scan, so this
+    // list and Listen cannot disagree about the same folder.
     val continueRows = remember(audiobooks) {
         audiobooks.filter { audiobook ->
             if (!audiobook.isFolderAudiobook) return@filter false
             // chapterCount is coerceAtLeast(1) everywhere, so count the real files.
             val files = SyncAlignmentSerializer.decodeChapterFiles(audiobook.chapterFilesJson)
             if (files.size <= 1) return@filter false
-            val key = audiobook.folderUri ?: audiobook.fileUri
-            if (isUnderMusicDirectory(key)) return@filter false
             !app.audiobookRepository.isFolderProvablyGone(audiobook.fileUri)
         }.take(3)
     }
@@ -889,11 +887,4 @@ fun CompileMp3sToM4bDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
-}
-
-/** True when a folder key points into a MediaStore music or system-sound directory. */
-private fun isUnderMusicDirectory(folderKey: String): Boolean {
-    val decoded = runCatching { Uri.decode(folderKey) }.getOrDefault(folderKey).lowercase(Locale.ROOT)
-    return listOf("/music/", "/ringtones/", "/alarms/", "/notifications/", "/podcasts/")
-        .any { decoded.contains(it) }
 }

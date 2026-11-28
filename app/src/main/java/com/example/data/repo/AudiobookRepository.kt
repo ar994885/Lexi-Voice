@@ -48,6 +48,30 @@ private val MUSIC_DIRECTORIES = listOf(
     "Podcasts/"
 )
 
+private val MUSIC_DIRECTORY_NAMES = listOf("music", "ringtones", "alarms", "notifications", "podcasts")
+
+/**
+ * True when a folder key points into a MediaStore music or system-sound directory.
+ *
+ * Auto-discovered folders are keyed `folder://content://…/tree/primary%3AMusic%2FAlbum`,
+ * which decodes to `…/tree/primary:Music/Album` — the separator before the name is a
+ * colon, not a slash, so matching only "/music/" missed every SAF folder. Direct paths
+ * (`/storage/emulated/0/Music/Album`) use slashes. Both forms are handled, including a
+ * bare `…/Music` or `…:Music` with no subfolder.
+ */
+fun isUnderMusicDirectory(folderKey: String): Boolean {
+    val decoded = runCatching { Uri.decode(folderKey) }
+        .getOrDefault(folderKey)
+        .lowercase(Locale.ROOT)
+        .replace('\\', '/')
+    return MUSIC_DIRECTORY_NAMES.any { name ->
+        decoded.contains("/$name/") ||
+            decoded.contains(":$name/") ||
+            decoded.endsWith("/$name") ||
+            decoded.endsWith(":$name")
+    }
+}
+
 class AudiobookRepository(
     private val context: Context,
     private val audiobookDao: AudiobookDao,
@@ -279,6 +303,28 @@ class AudiobookRepository(
                 if (isFolderProvablyGone(item.fileUri)) {
                     audiobookDao.deleteAudiobook(item.id)
                 }
+            }
+
+            // Rows the old scan created for music and system-sound folders. Removed here
+            // rather than only hidden in one screen, so Listen and Studio agree — and
+            // kept when the user pointed at that folder on purpose, or it is an export
+            // target, because those are deliberate.
+            fun matchesAny(folderKey: String, keys: List<String>): Boolean {
+                val row = runCatching { Uri.decode(folderKey) }.getOrDefault(folderKey)
+                    .lowercase(Locale.ROOT)
+                return keys.any { key ->
+                    val decoded = runCatching { Uri.decode(key) }.getOrDefault(key)
+                        .lowercase(Locale.ROOT)
+                    decoded.isNotBlank() && (row == decoded || row.startsWith(decoded))
+                }
+            }
+
+            val deliberate = watched.map { it.uriOrPath } + exportFolderUris
+            for (item in allExisting) {
+                if (!item.isFolderAudiobook) continue
+                if (!isUnderMusicDirectory(item.folderUri ?: item.fileUri)) continue
+                if (matchesAny(item.fileUri.removePrefix("folder://"), deliberate)) continue
+                audiobookDao.deleteAudiobook(item.id)
             }
         }
 
