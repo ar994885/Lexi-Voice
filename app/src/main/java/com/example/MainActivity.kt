@@ -381,6 +381,14 @@ private fun LexiVoiceAppRoot(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+
+    // The reader hides the system bubble while it is in front. Keyed on the route rather
+    // than on the reader's composable, so a rotation neither flashes the bubble nor
+    // touches the hide the user may have chosen themselves.
+    val readerIsFront: Boolean = currentRoute == Routes.READER
+    LaunchedEffect(readerIsFront) {
+        FloatingOverlayController.setReaderActive(readerIsFront)
+    }
     val showBottomBar = currentRoute == null || currentRoute !in BAR_HIDDEN_ROUTES
 
     fun navigateTopLevel(route: String) {

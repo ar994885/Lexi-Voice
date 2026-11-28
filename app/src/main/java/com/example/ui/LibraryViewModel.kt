@@ -245,12 +245,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         bookmarkDao.getAllBookmarksOnce()
             .filter { it.bookId in bookIds }
             .forEach { bookmark -> bookmarkDao.deleteBookmark(bookmark.id) }
+        // One query for every book-scoped rule, then a per-item delete: a folder removal
+        // can touch thousands of books, and this stays a constant number of queries.
         val rulesRepo = app.pronunciationRepository
-        bookIds.forEach { id ->
-            rulesRepo.observeRulesForBook(id).first()
-                .filter { it.scope == PronunciationScope.BOOK }
-                .forEach { rule -> rulesRepo.deleteRule(rule.id) }
-        }
+        rulesRepo.observeAllRules().first()
+            .filter { rule ->
+                rule.scope == PronunciationScope.BOOK &&
+                    rule.bookId?.let { id -> bookIds.contains(id) } == true
+            }
+            .forEach { rule -> rulesRepo.deleteRule(rule.id) }
     }
 
     /** S4 needs the counts the Book screen shows, from queries that already exist. */

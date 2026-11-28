@@ -74,6 +74,12 @@ object OverlayStyleHelper {
 data class FloatingOverlayConfig(
     val isVisible: Boolean = false,
     val isTemporarilyHidden: Boolean = false,
+    /**
+     * True while a screen that must not have the bubble over it (the reader) is in
+     * front. Kept separate from [isTemporarilyHidden] so that leaving such a screen
+     * cannot undo a hide the user chose for themselves.
+     */
+    val readerActive: Boolean = false,
     val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE
 )
 
@@ -127,7 +133,7 @@ object FloatingOverlayController {
                 FloatingOverlayState(
                     isVisible = effectiveVisible,
                     masterEnabled = appearance.masterEnabled,
-                    isTemporarilyHidden = cfg.isTemporarilyHidden,
+                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
                     activeSource = UnifiedOverlaySource.AUDIOBOOK,
                     isPlaying = m4b.isPlaying,
                     displayText = text,
@@ -147,7 +153,7 @@ object FloatingOverlayController {
                 FloatingOverlayState(
                     isVisible = effectiveVisible,
                     masterEnabled = appearance.masterEnabled,
-                    isTemporarilyHidden = cfg.isTemporarilyHidden,
+                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
                     activeSource = UnifiedOverlaySource.TTS,
                     isPlaying = tts.isPlaying,
                     displayText = text,
@@ -162,7 +168,7 @@ object FloatingOverlayController {
                 FloatingOverlayState(
                     isVisible = effectiveVisible,
                     masterEnabled = appearance.masterEnabled,
-                    isTemporarilyHidden = cfg.isTemporarilyHidden,
+                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
                     activeSource = UnifiedOverlaySource.NONE,
                     isPlaying = false,
                     displayText = "Open an EPUB or Audiobook to play",
@@ -230,6 +236,14 @@ object FloatingOverlayController {
             )
             runCatching { context.startService(intent) }
         }
+    }
+
+    /**
+     * The reader's own claim on the bubble. ORed with the user's setting, so it can hide
+     * the bubble while reading without being able to show one the user hid.
+     */
+    fun setReaderActive(active: Boolean) {
+        config.update { it.copy(readerActive = active) }
     }
 
     fun setTemporarilyHidden(hidden: Boolean) {

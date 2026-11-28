@@ -992,7 +992,7 @@ fun LibraryScreen(
                                 onCreateAudiobook(actionBook)
                             }
                         }
-                        .testTag("book_action_listen")
+                        .testTag("book_action_play_or_create")
                 )
 
                 ListItem(

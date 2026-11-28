@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import android.text.format.Formatter
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,8 +68,11 @@ import com.example.ui.components.LexiPrimaryButton
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSecondaryButton
 import com.example.ui.components.LexiSettingRow
-import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 
 /**
  * S4 — Book, section 8.4.
@@ -104,12 +108,13 @@ fun BookScreen(
     val ruleCounts by remember(bookId) { viewModel.observeRuleCounts(bookId) }
         .collectAsStateWithLifecycle(initialValue = 0 to 0)
 
-    // A null book means "still loading" or "gone". The flow gives no signal, so the
-    // screen waits briefly and then treats a still-null book as missing (8.4 states).
-    var missing by remember(bookId) { mutableStateOf(false) }
+    // A null book means "still loading" or "gone". Room always emits once for this
+    // query — null when there is no row — so the first emission is the signal, with no
+    // timeout and no false "not available" flash on a cold start with a large library.
+    var settled by remember(bookId) { mutableStateOf(false) }
     LaunchedEffect(bookId) {
-        delay(800)
-        if (bookState.value == null) missing = true
+        bookFlow.first()
+        settled = true
     }
 
     var exportMenuOpen by remember { mutableStateOf(false) }
@@ -172,7 +177,7 @@ fun BookScreen(
                 contentPadding = innerPadding
             )
 
-            missing -> LexiEmptyState(
+            book == null && settled -> LexiEmptyState(
                 icon = Icons.AutoMirrored.Filled.MenuBook,
                 title = "Book not available",
                 body = "This book is no longer in your library. It may have been removed, or its file may have moved.",
@@ -492,12 +497,42 @@ private fun BookContent(
             showChevron = linkedAudiobook != null,
             onClick = linkedAudiobook?.let { { onOpenAudiobook(it.id) } }
         )
+        // A row that says "Title, author, cover, language" and does nothing is worse
+        // than no row, so this one opens and shows the values themselves.
+        var detailsOpen by remember { mutableStateOf(false) }
         LexiSettingRow(
             title = "Book details",
-            explanation = "Title, author, cover, language",
+            explanation = if (detailsOpen) {
+                "Language, file, size and when it was added"
+            } else {
+                "Language, file, size and date added"
+            },
             icon = Icons.AutoMirrored.Filled.MenuBook,
+            showChevron = true,
+            onClick = { detailsOpen = !detailsOpen },
             modifier = Modifier.testTag("book_row_details")
         )
+        if (detailsOpen) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 50.dp, end = 16.dp, bottom = 8.dp)
+            ) {
+                BookDetailLine("Language", book.language.ifBlank { "Not set" })
+                BookDetailLine(
+                    "File",
+                    Uri.decode(book.fileKey.substringAfterLast('/')).ifBlank { book.fileKey }
+                )
+                BookDetailLine(
+                    "Size",
+                    Formatter.formatShortFileSize(context, book.fileSizeBytes)
+                )
+                BookDetailLine(
+                    "Added",
+                    SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(book.addedAt))
+                )
+            }
+        }
         LexiSettingRow(
             title = "Book folder",
             explanation = book.parentFolderName.ifBlank { "Not from a watched folder" },
@@ -553,4 +588,24 @@ private fun formatBookDuration(ms: Long): String {
     val hours = totalMinutes / 60
     val minutes = totalMinutes % 60
     return if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
+}
+
+/** One label/value pair inside the expanded Book details row. */
+@Composable
+private fun BookDetailLine(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(84.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }

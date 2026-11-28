@@ -498,20 +498,6 @@ fun ReaderScreen(
         }
     }
 
-    // The system overlay bubble is a separate window that Compose cannot draw over, so
-    // while the reader is in front it is hidden and the docked player is the control
-    // (8.5, F5). Leaving the reader restores it.
-    DisposableEffect(Unit) {
-        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEMP_HIDE_FLOATING) {
-            putExtra(TtsPlaybackService.EXTRA_BOOL, true)
-        }
-        onDispose {
-            TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEMP_HIDE_FLOATING) {
-                putExtra(TtsPlaybackService.EXTRA_BOOL, false)
-            }
-        }
-    }
-
     val theme = readerSettings.themeMode
     val isCustomTheme = theme == ReaderThemeMode.CUSTOM
     val effectiveBg = remember(theme, readerSettings.customThemeBgHex) {
