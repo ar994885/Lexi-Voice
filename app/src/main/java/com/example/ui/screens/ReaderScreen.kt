@@ -1324,7 +1324,10 @@ fun ReaderScreen(
                 when (panel) {
                     ReaderSettingsPanel.VISUAL -> showAppearanceSheet = true
                     ReaderSettingsPanel.CONTROL -> showReaderControlSheet = true
-                    ReaderSettingsPanel.METADATA -> showReaderMetadataDialog = true
+                    // One export path: the metadata, cover and EPUBCheck choices now
+                    // live in S13, so this opens the wizard instead of the old dialog.
+                    // The dialog below is unreachable and is removed in the next patch.
+                    ReaderSettingsPanel.METADATA -> onExportEditedBook(bookId)
                     ReaderSettingsPanel.MISCELLANEOUS -> showReaderMiscSheet = true
                 }
             }
