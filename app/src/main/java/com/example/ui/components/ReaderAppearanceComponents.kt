@@ -187,6 +187,8 @@ fun ReaderAppearanceBottomBar(
                         modifier = Modifier.testTag("reader_progress_label")
                     )
 
+                    // reader_progress_slider appears in both branches below on
+                    // purpose: they are mutually exclusive, so only one is ever composed.
                     if (scrubByPage) {
                         var dragPage by remember(currentPage, totalPages) { mutableFloatStateOf(currentPage.toFloat()) }
                         Slider(
@@ -307,7 +309,9 @@ fun ReaderAppearanceBottomBar(
                     onClick = onOpenMore,
                     modifier = Modifier
                         .size(44.dp)
-                        .testTag("reader_more_menu_button")
+                        // Distinct from the top bar's reader_more_menu_button: both are
+                        // on screen together, so a shared tag is ambiguous.
+                        .testTag("reader_bottom_more")
                 ) {
                     Icon(Icons.Default.MoreVert, contentDescription = "More reader options")
                 }

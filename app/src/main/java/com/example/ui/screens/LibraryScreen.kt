@@ -140,11 +140,14 @@ fun LibraryScreen(
     onOpenBook: (Long) -> Unit,
     onNavigateToFolders: () -> Unit,
     onOpenBookDetails: (Long) -> Unit = {},
+    onOpenAudiobook: (Long) -> Unit = {},
+    onCreateAudiobook: (BookEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val books by viewModel.libraryBooks.collectAsStateWithLifecycle()
     val recentBooks by viewModel.recentBooks.collectAsStateWithLifecycle()
+    val audiobooks by viewModel.audiobooks.collectAsStateWithLifecycle()
     val folders by viewModel.folders.collectAsStateWithLifecycle()
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
     val distinctLanguages by viewModel.distinctLanguages.collectAsStateWithLifecycle()
@@ -587,8 +590,7 @@ fun LibraryScreen(
                             title = stringResource(R.string.library_no_match_title),
                             body = stringResource(R.string.library_no_match_body),
                             primaryLabel = stringResource(R.string.library_clear_filters),
-                            onPrimary = { clearAllFilters() },
-                            modifier = Modifier.testTag("library_empty_state")
+                            onPrimary = { clearAllFilters() }
                         )
                     }
                 } else if (isGridView) {
@@ -936,8 +938,7 @@ fun LibraryScreen(
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
 
-                // The hub for one book: everything else on this sheet is an action
-                // that also lives there (8.4, 8.5.5).
+                // The hub for one book, then the actions that also live there (8.4).
                 ListItem(
                     headlineContent = { Text("Book details") },
                     supportingContent = { Text("Cover, progress, rules and book actions") },
@@ -952,7 +953,64 @@ fun LibraryScreen(
                 )
 
                 ListItem(
-                    headlineContent = { Text("Add to Shelf") },
+                    headlineContent = { Text("Read") },
+                    supportingContent = { Text("Open at your last position") },
+                    leadingContent = {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            val id = actionBook.id
+                            selectedBookForAction = null
+                            onOpenBook(id)
+                        }
+                        .testTag("book_action_read")
+                )
+
+                val linkedAudiobook = audiobooks.firstOrNull { it.sourceEpubKey == actionBook.fileKey }
+                ListItem(
+                    headlineContent = {
+                        Text(if (linkedAudiobook != null) "Listen" else "Create audiobook")
+                    },
+                    supportingContent = {
+                        Text(
+                            if (linkedAudiobook != null) {
+                                "Open the audiobook for this book"
+                            } else {
+                                "Turn this book into MP3 chapters or one M4B file"
+                            }
+                        )
+                    },
+                    leadingContent = { Icon(Icons.Default.Headphones, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            selectedBookForAction = null
+                            if (linkedAudiobook != null) {
+                                onOpenAudiobook(linkedAudiobook.id)
+                            } else {
+                                onCreateAudiobook(actionBook)
+                            }
+                        }
+                        .testTag("book_action_listen")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Export edited book") },
+                    supportingContent = { Text("Save a copy with your rules applied") },
+                    leadingContent = {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            pendingExportEpubBook = actionBook
+                            selectedBookForAction = null
+                            exportEditedEpubLauncher.launch("${actionBook.title} (Edited).epub")
+                        }
+                        .testTag("book_action_export_edited_epub")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Add to shelf") },
                     supportingContent = {
                         val currentShelf = shelves.firstOrNull { it.id == actionBook.shelfId }?.name ?: "None"
                         Text("Current shelf: $currentShelf")
@@ -969,7 +1027,7 @@ fun LibraryScreen(
                 val isMarkedDone = actionBook.isFinished || actionBook.progressPercent >= 0.99f
                 ListItem(
                     headlineContent = {
-                        Text(if (isMarkedDone) "Mark as In Progress" else "Mark as Finished")
+                        Text(if (isMarkedDone) "Mark as unread" else "Mark as finished")
                     },
                     leadingContent = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
                     modifier = Modifier
@@ -982,7 +1040,7 @@ fun LibraryScreen(
 
                 ListItem(
                     headlineContent = {
-                        Text(if (actionBook.isHidden) "Unhide Book" else "Hide Book")
+                        Text(if (actionBook.isHidden) "Show in library" else "Hide from library")
                     },
                     leadingContent = {
                         Icon(
@@ -999,23 +1057,8 @@ fun LibraryScreen(
                 )
 
                 ListItem(
-                    headlineContent = { Text("Export Edited EPUB") },
-                    supportingContent = { Text("Create a duplicate EPUB with active text rules applied") },
-                    leadingContent = {
-                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
-                    },
-                    modifier = Modifier
-                        .clickable {
-                            pendingExportEpubBook = actionBook
-                            selectedBookForAction = null
-                            exportEditedEpubLauncher.launch("${actionBook.title} (Edited).epub")
-                        }
-                        .testTag("book_action_export_edited_epub")
-                )
-
-                ListItem(
                     headlineContent = {
-                        Text("Delete Book", color = MaterialTheme.colorScheme.error)
+                        Text("Delete book", color = MaterialTheme.colorScheme.error)
                     },
                     leadingContent = {
                         Icon(

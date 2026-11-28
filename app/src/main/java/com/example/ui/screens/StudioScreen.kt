@@ -60,11 +60,14 @@ import com.example.ui.components.LexiSectionHeader
 @Composable
 fun StudioScreen(
     books: List<BookEntity>,
-    onOpenBook: (Long) -> Unit,
+    onOpenBook: (Long, String) -> Unit,
     onBuildFromAudio: () -> Unit,
     onOpenLibrary: () -> Unit
 ) {
     var pickerOpen by remember { mutableStateOf(false) }
+    // Which tile opened the picker. Carried into the Book screen so the two tiles stop
+    // doing the same thing (8.11, Phase 5 replaces this with S12 step 1).
+    var pendingAction by remember { mutableStateOf("create") }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     LexiScreenScaffold(title = stringResource(R.string.studio_title)) { innerPadding ->
@@ -81,7 +84,10 @@ fun StudioScreen(
                     title = stringResource(R.string.studio_tile_create_title),
                     body = stringResource(R.string.studio_tile_create_body),
                     testTag = "studio_tile_create",
-                    onClick = { pickerOpen = true }
+                    onClick = {
+                        pendingAction = "create"
+                        pickerOpen = true
+                    }
                 )
             }
             item {
@@ -90,7 +96,10 @@ fun StudioScreen(
                     title = stringResource(R.string.studio_tile_export_title),
                     body = stringResource(R.string.studio_tile_export_body),
                     testTag = "studio_tile_export_epub",
-                    onClick = { pickerOpen = true }
+                    onClick = {
+                        pendingAction = "export-epub"
+                        pickerOpen = true
+                    }
                 )
             }
             item {
@@ -128,7 +137,7 @@ fun StudioScreen(
                 books = books,
                 onOpenBook = { bookId ->
                     pickerOpen = false
-                    onOpenBook(bookId)
+                    onOpenBook(bookId, pendingAction)
                 },
                 onOpenLibrary = {
                     pickerOpen = false

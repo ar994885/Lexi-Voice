@@ -275,6 +275,9 @@ private fun LexiVoiceAppRoot(
     }
 
     var pendingExportBook by remember { mutableStateOf<BookEntity?>(null) }
+    // Which Studio tile sent the user to the Book screen ("create" or "export-epub").
+    // Cleared as soon as the Book screen acts on it, so rotation cannot replay it.
+    var pendingBookAction by remember { mutableStateOf<String?>(null) }
     val exportEditedEpubLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/epub+zip")
     ) { uri ->
@@ -428,6 +431,22 @@ private fun LexiVoiceAppRoot(
                             navController.navigate(Routes.bookRoute(id)) {
                                 launchSingleTop = true
                             }
+                        },
+                        onOpenAudiobook = { id ->
+                            forceReadAlongTrigger = System.currentTimeMillis()
+                            navController.navigate(Routes.m4bPlayerRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onCreateAudiobook = { book ->
+                            ExportChaptersActivity.launchForBook(
+                                context = context,
+                                title = book.title,
+                                author = book.author,
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                coverPath = book.coverPath
+                            )
                         }
                     )
                 }
@@ -445,7 +464,8 @@ private fun LexiVoiceAppRoot(
                 composable(Routes.STUDIO) {
                     StudioScreen(
                         books = studioBooks,
-                        onOpenBook = { bookId ->
+                        onOpenBook = { bookId, action ->
+                            pendingBookAction = action
                             navController.navigate(Routes.bookRoute(bookId)) {
                                 launchSingleTop = true
                             }
@@ -520,7 +540,10 @@ private fun LexiVoiceAppRoot(
                         onExportEditedBook = { book ->
                             pendingExportBook = book
                             exportEditedEpubLauncher.launch("${book.title} (Edited).epub")
-                        }
+                        },
+                        onOpenBookFolders = { navigateTopLevel(Routes.FOLDERS) },
+                        initialAction = pendingBookAction,
+                        onActionConsumed = { pendingBookAction = null }
                     )
                 }
 

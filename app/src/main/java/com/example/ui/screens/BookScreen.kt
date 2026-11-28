@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import android.text.format.Formatter
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,15 +19,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,27 +57,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
+import com.example.data.db.ShelfEntity
 import com.example.ui.LibraryViewModel
 import com.example.ui.components.LexiCard
+import com.example.ui.components.LexiEmptyState
 import com.example.ui.components.LexiPrimaryButton
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSecondaryButton
+import com.example.ui.components.LexiSettingRow
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /**
- * S4 — Book. Phase 1 stub.
+ * S4 — Book, section 8.4.
  *
- * Shows cover, title, author, the chapter/size caption, reading progress and the three
- * primary actions from section 8.4. Every action here already exists elsewhere in the
- * app; this screen only routes to it. Phase 4 adds the sections list, the management
- * rows, the linked-audiobook card and the "file is gone" banner.
+ * One book and everything that can be done with it. Every action here is backed by a
+ * repository call that already existed; nothing new is stored. The screen is reached
+ * from the Library long-press sheet and from the reader's More menu.
  *
- * Two deliberate Phase 1 simplifications, both replaced in Phase 4:
- *  - a null book renders a spinner, not the "no longer on this device" banner, because
- *    the repository gives no way to tell "still loading" from "deleted" here;
- *  - the middle button falls back to Create audiobook when no audiobook is linked, which
- *    is the final behaviour, but the audio export it opens is still the old activity.
+ * [initialAction] carries the Studio tile that sent the user here ("create" or
+ * "export-epub"), so the two Studio tiles stop behaving identically (8.4, Phase 5).
  */
 @Composable
 fun BookScreen(
@@ -70,13 +88,33 @@ fun BookScreen(
     onOpenReader: (Long) -> Unit,
     onOpenAudiobook: (Long) -> Unit,
     onCreateAudiobook: (BookEntity) -> Unit,
-    onExportEditedBook: (BookEntity) -> Unit
+    onExportEditedBook: (BookEntity) -> Unit,
+    onOpenBookFolders: () -> Unit = {},
+    initialAction: String? = null,
+    onActionConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val bookFlow = remember(bookId) { viewModel.observeBook(bookId) }
-    val book by bookFlow.collectAsStateWithLifecycle(initialValue = null)
+    val bookState = bookFlow.collectAsStateWithLifecycle(initialValue = null)
+    val book = bookState.value
     val audiobooks by viewModel.audiobooks.collectAsStateWithLifecycle()
+    val shelves by viewModel.shelves.collectAsStateWithLifecycle()
+    val bookmarkCount by remember(bookId) { viewModel.observeBookmarkCount(bookId) }
+        .collectAsStateWithLifecycle(initialValue = 0)
+    val ruleCounts by remember(bookId) { viewModel.observeRuleCounts(bookId) }
+        .collectAsStateWithLifecycle(initialValue = 0 to 0)
+
+    // A null book means "still loading" or "gone". The flow gives no signal, so the
+    // screen waits briefly and then treats a still-null book as missing (8.4 states).
+    var missing by remember(bookId) { mutableStateOf(false) }
+    LaunchedEffect(bookId) {
+        delay(800)
+        if (bookState.value == null) missing = true
+    }
+
     var exportMenuOpen by remember { mutableStateOf(false) }
+    var showShelfPicker by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val linkedAudiobook = remember(audiobooks, book?.fileKey) {
         val key = book?.fileKey
@@ -87,6 +125,21 @@ fun BookScreen(
         }
     }
 
+    // A Studio tile asked for a specific workflow: run it once the book is loaded.
+    LaunchedEffect(initialAction, book?.id) {
+        val current = book ?: return@LaunchedEffect
+        when (initialAction) {
+            "create" -> {
+                onCreateAudiobook(current)
+                onActionConsumed()
+            }
+            "export-epub" -> {
+                onExportEditedBook(current)
+                onActionConsumed()
+            }
+        }
+    }
+
     LexiScreenScaffold(
         title = book?.title.orEmpty(),
         onBack = onBack,
@@ -94,8 +147,43 @@ fun BookScreen(
         modifier = Modifier.testTag("book_screen")
     ) { innerPadding ->
         val current = book
-        if (current == null) {
-            Box(
+        when {
+            current != null -> BookContent(
+                book = current,
+                linkedAudiobook = linkedAudiobook,
+                bookmarkCount = bookmarkCount,
+                ruleCounts = ruleCounts,
+                exportMenuOpen = exportMenuOpen,
+                onExportMenuOpenChange = { exportMenuOpen = it },
+                onOpenReader = onOpenReader,
+                onOpenAudiobook = onOpenAudiobook,
+                onCreateAudiobook = onCreateAudiobook,
+                onExportEditedBook = onExportEditedBook,
+                onOpenBookFolders = onOpenBookFolders,
+                shelfName = shelves.firstOrNull { it.id == book.shelfId }?.name,
+                onAddToShelf = { showShelfPicker = true },
+                onToggleFinished = {
+                    viewModel.setBookFinished(current.id, !current.isFinished)
+                },
+                onToggleHidden = {
+                    viewModel.setBookHidden(current.id, !current.isHidden)
+                },
+                onDelete = { showDeleteConfirm = true },
+                contentPadding = innerPadding
+            )
+
+            missing -> LexiEmptyState(
+                icon = Icons.AutoMirrored.Filled.MenuBook,
+                title = "Book not available",
+                body = "This book is no longer in your library. It may have been removed, or its file may have moved.",
+                primaryLabel = "Find it again",
+                onPrimary = onOpenBookFolders,
+                secondaryLabel = stringResource(R.string.cd_back),
+                onSecondary = onBack,
+                modifier = Modifier.padding(innerPadding)
+            )
+
+            else -> Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
@@ -103,139 +191,366 @@ fun BookScreen(
             ) {
                 CircularProgressIndicator()
             }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp)
-            ) {
-                Row {
-                    BookCoverImage(
-                        coverPath = current.coverPath,
-                        title = current.title,
-                        isFinished = current.isFinished,
-                        modifier = Modifier
-                            .width(96.dp)
-                            .height(144.dp)
-                            .clip(RoundedCornerShape(12.dp))
+        }
+    }
+
+    // Shelf picker (8.4 management row).
+    if (showShelfPicker && book != null) {
+        AlertDialog(
+            onDismissRequest = { showShelfPicker = false },
+            title = { Text("Add to shelf") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ListItem(
+                        headlineContent = { Text("No shelf") },
+                        trailingContent = if (book.shelfId == 0L) {
+                            { Text("Current") }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.clickable {
+                            viewModel.assignBookToShelf(book.id, 0L)
+                            showShelfPicker = false
+                        }
                     )
-                    Spacer(Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = current.title,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = current.author,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(
-                                R.string.book_meta,
-                                current.chapterCount,
-                                Formatter.formatShortFileSize(context, current.fileSizeBytes)
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    shelves.forEach { shelf: ShelfEntity ->
+                        ListItem(
+                            headlineContent = { Text(shelf.name) },
+                            trailingContent = if (book.shelfId == shelf.id) {
+                                { Text("Current") }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.clickable {
+                                viewModel.assignBookToShelf(book.id, shelf.id)
+                                showShelfPicker = false
+                            }
                         )
                     }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { showShelfPicker = false }) { Text("Close") }
+            }
+        )
+    }
 
-                Spacer(Modifier.height(16.dp))
-
-                LexiCard {
-                    Text(
-                        text = stringResource(
-                            R.string.book_progress,
-                            (current.progressPercent * 100f).roundToInt(),
-                            current.currentChapterIndex + 1,
-                            current.chapterCount
+    // Deleting a book: the same two consequences the Library dialog states.
+    if (showDeleteConfirm && book != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete \"${book.title}\"?") },
+            text = {
+                Text(
+                    "Remove from library keeps the EPUB file on this device. Delete file " +
+                        "removes it permanently."
+                )
+            },
+            confirmButton = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            viewModel.deleteBook(book, deleteFilePermanently = true)
+                            showDeleteConfirm = false
+                            onBack()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error
                         ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { current.progressPercent.coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                    )
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LexiPrimaryButton(
-                        text = stringResource(R.string.book_read),
-                        onClick = { onOpenReader(current.id) },
-                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                            .testTag("book_delete_file")
+                    ) {
+                        Text("Delete file from this device")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.deleteBook(book, deleteFilePermanently = false)
+                            showDeleteConfirm = false
+                            onBack()
+                        },
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("book_primary_read")
-                    )
-                    if (linkedAudiobook != null) {
-                        LexiSecondaryButton(
-                            text = stringResource(R.string.book_listen),
-                            onClick = { onOpenAudiobook(linkedAudiobook.id) },
-                            icon = Icons.Filled.Headphones,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("book_primary_listen")
-                        )
-                    } else {
-                        LexiSecondaryButton(
-                            text = stringResource(R.string.book_create_audiobook),
-                            onClick = { onCreateAudiobook(current) },
-                            icon = Icons.Filled.Headphones,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("book_primary_create")
-                        )
+                            .fillMaxWidth()
+                            .testTag("book_remove_from_library")
+                    ) {
+                        Text("Remove from library")
                     }
-                    Box(modifier = Modifier.weight(1f)) {
-                        LexiSecondaryButton(
-                            text = stringResource(R.string.book_export),
-                            onClick = { exportMenuOpen = true },
-                            icon = Icons.Filled.FileDownload,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("book_primary_export")
-                        )
-                        DropdownMenu(
-                            expanded = exportMenuOpen,
-                            onDismissRequest = { exportMenuOpen = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.book_create_audiobook)) },
-                                onClick = {
-                                    exportMenuOpen = false
-                                    onCreateAudiobook(current)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.book_export_edited)) },
-                                onClick = {
-                                    exportMenuOpen = false
-                                    onExportEditedBook(current)
-                                }
-                            )
+                    TextButton(
+                        onClick = { showDeleteConfirm = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            },
+            dismissButton = null
+        )
+    }
+}
+
+@Composable
+private fun BookContent(
+    book: BookEntity,
+    linkedAudiobook: AudiobookEntity?,
+    bookmarkCount: Int,
+    ruleCounts: Pair<Int, Int>,
+    exportMenuOpen: Boolean,
+    onExportMenuOpenChange: (Boolean) -> Unit,
+    onOpenReader: (Long) -> Unit,
+    onOpenAudiobook: (Long) -> Unit,
+    onCreateAudiobook: (BookEntity) -> Unit,
+    onExportEditedBook: (BookEntity) -> Unit,
+    onOpenBookFolders: () -> Unit,
+    shelfName: String?,
+    onAddToShelf: () -> Unit,
+    onToggleFinished: () -> Unit,
+    onToggleHidden: () -> Unit,
+    onDelete: () -> Unit,
+    contentPadding: PaddingValues
+) {
+    val context = LocalContext.current
+    val percent = (book.progressPercent * 100f).roundToInt().coerceIn(0, 100)
+    val chapter = (book.currentChapterIndex + 1).coerceAtMost(book.chapterCount.coerceAtLeast(1))
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(contentPadding)
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        // 1. Header
+        Row {
+            BookCoverImage(
+                coverPath = book.coverPath,
+                title = book.title,
+                isFinished = book.isFinished,
+                modifier = Modifier
+                    .width(96.dp)
+                    .height(144.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = book.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = book.author,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = stringResource(
+                        R.string.book_meta,
+                        book.chapterCount,
+                        Formatter.formatShortFileSize(context, book.fileSizeBytes)
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // 2. Progress card
+        LexiCard {
+            Text(
+                text = stringResource(R.string.book_progress, percent, chapter, book.chapterCount),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { book.progressPercent.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+            )
+            Spacer(Modifier.height(12.dp))
+            LexiPrimaryButton(
+                text = "Continue reading",
+                onClick = { onOpenReader(book.id) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("book_continue_reading")
+            )
+            if (linkedAudiobook != null) {
+                Spacer(Modifier.height(8.dp))
+                LexiSettingRow(
+                    title = "Audiobook: ${formatDuration(linkedAudiobook.durationMs)} · ${audiobookPercent(linkedAudiobook)}% listened",
+                    explanation = "Open the player where you left off",
+                    icon = Icons.Filled.Headphones,
+                    showChevron = true,
+                    onClick = { onOpenAudiobook(linkedAudiobook.id) },
+                    modifier = Modifier
+                        .padding(horizontal = 0.dp)
+                        .testTag("book_audiobook_card")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // 3. Primary actions: Read, Listen or Create audiobook, Export
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LexiPrimaryButton(
+                text = stringResource(R.string.book_read),
+                onClick = { onOpenReader(book.id) },
+                icon = Icons.AutoMirrored.Filled.MenuBook,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("book_primary_read")
+            )
+            if (linkedAudiobook != null) {
+                LexiSecondaryButton(
+                    text = stringResource(R.string.book_listen),
+                    onClick = { onOpenAudiobook(linkedAudiobook.id) },
+                    icon = Icons.Filled.Headphones,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("book_primary_listen")
+                )
+            } else {
+                LexiSecondaryButton(
+                    text = stringResource(R.string.book_create_audiobook),
+                    onClick = { onCreateAudiobook(book) },
+                    icon = Icons.Filled.Headphones,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("book_primary_create")
+                )
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                LexiSecondaryButton(
+                    text = stringResource(R.string.book_export),
+                    onClick = { onExportMenuOpenChange(true) },
+                    icon = Icons.Filled.FileDownload,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("book_primary_export")
+                )
+                DropdownMenu(
+                    expanded = exportMenuOpen,
+                    onDismissRequest = { onExportMenuOpenChange(false) }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.book_create_audiobook)) },
+                        onClick = {
+                            onExportMenuOpenChange(false)
+                            onCreateAudiobook(book)
                         }
-                    }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.book_export_edited)) },
+                        onClick = {
+                            onExportMenuOpenChange(false)
+                            onExportEditedBook(book)
+                        }
+                    )
                 }
             }
         }
+
+        Spacer(Modifier.height(16.dp))
+        HorizontalDivider()
+
+        // 4. Book sections, each with a real count
+        LexiSettingRow(
+            title = "Text & pronunciation rules (${ruleCounts.first})",
+            explanation = "${ruleCounts.second} for this book",
+            icon = Icons.Filled.RecordVoiceOver,
+            showChevron = true,
+            onClick = { onOpenBookFolders },
+            modifier = Modifier.testTag("book_row_rules")
+        )
+        LexiSettingRow(
+            title = "Bookmarks & highlights ($bookmarkCount)",
+            explanation = "Saved places and highlighted passages",
+            icon = Icons.Filled.Bookmarks,
+            showChevron = true,
+            onClick = { onOpenReader(book.id) },
+            modifier = Modifier.testTag("book_row_highlights")
+        )
+        LexiSettingRow(
+            title = "Read-along audiobook",
+            explanation = linkedAudiobook?.let {
+                "${formatDuration(it.durationMs)} · synced"
+            } ?: "None yet · Create audiobook",
+            icon = Icons.Filled.Headphones,
+            showChevron = linkedAudiobook != null,
+            onClick = linkedAudiobook?.let { { onOpenAudiobook(it.id) } }
+        )
+        LexiSettingRow(
+            title = "Book details",
+            explanation = "Title, author, cover, language",
+            icon = Icons.AutoMirrored.Filled.MenuBook,
+            modifier = Modifier.testTag("book_row_details")
+        )
+        LexiSettingRow(
+            title = "Book folder",
+            explanation = book.parentFolderName.ifBlank { "Not from a watched folder" },
+            icon = Icons.Filled.Folder,
+            onClick = onOpenBookFolders
+        )
+
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider()
+
+        // 5. Management rows, last and muted
+        LexiSettingRow(
+            title = "Add to shelf",
+            explanation = shelfName ?: "No shelf",
+            icon = Icons.Filled.Bookmarks,
+            onClick = onAddToShelf,
+            modifier = Modifier.testTag("book_manage_shelf")
+        )
+        LexiSettingRow(
+            title = if (book.isFinished) "Mark as unread" else "Mark as finished",
+            icon = Icons.Filled.CheckCircle,
+            onClick = onToggleFinished,
+            modifier = Modifier.testTag("book_manage_finished")
+        )
+        LexiSettingRow(
+            title = if (book.isHidden) "Show in library" else "Hide from library",
+            icon = if (book.isHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+            onClick = onToggleHidden,
+            modifier = Modifier.testTag("book_manage_hidden")
+        )
+        LexiSettingRow(
+            title = "Delete book",
+            icon = Icons.Filled.DeleteOutline,
+            titleColor = MaterialTheme.colorScheme.error,
+            onClick = onDelete,
+            modifier = Modifier.testTag("book_delete")
+        )
+
+        Spacer(Modifier.height(24.dp))
     }
+}
+
+private fun audiobookPercent(audiobook: AudiobookEntity): Int {
+    if (audiobook.durationMs <= 0L) return 0
+    return ((audiobook.lastPositionMs.toFloat() / audiobook.durationMs) * 100f)
+        .roundToInt()
+        .coerceIn(0, 100)
+}
+
+private fun formatDuration(ms: Long): String {
+    if (ms <= 0L) return "0m"
+    val totalMinutes = ms / 60_000L
+    val hours = totalMinutes / 60
+    val minutes = totalMinutes % 60
+    return if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
 }
