@@ -579,6 +579,13 @@ class AudioExportService : Service() {
             }
         }
 
+        // Approved §11.1.9 exception (5B.1): the review step tells the user "Cover: None"
+        // when the switch is off, so the flag has to be honoured for every format, not
+        // only inside the M4B builder. The exported library row still uses
+        // config.coverPath as its thumbnail; filenames, tags and sync_map.json are
+        // untouched.
+        if (!config.m4aMetadata.includeCover) return null to null
+
         val epubCover = config.coverPath?.let { path ->
             runCatching { File(path).takeIf { it.exists() }?.readBytes() }.getOrNull()
         }

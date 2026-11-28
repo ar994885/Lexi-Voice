@@ -59,6 +59,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -502,7 +503,7 @@ private fun ExportChaptersScreen(
                                 )
                             }
                             Button(
-                                onClick = { step = 4 },
+                                onClick = { step = 3 },
                                 enabled = selectedCount > 0 && !isLoading,
                                 modifier = Modifier.testTag("export_choose_output_button")
                             ) {
@@ -575,6 +576,36 @@ private fun ExportChaptersScreen(
                             ),
                             modifier = Modifier.testTag("range_select_toggle_button")
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                // Front matter is not reliably identifiable from titles, so
+                                // this is the plan's fallback: deselect the first four.
+                                chapters.forEachIndexed { pos, chapter ->
+                                    if (pos < 4 && chapter.isSelected) {
+                                        chapters[pos] = chapter.copy(isSelected = false)
+                                    }
+                                }
+                                selectionVersion++
+                            },
+                            modifier = Modifier.testTag("deselect_front_matter_button")
+                        ) {
+                            Text("Deselect first 4", style = MaterialTheme.typography.labelMedium)
+                        }
+                        if (selectedMinutes > 720) {
+                            Text(
+                                text = "Over 12 hours of audio",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("long_export_warning")
+                            )
+                        }
                     }
 
                     Text(
@@ -676,7 +707,13 @@ private fun ExportChaptersScreen(
     if (step == 5) {
         val chosen = chapters.filter { it.isSelected }
         val minutes = chosen.sumOf { it.estimatedMinutes }
-        val perMinuteMb = if (combineM4b) 0.48 else 0.72
+        // Three formats, three real sizes: keeping the MP3s alongside the M4B writes
+        // both, so the estimate has to add them up.
+        val perMinuteMb = when {
+            combineM4b && keepMp3s -> 1.20
+            combineM4b -> 0.48
+            else -> 0.72
+        }
         val sizeMb = minutes * perMinuteMb
         val sizeLabel = if (sizeMb >= 1024) {
             String.format(Locale.US, "%.1f GB", sizeMb / 1024)
@@ -785,6 +822,112 @@ private fun ExportChaptersScreen(
         }
     }
 
+    // Step 3 of 5 — Choose a voice (8.12). Speed, pitch and preview are wired here;
+    // engine, language and voice come from the current TTS settings and are changed in
+    // Settings until 5D adds the pickers.
+    if (step == 3) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                StepHeaderBar(
+                    step = 3,
+                    title = "Choose a voice",
+                    onBack = { step = 2 },
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+                Text(
+                    text = "Choose a voice",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Spacer(Modifier.height(12.dp))
+
+                ReviewRow("Engine", ttsState.selectedEnginePackage.ifBlank { "System default" })
+                ReviewRow("Language", ttsState.selectedLocaleTag.ifBlank { "Device default" })
+                ReviewRow("Voice", ttsState.selectedVoiceName.ifBlank { "Default voice" })
+
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Speed · " + String.format(Locale.US, "%.2f", ttsState.speechRate) + "×",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = ttsState.speechRate.coerceIn(0.5f, 3f),
+                    onValueChange = { rate ->
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_RATE) {
+                            putExtra(TtsPlaybackService.EXTRA_FLOAT, rate)
+                        }
+                    },
+                    valueRange = 0.5f..3f,
+                    modifier = Modifier.testTag("create_speed_slider")
+                )
+
+                Text(
+                    text = "Pitch · " + String.format(Locale.US, "%.2f", ttsState.pitch),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = ttsState.pitch.coerceIn(0.5f, 2f),
+                    onValueChange = { pitch ->
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_PITCH) {
+                            putExtra(TtsPlaybackService.EXTRA_FLOAT, pitch)
+                        }
+                    },
+                    valueRange = 0.5f..2f,
+                    modifier = Modifier.testTag("create_pitch_slider")
+                )
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val sample = chapters.firstOrNull { it.isSelected }
+                            ?.plainTextOverride
+                            ?.take(400)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "This is a preview of the voice LexiVoice will use for your audiobook."
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEST_SPEAK) {
+                            putExtra(TtsPlaybackService.EXTRA_TEXT, sample)
+                        }
+                    },
+                    modifier = Modifier.testTag("create_voice_preview")
+                ) {
+                    Text("Preview")
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Export uses the same engine. Playing read aloud while exporting degrades the audio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = { step = 4 },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("create_next")
+                ) {
+                    Text("Next: Output & details")
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { step = 2 },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Back to chapters")
+                }
+            }
+        }
+    }
+
     // Step 4 of 5 — Output & details: the old Output sheet as a full step.
     if (step == 4) {
         Surface(
@@ -801,7 +944,7 @@ private fun ExportChaptersScreen(
                 StepHeaderBar(
                     step = 4,
                     title = "Output & details",
-                    onBack = { step = 2 },
+                    onBack = { step = 3 },
                     modifier = Modifier.padding(top = 12.dp)
                 )
                 Text(
