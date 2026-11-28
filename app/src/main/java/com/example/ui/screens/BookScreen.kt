@@ -389,7 +389,7 @@ private fun BookContent(
             if (linkedAudiobook != null) {
                 Spacer(Modifier.height(8.dp))
                 LexiSettingRow(
-                    title = "Audiobook: ${formatDuration(linkedAudiobook.durationMs)} · ${audiobookPercent(linkedAudiobook)}% listened",
+                    title = "Audiobook: ${formatBookDuration(linkedAudiobook.durationMs)} · ${audiobookPercent(linkedAudiobook)}% listened",
                     explanation = "Open the player where you left off",
                     icon = Icons.Filled.Headphones,
                     showChevron = true,
@@ -486,7 +486,7 @@ private fun BookContent(
         LexiSettingRow(
             title = "Read-along audiobook",
             explanation = linkedAudiobook?.let {
-                "${formatDuration(it.durationMs)} · synced"
+                "${formatBookDuration(it.durationMs)} · synced"
             } ?: "None yet · Create audiobook",
             icon = Icons.Filled.Headphones,
             showChevron = linkedAudiobook != null,
@@ -547,7 +547,7 @@ private fun audiobookPercent(audiobook: AudiobookEntity): Int {
         .coerceIn(0, 100)
 }
 
-private fun formatDuration(ms: Long): String {
+private fun formatBookDuration(ms: Long): String {
     if (ms <= 0L) return "0m"
     val totalMinutes = ms / 60_000L
     val hours = totalMinutes / 60
