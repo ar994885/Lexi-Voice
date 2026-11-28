@@ -544,6 +544,11 @@ private fun LexiVoiceAppRoot(
                         bookId = bookId,
                         viewModel = readerViewModel,
                         onBack = { navController.popBackStack() },
+                        onOpenBookDetails = { id ->
+                            navController.navigate(Routes.bookRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
                         onOpenPronunciationRules = { bid ->
                             navController.navigate(Routes.pronunciationRulesRoute(bid)) {
                                 launchSingleTop = true
@@ -572,18 +577,22 @@ private fun LexiVoiceAppRoot(
                 }
             }
 
-            InAppFloatingTtsPopup(
-                overlayState = overlayState,
-                onTapSentence = { state ->
-                    executeJump(
-                        source = state.activeSource,
-                        bookId = state.bookId,
-                        audiobookId = state.audiobookId,
-                        chapterIndex = state.chapterIndex,
-                        sentenceIndex = state.sentenceIndex
-                    )
-                }
-            )
+            // The reader draws its own docked player, so nothing floats over the
+            // page while reading (8.5, F5). Every other screen keeps the popup.
+            if (currentRoute != Routes.READER) {
+                InAppFloatingTtsPopup(
+                    overlayState = overlayState,
+                    onTapSentence = { state ->
+                        executeJump(
+                            source = state.activeSource,
+                            bookId = state.bookId,
+                            audiobookId = state.audiobookId,
+                            chapterIndex = state.chapterIndex,
+                            sentenceIndex = state.sentenceIndex
+                        )
+                    }
+                )
+            }
         }
     }
 

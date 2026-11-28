@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,27 +40,21 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FormatAlignJustify
-import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.ViewCarousel
-import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,10 +66,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -91,7 +85,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,8 +114,8 @@ fun ReaderAppearanceBottomBar(
     onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onOpenTypographySheet: () -> Unit,
     onOpenCustomThemeDialog: () -> Unit,
-    onSwitchToAudioBar: () -> Unit,
-    onOpenReaderSettings: () -> Unit = {},
+    onReadAloudClick: () -> Unit = {},
+    onOpenMore: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = readerSettings.themeMode
@@ -141,6 +134,9 @@ fun ReaderAppearanceBottomBar(
     }
     val isPaged = readerSettings.readingMode == ReaderMode.PAGED
     val scrubByPage = isPaged && totalPages > 1
+    val chapterPercent = (
+        (currentChapterIndex + 1).toFloat() / totalChapters.coerceAtLeast(1) * 100f
+        ).roundToInt().coerceIn(0, 100)
 
     Surface(
         tonalElevation = 6.dp,
@@ -157,9 +153,9 @@ fun ReaderAppearanceBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // 1. Progress Scrubber with < and > step buttons
+            // Row 1 — chapter slider with prev/next and one progress label (8.5.3).
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -171,17 +167,17 @@ fun ReaderAppearanceBottomBar(
                         .size(32.dp)
                         .testTag("reader_prev_chapter_button")
                 ) {
-                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Chapter")
+                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous chapter")
                 }
 
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    val progressLabel = if (isPaged) {
-                        "Page ${currentPage + 1} / ${totalPages.coerceAtLeast(1)}  •  Ch ${currentChapterIndex + 1}/${totalChapters.coerceAtLeast(1)}"
+                    val progressLabel = if (scrubByPage) {
+                        "Chapter ${currentChapterIndex + 1} of ${totalChapters.coerceAtLeast(1)} · $chapterPercent% · Page ${currentPage + 1}/${totalPages.coerceAtLeast(1)}"
                     } else {
-                        "Chapter ${currentChapterIndex + 1} / ${totalChapters.coerceAtLeast(1)}"
+                        "Chapter ${currentChapterIndex + 1} of ${totalChapters.coerceAtLeast(1)} · $chapterPercent%"
                     }
                     Text(
                         text = progressLabel,
@@ -244,107 +240,77 @@ fun ReaderAppearanceBottomBar(
                         .size(32.dp)
                         .testTag("reader_next_chapter_button")
                 ) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = "Next Chapter")
+                    Icon(Icons.Default.ChevronRight, contentDescription = "Next chapter")
                 }
             }
 
-            // 2. Single Compact Row: Circular Theme Color Dots + Custom Theme '+' Dot + Aa + Headphones
+            // Row 2 — four controls only: Read aloud, text size, theme, more (8.5.3).
+            // The seven theme dots that used to sit here are now a grid in the
+            // typography sheet, so this row stays reachable one-handed.
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                IconButton(
+                    onClick = onReadAloudClick,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("reader_bottom_read_aloud_toggle")
                 ) {
-                    ReaderThemeMode.entries.forEach { mode ->
-                        val selected = readerSettings.themeMode == mode
-                        val swatchColor = if (mode == ReaderThemeMode.CUSTOM) {
-                            runCatching { Color(android.graphics.Color.parseColor(readerSettings.customThemeBgHex)) }
-                                .getOrDefault(mode.background)
-                        } else mode.background
-                        Box(
-                            modifier = Modifier
-                                .size(if (selected) 24.dp else 20.dp)
-                                .clip(CircleShape)
-                                .background(swatchColor)
-                                .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else theme.secondaryText.copy(alpha = 0.45f),
-                                    shape = CircleShape
-                                )
-                                .clickable {
-                                    onUpdateSettings { it.copy(themeMode = mode) }
-                                }
-                                .testTag("reader_theme_preset_${mode.name.lowercase()}")
-                        )
-                    }
-                    // Custom Theme '+' Dot
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                            .clickable(onClick = onOpenCustomThemeDialog)
-                            .testTag("reader_custom_theme_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Create Custom Theme",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isTtsActive) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isTtsActive) "Pause read aloud" else "Read aloud",
+                        tint = if (isTtsActive) MaterialTheme.colorScheme.primary else effectiveText
+                    )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.testTag("reader_bottom_display")
                 ) {
-                    IconButton(
-                        onClick = onOpenTypographySheet,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("reader_bottom_appearance_sheet_button")
+                    TextButton(
+                        onClick = {
+                            onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp - 1f).coerceIn(12f, 36f)) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("reader_font_minus")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.FormatSize,
-                            contentDescription = "Typography & Layout"
-                        )
+                        Text("A−", style = MaterialTheme.typography.labelLarge)
                     }
+                    Text(
+                        text = "${readerSettings.fontSizeSp.roundToInt()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = theme.secondaryText,
+                        modifier = Modifier.testTag("reader_font_size_label")
+                    )
+                    TextButton(
+                        onClick = {
+                            onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp + 1f).coerceIn(12f, 36f)) }
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("reader_font_plus")
+                    ) {
+                        Text("A+", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
 
-                    IconButton(
-                        onClick = onSwitchToAudioBar,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("reader_bottom_read_aloud_toggle")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Headphones,
-                            contentDescription = if (isTtsActive) "Audio Player" else "Read Aloud",
-                            tint = if (isTtsActive) MaterialTheme.colorScheme.primary else theme.text
-                        )
-                    }
+                IconButton(
+                    onClick = onOpenTypographySheet,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("reader_bottom_appearance_sheet_button")
+                ) {
+                    Icon(Icons.Default.Palette, contentDescription = "Theme and display")
+                }
 
-                    // Reader settings, beside the headphones: Visual, Control,
-                    // Metadata, Miscellaneous.
-                    IconButton(
-                        onClick = onOpenReaderSettings,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("reader_bottom_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Reader Settings",
-                            tint = theme.text
-                        )
-                    }
+                IconButton(
+                    onClick = onOpenMore,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("reader_more_menu_button")
+                ) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "More reader options")
                 }
             }
         }
@@ -491,6 +457,74 @@ fun ReaderTypographySheet(
                 valueRange = 12f..36f,
                 modifier = Modifier.testTag("sheet_font_size_slider")
             )
+
+            // Theme: the seven dots from the old bottom bar, as a 3x2 grid plus a
+            // Custom row (8.6). The bottom bar keeps one Display control instead.
+            Text("Theme", style = MaterialTheme.typography.titleSmall)
+            ReaderThemeMode.entries.filter { it != ReaderThemeMode.CUSTOM }.chunked(3).forEach { rowModes ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowModes.forEach { mode ->
+                        val selected = readerSettings.themeMode == mode
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onUpdateSettings { it.copy(themeMode = mode) } }
+                                .padding(vertical = 10.dp)
+                                .testTag("reader_theme_preset_${mode.name.lowercase()}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(mode.background)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    repeat(3 - rowModes.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            val customSelected = readerSettings.themeMode == ReaderThemeMode.CUSTOM
+            OutlinedButton(
+                onClick = { onUpdateSettings { it.copy(themeMode = ReaderThemeMode.CUSTOM) } },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reader_theme_preset_custom")
+            ) {
+                Text(if (customSelected) "Custom theme (selected)" else "Custom theme")
+            }
+            OutlinedButton(
+                onClick = onOpenCustomThemeDialog,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reader_custom_theme_button")
+            ) {
+                Text("Edit custom theme colours")
+            }
 
             // Font Family & Custom Font Picker Button
             Row(
@@ -1094,8 +1128,13 @@ fun BookmarksAndHighlightsSheet(
     onJumpToItem: (BookmarkEntity) -> Unit,
     onDeleteItem: (Long) -> Unit,
     onDismiss: () -> Unit,
-    title: String = "Bookmarks & Highlights"
+    title: String = "Bookmarks & highlights"
 ) {
+    var tabIndex by remember { mutableStateOf(0) }
+    val bookmarks = items.filter { it.type == "BOOKMARK" }
+    val highlights = items.filter { it.type == "HIGHLIGHT" }
+    val shown = if (tabIndex == 0) bookmarks else highlights
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1109,11 +1148,30 @@ fun BookmarksAndHighlightsSheet(
             Text(
                 text = "$title (${items.size})",
                 style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(bottom = 12.dp)
+                modifier = Modifier.padding(bottom = 8.dp)
             )
-            if (items.isEmpty()) {
+            TabRow(selectedTabIndex = tabIndex, modifier = Modifier.testTag("bookmarks_tabs")) {
+                Tab(
+                    selected = tabIndex == 0,
+                    onClick = { tabIndex = 0 },
+                    text = { Text("Bookmarks (${bookmarks.size})") },
+                    modifier = Modifier.testTag("bookmarks_tab_bookmarks")
+                )
+                Tab(
+                    selected = tabIndex == 1,
+                    onClick = { tabIndex = 1 },
+                    text = { Text("Highlights (${highlights.size})") },
+                    modifier = Modifier.testTag("bookmarks_tab_highlights")
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            if (shown.isEmpty()) {
                 Text(
-                    text = "Nothing here yet. Select a passage in the text and tap Highlight or Note.",
+                    text = if (tabIndex == 0) {
+                        "No bookmarks yet. Tap the bookmark icon while reading to save your place."
+                    } else {
+                        "No highlights yet. Select a passage and tap Highlight to keep it."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 24.dp)
@@ -1123,14 +1181,14 @@ fun BookmarksAndHighlightsSheet(
                     modifier = Modifier.heightIn(min = 120.dp, max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(items, key = { it.id }) { entry ->
+                    items(shown, key = { it.id }) { entry ->
                         val accent = remember(entry.colorHex) {
                             runCatching { Color(android.graphics.Color.parseColor(entry.colorHex)) }
                                 .getOrDefault(Color(0xFFFFEB3B))
                         }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onJumpToItem(entry) }
@@ -1164,7 +1222,7 @@ fun BookmarksAndHighlightsSheet(
                                             )
                                         }
                                         Text(
-                                            text = "Ch ${entry.chapterIndex + 1} • ${entry.note.ifBlank { entry.type }}",
+                                            text = "Ch ${entry.chapterIndex + 1} • ${if (entry.type == "BOOKMARK") "Bookmark" else "Highlight"}",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
@@ -1178,6 +1236,16 @@ fun BookmarksAndHighlightsSheet(
                                         maxLines = 3,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (entry.note.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = entry.note,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 IconButton(
                                     onClick = { onDeleteItem(entry.id) },

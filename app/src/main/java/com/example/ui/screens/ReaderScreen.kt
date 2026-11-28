@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,27 +39,23 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Bookmarks
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarDuration
@@ -77,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,8 +86,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -100,47 +94,46 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
-import com.example.data.prefs.ReaderMode
 import com.example.export.ExportChaptersActivity
 import com.example.export.ExportStateHolder
-import com.example.overlay.FloatingOverlayController
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsSourceType
 import com.example.tts.TtsStateHolder
 import com.example.ui.ReaderViewModel
-import com.example.ui.components.isSafeExternalUrl
 import com.example.ui.components.BookmarksAndHighlightsSheet
+import com.example.ui.components.ChapterPullDirection
 import com.example.ui.components.CustomCssEditorDialog
 import com.example.ui.components.CustomThemeCreatorDialog
 import com.example.ui.components.EpubWebView
 import com.example.ui.components.InBookSearchSheet
 import com.example.ui.components.ReaderAppearanceBottomBar
 import com.example.ui.components.ReaderAudioPlayerDockedBar
-import com.example.ui.components.ReaderTypographySheet
 import com.example.ui.components.ReaderControlSheet
 import com.example.ui.components.ReaderEpubCheckPromptDialog
-import com.example.ui.components.ReaderMetadataDraft
 import com.example.ui.components.ReaderMetadataDialog
+import com.example.ui.components.ReaderMetadataDraft
 import com.example.ui.components.ReaderMiscSheet
 import com.example.ui.components.ReaderPullRing
-import com.example.ui.components.ChapterPullDirection
-import androidx.compose.runtime.mutableFloatStateOf
 import com.example.ui.components.ReaderSettingsHubSheet
 import com.example.ui.components.ReaderSettingsPanel
+import com.example.ui.components.ReaderTypographySheet
 import com.example.ui.components.TextSelectionActionBar
 import com.example.ui.components.TextSelectionRectInfo
 import com.example.ui.components.TtsControlsModalSheet
+import com.example.ui.components.isSafeExternalUrl
 import com.example.ui.theme.ReaderThemeMode
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -156,6 +149,7 @@ fun ReaderScreen(
     onBack: () -> Unit,
     onOpenPronunciationRules: (Long) -> Unit = {},
     onOpenAudiobook: (Long) -> Unit = {},
+    onOpenBookDetails: (Long) -> Unit = {},
     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -173,7 +167,6 @@ fun ReaderScreen(
     val importedCustomFonts by viewModel.importedCustomFonts.collectAsStateWithLifecycle()
     val allBookmarksAndHighlights by viewModel.bookmarksAndHighlights.collectAsStateWithLifecycle(initialValue = emptyList())
     val ttsState by TtsStateHolder.state.collectAsStateWithLifecycle()
-    val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
     val exportProgress by ExportStateHolder.state.collectAsStateWithLifecycle()
 
     val bookFileKey = uiState.book?.fileKey.orEmpty()
@@ -193,7 +186,6 @@ fun ReaderScreen(
     var showTocSheet by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
-    var showHighlightsSheet by remember { mutableStateOf(false) }
     var showEditedTermsSheet by remember { mutableStateOf(false) }
     var termPrefill by remember { mutableStateOf("") }
     val editedTerms by viewModel.editedTerms.collectAsStateWithLifecycle()
@@ -835,13 +827,8 @@ fun ReaderScreen(
                 val chapterTitle = uiState.webChapterPayload?.chapterTitle
                     ?.ifBlank { uiState.chapters.getOrNull(uiState.currentChapterIndex)?.title.orEmpty() }
                     .orEmpty()
-                val bookPercent = (((uiState.currentChapterIndex + 1).toFloat() / uiState.chapters.size.coerceAtLeast(1)) * 100f)
-                    .roundToInt().coerceIn(0, 100)
-                val rightLabel = if (readerSettings.readingMode == ReaderMode.PAGED) {
-                    "Page ${currentPage + 1} / ${totalPages.coerceAtLeast(1)}  •  $bookPercent%"
-                } else {
-                    "Ch ${uiState.currentChapterIndex + 1} / ${uiState.chapters.size}  •  $bookPercent%"
-                }
+                // The top bar carries the position and the bottom bar carries the
+                // percentage, so the footer shows the chapter title and nothing else.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -858,13 +845,7 @@ fun ReaderScreen(
                         color = effectiveSecondaryText.copy(alpha = 0.65f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 12.dp)
-                    )
-                    Text(
-                        text = rightLabel,
-                        fontSize = 11.sp,
-                        color = effectiveSecondaryText.copy(alpha = 0.65f),
-                        maxLines = 1
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -909,13 +890,12 @@ fun ReaderScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            // Chapter position only: the chapter name belongs in the
+                            // footer, and the same figure must not appear twice (8.5.1).
                             val chNum = if (uiState.chapters.isNotEmpty()) {
-                                val pagePart = if (readerSettings.readingMode == ReaderMode.PAGED) {
-                                    " • Pg ${currentPage + 1}/${totalPages.coerceAtLeast(1)}"
-                                } else ""
-                                "Ch ${uiState.currentChapterIndex + 1}/${uiState.chapters.size}$pagePart • ${uiState.webChapterPayload?.chapterTitle.orEmpty()}"
+                                "Chapter ${uiState.currentChapterIndex + 1} of ${uiState.chapters.size}"
                             } else {
-                                uiState.webChapterPayload?.chapterTitle.orEmpty()
+                                ""
                             }
                             Text(
                                 text = chNum,
@@ -927,208 +907,37 @@ fun ReaderScreen(
                         }
                     },
                     actions = {
-                        IconButton(
-                            onClick = { showSearchSheet = true },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_search_button")
-                        ) {
-                            Icon(Icons.Default.Search, contentDescription = "Search in Book")
+                        Box(modifier = Modifier.testTag("reader_top_search")) {
+                            IconButton(
+                                onClick = { showSearchSheet = true },
+                                modifier = Modifier
+                                    .size(width = 38.dp, height = 48.dp)
+                                    .testTag("reader_search_button")
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = "Search in book")
+                            }
                         }
-                        IconButton(
-                            onClick = {
-                                val sentIdx = if (isTtsPlayingThisBook) ttsState.sentenceIndex else 0
-                                viewModel.toggleBookmarkAtCurrentPosition(sentIdx)
-                            },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_bookmark_button")
-                        ) {
-                            Icon(
-                                imageVector = if (chapterHasBookmark) Icons.Default.Bookmark else Icons.Default.BookmarkAdd,
-                                contentDescription = "Bookmark This Page",
-                                tint = if (chapterHasBookmark) MaterialTheme.colorScheme.primary else effectiveText
-                            )
+                        Box(modifier = Modifier.testTag("reader_top_contents")) {
+                            IconButton(
+                                onClick = { showTocSheet = true },
+                                modifier = Modifier
+                                    .size(width = 38.dp, height = 48.dp)
+                                    .testTag("reader_toc_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                    contentDescription = "Contents"
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = { showBookmarksSheet = true },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_bookmarks_button")
-                        ) {
-                            Icon(Icons.Default.Bookmarks, contentDescription = "Bookmarks & Highlights")
-                        }
-                        IconButton(
-                            onClick = { showTocSheet = true },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_toc_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Table of Contents")
-                        }
-                        IconButton(
-                            onClick = {
-                                FloatingOverlayController.setVisible(context, !overlayState.isVisible)
-                            },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_floating_popup_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PictureInPictureAlt,
-                                contentDescription = "Toggle Floating Playback Popup",
-                                tint = if (overlayState.isVisible) MaterialTheme.colorScheme.primary else effectiveText
-                            )
-                        }
-                        Box {
+                        Box(modifier = Modifier.testTag("reader_top_more")) {
                             IconButton(
                                 onClick = { showMoreMenu = true },
                                 modifier = Modifier
                                     .size(width = 38.dp, height = 48.dp)
                                     .testTag("reader_more_menu_button")
                             ) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "More Reader Options")
-                            }
-                            DropdownMenu(
-                                expanded = showMoreMenu,
-                                onDismissRequest = { showMoreMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Reader Settings") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Tune, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showReaderSettingsHub = true
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_settings")
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(if (isTtsPlayingThisBook && ttsState.isPlaying) "Pause Read Aloud" else "Read Aloud")
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (isTtsPlayingThisBook && ttsState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    enabled = uiState.book != null && uiState.webChapterPayload != null,
-                                    onClick = {
-                                        showMoreMenu = false
-                                        triggerReadAloudAction()
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_read_aloud")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Edited Terms (${editedTerms.size})") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Edit, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showEditedTermsSheet = true
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_edited_terms")
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        val highlightCount = allBookmarksAndHighlights.count { it.type == "HIGHLIGHT" }
-                                        Text("Highlights ($highlightCount)")
-                                    },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Highlight, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showHighlightsSheet = true
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_highlights")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Bookmarks & Highlights (${allBookmarksAndHighlights.size})") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Bookmarks, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showBookmarksSheet = true
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_bookmarks")
-                                )
-                                if (primaryAudiobook != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("Open Synced Audiobook") },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Headphones, contentDescription = null)
-                                        },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            viewModel.syncCurrentProgressToAudiobook(primaryAudiobook) { aid ->
-                                                onOpenAudiobook(aid)
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("reader_menu_open_audiobook")
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Pronunciation Rules") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.RecordVoiceOver, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        onOpenPronunciationRules(bookId)
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_pronunciation_rules")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export Audio (MP3 / M4B)") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.AudioFile, contentDescription = null)
-                                    },
-                                    enabled = uiState.book != null,
-                                    onClick = {
-                                        showMoreMenu = false
-                                        val book = uiState.book ?: return@DropdownMenuItem
-                                        ExportChaptersActivity.launchForBook(
-                                            context = context,
-                                            title = book.title,
-                                            author = book.author,
-                                            fileKey = book.fileKey,
-                                            isDirectPath = book.isDirectPath,
-                                            coverPath = book.coverPath
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("reader_export_audio_button")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export Edited EPUB") },
-                                    leadingIcon = {
-                                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
-                                    },
-                                    enabled = uiState.book != null,
-                                    onClick = {
-                                        showMoreMenu = false
-                                        if (uiState.book == null) return@DropdownMenuItem
-                                        // Metadata first: the dialog feeds the export, and
-                                        // cancelling it leaves the original untouched.
-                                        pendingExportMetadata = null
-                                        val openBook = uiState.book
-                                        if (openBook != null) {
-                                            metadataDraft = ReaderMetadataDraft(
-                                                title = openBook.title,
-                                                author = openBook.author,
-                                                language = openBook.language
-                                            )
-                                        }
-                                        pickedCoverBytes = null
-                                        pickedCoverMime = null
-                                        showReaderMetadataDialog = true
-                                    },
-                                    modifier = Modifier.testTag("reader_export_edited_epub_button")
-                                )
+                                Icon(Icons.Default.MoreVert, contentDescription = "More")
                             }
                         }
                     }
@@ -1138,7 +947,9 @@ fun ReaderScreen(
 
         // Floating Bottom Appearance Capsule or Docked TTS Bar
         AnimatedVisibility(
-            visible = showReaderChrome || showAudioPlayerBar,
+            // While this book is being read aloud the docked player is the control,
+            // so nothing floats over the text (8.5, F5).
+            visible = showReaderChrome || showAudioPlayerBar || isTtsPlayingThisBook,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1146,7 +957,7 @@ fun ReaderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp)
         ) {
-            if (showAudioPlayerBar) {
+            if (showAudioPlayerBar || isTtsPlayingThisBook) {
                 ReaderAudioPlayerDockedBar(
                     ttsState = ttsState,
                     onOpenControlsSheet = { showTtsSheet = true },
@@ -1166,8 +977,8 @@ fun ReaderScreen(
                     onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
                     onOpenTypographySheet = { showAppearanceSheet = true },
                     onOpenCustomThemeDialog = { showCustomThemeDialog = true },
-                    onSwitchToAudioBar = { showAudioPlayerBar = true },
-                    onOpenReaderSettings = { showReaderSettingsHub = true }
+                    onReadAloudClick = { triggerReadAloudAction() },
+                    onOpenMore = { showMoreMenu = true }
                 )
             }
         }
@@ -1179,6 +990,175 @@ fun ReaderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 86.dp)
         )
+    }
+
+    // More: seven unique destinations, no duplicates (8.5.5).
+    if (showMoreMenu) {
+        ModalBottomSheet(
+            onDismissRequest = { showMoreMenu = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
+                    .testTag("reader_more_menu")
+            ) {
+                Text(
+                    text = "More",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+
+                // The top bar is down to three icons, so saving a bookmark lives
+                // here (8.5.1: "bookmark becomes a long-press or a row in More").
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            if (chapterHasBookmark) "Remove bookmark on this page"
+                            else "Bookmark this page"
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (chapterHasBookmark) {
+                                Icons.Default.Bookmark
+                            } else {
+                                Icons.Default.BookmarkAdd
+                            },
+                            contentDescription = null,
+                            tint = if (chapterHasBookmark) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            val sentIdx = if (isTtsPlayingThisBook) ttsState.sentenceIndex else 0
+                            viewModel.toggleBookmarkAtCurrentPosition(sentIdx)
+                        }
+                        .testTag("reader_bookmark_button")
+                )
+
+                val highlightCount = allBookmarksAndHighlights.count { it.type == "HIGHLIGHT" }
+                val bookmarkCount = allBookmarksAndHighlights.size - highlightCount
+                ListItem(
+                    headlineContent = { Text("Bookmarks & highlights (${allBookmarksAndHighlights.size})") },
+                    supportingContent = { Text("$bookmarkCount bookmarks · $highlightCount highlights") },
+                    leadingContent = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            showBookmarksSheet = true
+                        }
+                        .testTag("reader_menu_bookmarks")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Text & pronunciation rules (${editedTerms.size})") },
+                    supportingContent = { Text("Change how words are shown and spoken in this book") },
+                    leadingContent = { Icon(Icons.Default.RecordVoiceOver, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            onOpenPronunciationRules(bookId)
+                        }
+                        .testTag("reader_menu_pronunciation_rules")
+                )
+
+                if (primaryAudiobook != null) {
+                    ListItem(
+                        headlineContent = { Text("Read-along audiobook") },
+                        supportingContent = { Text("Open the synced audiobook at this sentence") },
+                        leadingContent = { Icon(Icons.Default.Headphones, contentDescription = null) },
+                        modifier = Modifier
+                            .clickable {
+                                showMoreMenu = false
+                                viewModel.syncCurrentProgressToAudiobook(primaryAudiobook) { aid ->
+                                    onOpenAudiobook(aid)
+                                }
+                            }
+                            .testTag("reader_menu_open_audiobook")
+                    )
+                }
+
+                ListItem(
+                    headlineContent = { Text("Export edited book") },
+                    supportingContent = { Text("Save a copy with your rules applied; the original stays as it is") },
+                    leadingContent = {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            if (uiState.book == null) return@clickable
+                            // Metadata first: the dialog feeds the export, and
+                            // cancelling it leaves the original untouched.
+                            pendingExportMetadata = null
+                            val openBook = uiState.book
+                            if (openBook != null) {
+                                metadataDraft = ReaderMetadataDraft(
+                                    title = openBook.title,
+                                    author = openBook.author,
+                                    language = openBook.language
+                                )
+                            }
+                            pickedCoverBytes = null
+                            pickedCoverMime = null
+                            showReaderMetadataDialog = true
+                        }
+                        .testTag("reader_export_edited_epub_button")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Create audiobook") },
+                    supportingContent = { Text("Turn this book into MP3 chapters or one M4B file") },
+                    leadingContent = { Icon(Icons.Default.AudioFile, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            val book = uiState.book ?: return@clickable
+                            ExportChaptersActivity.launchForBook(
+                                context = context,
+                                title = book.title,
+                                author = book.author,
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                coverPath = book.coverPath
+                            )
+                        }
+                        .testTag("reader_export_audio_button")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Display settings") },
+                    supportingContent = { Text("Layout, text size, theme and advanced reader options") },
+                    leadingContent = { Icon(Icons.Default.Tune, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            showReaderSettingsHub = true
+                        }
+                        .testTag("reader_menu_settings")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Book details") },
+                    supportingContent = { Text("Cover, progress, rules and book actions") },
+                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            onOpenBookDetails(bookId)
+                        }
+                        .testTag("reader_menu_book_details")
+                )
+            }
+        }
     }
 
     // Auto-scrolling Table of Contents Sheet
@@ -1223,13 +1203,13 @@ fun ReaderScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${ch.index + 1}.",
+                                text = "${ch.index + 1}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(36.dp)
+                                modifier = Modifier.width(40.dp)
                             )
                             Text(
-                                text = ch.title,
+                                text = stripLeadingChapterNumber(ch.title, ch.index),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
@@ -1285,19 +1265,8 @@ fun ReaderScreen(
         )
     }
 
-    if (showHighlightsSheet) {
-        BookmarksAndHighlightsSheet(
-            items = allBookmarksAndHighlights.filter { it.type == "HIGHLIGHT" },
-            title = "Highlights",
-            onJumpToItem = { entry ->
-                showHighlightsSheet = false
-                viewModel.requestJumpToLocation(bookId, entry.chapterIndex, entry.sentenceIndex)
-            },
-            onDeleteItem = { id -> viewModel.deleteBookmarkOrHighlight(id) },
-            onDismiss = { showHighlightsSheet = false }
-        )
-    }
-
+    // One sheet, two tabs (8.7). Highlights used to be a second sheet with the
+    // same rows filtered differently.
     if (showBookmarksSheet) {
         BookmarksAndHighlightsSheet(
             items = allBookmarksAndHighlights,
@@ -1724,4 +1693,19 @@ fun ReaderScreen(
             }
         )
     }
+}
+
+/**
+ * TOC rows used to render "144." in a leading column and then the book's own title,
+ * which often already begins with its number, giving "144. 140. Title" (8.7).
+ * The number is stripped only when it matches this chapter's position, so a title
+ * that legitimately starts with a number keeps it.
+ */
+private fun stripLeadingChapterNumber(title: String, index: Int): String {
+    val trimmed = title.trim()
+    val match = Regex("^(\\d{1,4})\\s*[.):\\u2013\\u2014-]?\\s+").find(trimmed) ?: return trimmed
+    val number = match.groupValues[1].toIntOrNull() ?: return trimmed
+    if (number != index + 1) return trimmed
+    val rest = trimmed.substring(match.range.last + 1).trim()
+    return rest.ifBlank { trimmed }
 }
