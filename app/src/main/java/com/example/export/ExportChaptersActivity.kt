@@ -195,7 +195,8 @@ private fun ExportChaptersScreen(
     var editChapterDraft by remember { mutableStateOf("") }
     // S12 is a numbered workflow, so the state is the step, not a sheet flag.
     // 2 = chapters, 4 = output & details, 5 = review. 1 and 3 arrive in 5C.
-    var step by remember { mutableIntStateOf(2) }
+    var step by remember { mutableIntStateOf(1) }
+    var showVoicePicker by remember { mutableStateOf(false) }
 
     // Advanced M4B Audiobook & Folder state
     var selectedFolderUri by remember { mutableStateOf("") }
@@ -366,7 +367,7 @@ private fun ExportChaptersScreen(
             pitch = ttsState.pitch
         )
         AudioExportService.startExport(context, config)
-        step = 2
+        step = 1
     }
 
     Scaffold(
@@ -388,7 +389,7 @@ private fun ExportChaptersScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Step 2 of 5 · Choose chapters · $sourceTitle",
+                            text = "Step 1 of 4 · Choose chapters · $sourceTitle",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -503,7 +504,7 @@ private fun ExportChaptersScreen(
                                 )
                             }
                             Button(
-                                onClick = { step = 3 },
+                                onClick = { step = 2 },
                                 enabled = selectedCount > 0 && !isLoading,
                                 modifier = Modifier.testTag("export_choose_output_button")
                             ) {
@@ -703,8 +704,8 @@ private fun ExportChaptersScreen(
         )
     }
 
-    // Step 5 of 5 — Review & create (8.12).
-    if (step == 5) {
+    // Step 4 of 4 — Review & create (8.12).
+    if (step == 4) {
         val chosen = chapters.filter { it.isSelected }
         val minutes = chosen.sumOf { it.estimatedMinutes }
         // Three formats, three real sizes: keeping the MP3s alongside the M4B writes
@@ -738,9 +739,9 @@ private fun ExportChaptersScreen(
                     .padding(bottom = 28.dp)
             ) {
                 StepHeaderBar(
-                    step = 5,
+                    step = 4,
                     title = "Review & create",
-                    onBack = { step = 4 },
+                    onBack = { step = 3 },
                     modifier = Modifier.padding(top = 12.dp)
                 )
                 Text(
@@ -813,7 +814,7 @@ private fun ExportChaptersScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { step = 4 },
+                    onClick = { step = 3 },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Back to edit")
@@ -822,10 +823,9 @@ private fun ExportChaptersScreen(
         }
     }
 
-    // Step 3 of 5 — Choose a voice (8.12). Speed, pitch and preview are wired here;
-    // engine, language and voice come from the current TTS settings and are changed in
-    // Settings until 5D adds the pickers.
-    if (step == 3) {
+    // Step 2 of 4 — Choose a voice (8.12). Engine, language and voice open the app's own
+    // picker sheet, so the heading is true; speed and pitch are edited inline.
+    if (step == 2) {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize()
@@ -838,9 +838,9 @@ private fun ExportChaptersScreen(
                     .padding(bottom = 28.dp)
             ) {
                 StepHeaderBar(
-                    step = 3,
+                    step = 2,
                     title = "Choose a voice",
-                    onBack = { step = 2 },
+                    onBack = { step = 1 },
                     modifier = Modifier.padding(top = 12.dp)
                 )
                 Text(
@@ -852,6 +852,15 @@ private fun ExportChaptersScreen(
                 ReviewRow("Engine", ttsState.selectedEnginePackage.ifBlank { "System default" })
                 ReviewRow("Language", ttsState.selectedLocaleTag.ifBlank { "Device default" })
                 ReviewRow("Voice", ttsState.selectedVoiceName.ifBlank { "Default voice" })
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showVoicePicker = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_change_voice")
+                ) {
+                    Text("Change engine, language or voice")
+                }
 
                 Spacer(Modifier.height(12.dp))
                 Text(
@@ -909,7 +918,7 @@ private fun ExportChaptersScreen(
 
                 Spacer(Modifier.height(20.dp))
                 Button(
-                    onClick = { step = 4 },
+                    onClick = { step = 3 },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
@@ -919,7 +928,7 @@ private fun ExportChaptersScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { step = 2 },
+                    onClick = { step = 1 },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Back to chapters")
@@ -928,8 +937,17 @@ private fun ExportChaptersScreen(
         }
     }
 
-    // Step 4 of 5 — Output & details: the old Output sheet as a full step.
-    if (step == 4) {
+    // The same picker the reader uses, so there is one implementation of engine,
+    // language and voice selection.
+    if (showVoicePicker) {
+        com.example.ui.components.TtsControlsModalSheet(
+            ttsState = ttsState,
+            onDismiss = { showVoicePicker = false }
+        )
+    }
+
+    // Step 3 of 4 — Output & details: the old Output sheet as a full step.
+    if (step == 3) {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize()
@@ -942,9 +960,9 @@ private fun ExportChaptersScreen(
                     .padding(bottom = 28.dp)
             ) {
                 StepHeaderBar(
-                    step = 4,
+                    step = 3,
                     title = "Output & details",
-                    onBack = { step = 3 },
+                    onBack = { step = 2 },
                     modifier = Modifier.padding(top = 12.dp)
                 )
                 Text(
@@ -1250,7 +1268,7 @@ private fun ExportChaptersScreen(
                 Spacer(Modifier.height(18.dp))
 
                 Button(
-                    onClick = { step = 5 },
+                    onClick = { step = 4 },
                     enabled = selectedFolderUri.isNotBlank() && selectedCount > 0,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1277,7 +1295,7 @@ private fun ExportChaptersScreen(
     }
 }
 
-/** "Step 4 of 5" with the step name and a back arrow to the previous step. */
+/** "Step 3 of 4" with the step name and a back arrow to the previous step. */
 @Composable
 private fun StepHeaderBar(
     step: Int,
@@ -1299,7 +1317,7 @@ private fun StepHeaderBar(
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Step $step of 5",
+                text = "Step $step of 4",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
             )

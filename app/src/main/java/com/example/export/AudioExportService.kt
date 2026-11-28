@@ -564,6 +564,11 @@ class AudioExportService : Service() {
     }
 
     private fun resolveCoverArtBytes(config: ExportBatchConfig): Pair<ByteArray?, String?> {
+        // Approved §11.1.9 exception (5B.1). This is the first check on purpose: a chosen
+        // image stays in customCoverUri when the switch is turned off, so a guard placed
+        // after the override branch would still embed it while the review says "None".
+        if (!config.m4aMetadata.includeCover) return null to null
+
         val overrideUri = config.m4aMetadata.coverOverrideUri
         if (!overrideUri.isNullOrBlank()) {
             val bytes = runCatching {
@@ -578,13 +583,6 @@ class AudioExportService : Service() {
                 return bytes to savedFile.absolutePath
             }
         }
-
-        // Approved §11.1.9 exception (5B.1): the review step tells the user "Cover: None"
-        // when the switch is off, so the flag has to be honoured for every format, not
-        // only inside the M4B builder. The exported library row still uses
-        // config.coverPath as its thumbnail; filenames, tags and sync_map.json are
-        // untouched.
-        if (!config.m4aMetadata.includeCover) return null to null
 
         val epubCover = config.coverPath?.let { path ->
             runCatching { File(path).takeIf { it.exists() }?.readBytes() }.getOrNull()
