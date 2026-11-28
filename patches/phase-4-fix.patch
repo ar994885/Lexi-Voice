@@ -1,0 +1,43 @@
+diff --git a/app/src/main/java/com/example/ui/screens/BookScreen.kt b/app/src/main/java/com/example/ui/screens/BookScreen.kt
+index e74ef3f..7972fea 100644
+--- a/app/src/main/java/com/example/ui/screens/BookScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/BookScreen.kt
+@@ -389,7 +389,7 @@ private fun BookContent(
+             if (linkedAudiobook != null) {
+                 Spacer(Modifier.height(8.dp))
+                 LexiSettingRow(
+-                    title = "Audiobook: ${formatDuration(linkedAudiobook.durationMs)} · ${audiobookPercent(linkedAudiobook)}% listened",
++                    title = "Audiobook: ${formatBookDuration(linkedAudiobook.durationMs)} · ${audiobookPercent(linkedAudiobook)}% listened",
+                     explanation = "Open the player where you left off",
+                     icon = Icons.Filled.Headphones,
+                     showChevron = true,
+@@ -486,7 +486,7 @@ private fun BookContent(
+         LexiSettingRow(
+             title = "Read-along audiobook",
+             explanation = linkedAudiobook?.let {
+-                "${formatDuration(it.durationMs)} · synced"
++                "${formatBookDuration(it.durationMs)} · synced"
+             } ?: "None yet · Create audiobook",
+             icon = Icons.Filled.Headphones,
+             showChevron = linkedAudiobook != null,
+@@ -547,7 +547,7 @@ private fun audiobookPercent(audiobook: AudiobookEntity): Int {
+         .coerceIn(0, 100)
+ }
+ 
+-private fun formatDuration(ms: Long): String {
++private fun formatBookDuration(ms: Long): String {
+     if (ms <= 0L) return "0m"
+     val totalMinutes = ms / 60_000L
+     val hours = totalMinutes / 60
+diff --git a/app/src/main/java/com/example/ui/screens/LibraryScreen.kt b/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+index 8ba3b35..f0961b8 100644
+--- a/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.DeleteForever
+ import androidx.compose.material.icons.filled.DeleteOutline
+ import androidx.compose.material.icons.filled.Folder
+ import androidx.compose.material.icons.filled.GridView
++import androidx.compose.material.icons.filled.Headphones
+ import androidx.compose.material.icons.filled.Info
+ import androidx.compose.material.icons.filled.MoreVert
+ import androidx.compose.material.icons.filled.Search
