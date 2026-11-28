@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -68,7 +67,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.data.db.BookEntity
 import com.example.export.ExportChaptersActivity
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
@@ -87,6 +85,7 @@ import com.example.ui.screens.PasteAndSpeakScreen
 import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpeakingTextProcessScreen
+import com.example.ui.screens.StudioExportEpubScreen
 import com.example.ui.screens.StudioScreen
 import com.example.ui.theme.LexiVoiceTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -100,11 +99,13 @@ object Routes {
     const val SETTINGS = "settings"
     const val STUDIO = "studio"
     const val BOOK = "book/{bookId}"
+    const val EXPORT_EPUB = "export_epub/{bookId}"
     const val READER = "reader/{bookId}"
     const val M4B_PLAYER = "m4b_player/{audiobookId}"
     const val PRONUNCIATION_RULES = "pronunciation_rules?bookId={bookId}"
 
     fun bookRoute(bookId: Long): String = "book/$bookId"
+    fun exportEpubRoute(bookId: Long): String = "export_epub/$bookId"
     fun readerRoute(bookId: Long): String = "reader/$bookId"
     fun m4bPlayerRoute(audiobookId: Long): String = "m4b_player/$audiobookId"
     fun pronunciationRulesRoute(bookId: Long = -1L): String = "pronunciation_rules?bookId=$bookId"
@@ -274,28 +275,9 @@ private fun LexiVoiceAppRoot(
         (recentBooks + libraryBooks).distinctBy { it.id }
     }
 
-    var pendingExportBook by remember { mutableStateOf<BookEntity?>(null) }
     // Which Studio tile sent the user to the Book screen ("create" or "export-epub").
     // Cleared as soon as the Book screen acts on it, so rotation cannot replay it.
     var pendingBookAction by remember { mutableStateOf<String?>(null) }
-    val exportEditedEpubLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/epub+zip")
-    ) { uri ->
-        val target = pendingExportBook
-        pendingExportBook = null
-        if (uri != null && target != null) {
-            libraryViewModel.exportEditedEpubForBook(target, uri) { result ->
-                Toast.makeText(
-                    context,
-                    context.getString(
-                        if (result.success) R.string.book_export_done else R.string.book_export_failed
-                    ),
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-    }
-
     // An .epub opened from a file manager or a share sheet arrives as a VIEW
     // intent. Import it into the library and go straight into the reader.
     LaunchedEffect(Unit) {
@@ -546,13 +528,36 @@ private fun LexiVoiceAppRoot(
                             )
                         },
                         onExportEditedBook = { book ->
-                            pendingExportBook = book
-                            exportEditedEpubLauncher.launch("${book.title} (Edited).epub")
+                            navController.navigate(Routes.exportEpubRoute(book.id)) {
+                                launchSingleTop = true
+                            }
                         },
                         onOpenBookFolders = { navigateTopLevel(Routes.FOLDERS) },
                         initialAction = pendingBookAction,
                         onActionConsumed = { pendingBookAction = null }
                     )
+                }
+
+                composable(
+                    route = Routes.EXPORT_EPUB,
+                    arguments = listOf(navArgument("bookId") { type = NavType.LongType })
+                ) { entry ->
+                    val bookId = entry.arguments?.getLong("bookId") ?: -1L
+                    val bookFlow = remember(bookId) { libraryViewModel.observeBook(bookId) }
+                    val book by bookFlow.collectAsStateWithLifecycle(initialValue = null)
+                    val current = book
+                    if (current != null) {
+                        StudioExportEpubScreen(
+                            book = current,
+                            viewModel = libraryViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenRules = { id ->
+                                navController.navigate(Routes.pronunciationRulesRoute(id)) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
                 }
 
                 composable(

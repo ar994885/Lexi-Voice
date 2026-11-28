@@ -614,3 +614,43 @@ fun LexiSettingRow(
         }
     }
 }
+
+/**
+ * "Step 3 of 5" with the step name and a back arrow, for the two Studio wizards (6.4).
+ * The audiobook wizard still carries its own private copy; it should move here when
+ * that file is next opened.
+ */
+@Composable
+fun LexiStepHeader(
+    step: Int,
+    totalSteps: Int,
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("lexi_step_header"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onBack, modifier = Modifier.testTag("lexi_step_back")) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back to the previous step"
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Step $step of $totalSteps",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

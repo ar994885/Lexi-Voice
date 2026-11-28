@@ -855,6 +855,9 @@ private fun ExportChaptersScreen(
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { showVoicePicker = true },
+                    // The sheet carries play/pause and a sleep timer as well as the
+                    // pickers, so it stays closed while an export is writing audio.
+                    enabled = !exportProgress.isRunning,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("create_change_voice")
