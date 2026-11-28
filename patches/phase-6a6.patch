@@ -1,0 +1,192 @@
+diff --git a/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt b/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
+index 8384a64..9213c30 100644
+--- a/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
+@@ -64,6 +64,9 @@ import com.example.ui.components.LexiScreenScaffold
+ import com.example.ui.components.LexiSecondaryButton
+ import com.example.ui.components.LexiStepHeader
+ import java.io.File
++import java.util.Locale
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ 
+ /**
+@@ -121,6 +124,10 @@ fun StudioExportEpubScreen(
+     var downloadProgress by remember { mutableStateOf(0f) }
+     var downloadFailed by remember { mutableStateOf(false) }
+     var checking by remember { mutableStateOf(false) }
++    var checkElapsed by remember { mutableIntStateOf(0) }
++    var checkJob by remember { mutableStateOf<Job?>(null) }
++    var checkTimedOut by remember { mutableStateOf(false) }
++    var checkCancelled by remember { mutableStateOf(false) }
+     var destinationUri by remember { mutableStateOf<Uri?>(null) }
+     var destinationName by remember { mutableStateOf("") }
+ 
+@@ -148,7 +155,7 @@ fun StudioExportEpubScreen(
+         exporting = true
+         result = null
+         report = null
+-        scope.launch {
++        val job = scope.launch {
+             // getRulesForExport, not the reader-display variant: the reader applies
+             // WORD-scoped ("this word") terms itself by range, so that accessor strips
+             // them. The exporter applies them by range and needs them present.
+@@ -192,16 +199,33 @@ fun StudioExportEpubScreen(
+                 // EPUBCheck on a big book runs for seconds after the bar reads 100%,
+                 // so the screen says what it is doing instead of freezing.
+                 checking = checkMode != "skip"
++                checkTimedOut = false
++                checkCancelled = false
+                 report = when {
+                     checkMode == "builtin" -> EpubValidator.validate(context, destination)
+-                    checkMode == "official" && EpubCheckRunner.isAvailable(context) ->
+-                        EpubCheckRunner.validate(context, destination)?.asReport()
++                    checkMode == "official" && EpubCheckRunner.isAvailable(context) -> {
++                        // null means the 4-minute guard in EpubCheckRunner fired.
++                        val official = EpubCheckRunner.validate(context, destination)
++                        if (official == null) checkTimedOut = true
++                        official?.asReport()
++                    }
+                     else -> null
+                 }
+                 checking = false
+             }
+             exporting = false
+         }
++        checkJob = job
++    }
++
++    LaunchedEffect(checking) {
++        if (checking) {
++            checkElapsed = 0
++            while (checking) {
++                delay(1000)
++                checkElapsed++
++            }
++        }
+     }
+ 
+     val createDocument = rememberLauncherForActivityResult(
+@@ -503,6 +527,20 @@ fun StudioExportEpubScreen(
+                             }
+                         }
+                     }
++                    if (book.chapterCount >= 100) {
++                        Text(
++                            text = "${book.chapterCount} chapters — the official check can take a few minutes; the built-in check is instant.",
++                            style = MaterialTheme.typography.bodySmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant,
++                            modifier = Modifier.testTag("epub_check_big_book_warning")
++                        )
++                        Text(
++                            text = "The official check gives up after 4 minutes.",
++                            style = MaterialTheme.typography.bodySmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant
++                        )
++                        Spacer(Modifier.height(8.dp))
++                    }
+                     CheckOption(
+                         selected = checkMode == "skip",
+                         title = "Skip the check",
+@@ -565,12 +603,34 @@ fun StudioExportEpubScreen(
+                     if (exporting && checking) {
+                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                         Spacer(Modifier.height(6.dp))
+-                        Text(
+-                            text = "Checking the exported file…",
+-                            style = MaterialTheme.typography.bodySmall,
+-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                            modifier = Modifier.testTag("epub_checking")
+-                        )
++                        Row(
++                            modifier = Modifier.fillMaxWidth(),
++                            verticalAlignment = Alignment.CenterVertically
++                        ) {
++                            Text(
++                                text = "Checking… " + String.format(
++                                    Locale.US,
++                                    "%d:%02d",
++                                    checkElapsed / 60,
++                                    checkElapsed % 60
++                                ),
++                                style = MaterialTheme.typography.bodySmall,
++                                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                modifier = Modifier
++                                    .weight(1f)
++                                    .testTag("epub_checking")
++                            )
++                            TextButton(
++                                onClick = {
++                                    checkJob?.cancel()
++                                    checkCancelled = true
++                                    checking = false
++                                },
++                                modifier = Modifier.testTag("epub_check_cancel")
++                            ) {
++                                Text("Cancel")
++                            }
++                        }
+                     } else if (exporting) {
+                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                         Spacer(Modifier.height(6.dp))
+@@ -601,6 +661,59 @@ fun StudioExportEpubScreen(
+                             modifier = Modifier.fillMaxWidth()
+                         )
+                     } else {
++                        if (result?.success == true && (checkTimedOut || checkCancelled)) {
++                            Card(
++                                colors = CardDefaults.cardColors(
++                                    containerColor = MaterialTheme.colorScheme.secondaryContainer
++                                ),
++                                modifier = Modifier
++                                    .fillMaxWidth()
++                                    .testTag("epub_check_outcome")
++                            ) {
++                                Column(modifier = Modifier.padding(12.dp)) {
++                                    Text(
++                                        text = if (checkTimedOut) {
++                                            "The official check timed out after 4 minutes."
++                                        } else {
++                                            "Check cancelled."
++                                        },
++                                        style = MaterialTheme.typography.bodyMedium
++                                    )
++                                    Text(
++                                        text = "The exported file is saved either way.",
++                                        style = MaterialTheme.typography.bodySmall,
++                                        color = MaterialTheme.colorScheme.onSurfaceVariant
++                                    )
++                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                                        TextButton(
++                                            onClick = {
++                                                val target = destinationUri
++                                                if (target != null) {
++                                                    scope.launch {
++                                                        report = EpubValidator.validate(context, target)
++                                                        checkTimedOut = false
++                                                        checkCancelled = false
++                                                    }
++                                                }
++                                            },
++                                            modifier = Modifier.testTag("epub_check_run_builtin")
++                                        ) {
++                                            Text("Run the built-in check")
++                                        }
++                                        TextButton(
++                                            onClick = {
++                                                checkTimedOut = false
++                                                checkCancelled = false
++                                            },
++                                            modifier = Modifier.testTag("epub_check_keep_unchecked")
++                                        ) {
++                                            Text("Keep it unchecked")
++                                        }
++                                    }
++                                }
++                            }
++                            Spacer(Modifier.height(12.dp))
++                        }
+                         ExportResult(
+                             result = result!!,
+                             report = report,
