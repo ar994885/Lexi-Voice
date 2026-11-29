@@ -60,7 +60,7 @@ fun ReaderSettingsHubSheet(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = "Reader Settings",
+                text = "Display settings",
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(bottom = 8.dp)
             )

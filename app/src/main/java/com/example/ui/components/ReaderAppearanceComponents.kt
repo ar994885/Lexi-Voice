@@ -398,7 +398,7 @@ fun ReaderTypographySheet(
                         )
                         Column {
                             Text(
-                                text = "Follow Original Book Styling",
+                                text = "Use the book's own formatting",
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
@@ -879,7 +879,7 @@ fun CustomCssEditorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Default.Code, contentDescription = null) },
-        title = { Text("Custom Reader CSS") },
+        title = { Text("Custom book styling (advanced)") },
         text = {
             Column(
                 modifier = Modifier

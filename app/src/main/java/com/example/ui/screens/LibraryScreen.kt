@@ -1196,7 +1196,7 @@ fun LibraryScreen(
                             .fillMaxWidth()
                             .testTag("delete_book_permanently_button")
                     ) {
-                        Text("Delete File Permanently")
+                        Text("Delete the file from this device")
                     }
                     OutlinedButton(
                         onClick = {
@@ -1207,7 +1207,7 @@ fun LibraryScreen(
                             .fillMaxWidth()
                             .testTag("remove_book_from_library_button")
                     ) {
-                        Text("Remove from Library Only")
+                        Text("Remove from library")
                     }
                     TextButton(
                         onClick = { bookToDeleteConfirm = null },

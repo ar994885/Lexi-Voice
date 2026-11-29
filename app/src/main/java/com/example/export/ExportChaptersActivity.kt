@@ -1127,7 +1127,7 @@ private fun ExportChaptersScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Sync audio with EPUB read-along",
+                                text = "Keep text and audio in step",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(

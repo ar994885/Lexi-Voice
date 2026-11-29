@@ -103,3 +103,19 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   one gesture is the drift the sweep exists to remove.
 - Not verified here: "Next: output & details" is longer than the label it replaces and
   sits beside the selection count. It needs a fontScale 1.3 look on a device.
+
+## Phase 7C5 — the sweep's last rows
+
+- Seven strings applied: "Keep text and audio in step", "Delete the file from this
+  device", "Remove from library", "Custom book styling (advanced)", "Use the book's own
+  formatting", "Display settings" (the reader hub's title), and the FAB's
+  contentDescription "Add rule". One stale KDoc in the builder that still named the old
+  "Compile to M4B" label was corrected with them.
+- Rows the appendix lists as present but that are gone from the tree, checked by exact
+  literal: "Direct Path", "Delete Book", "Pronunciation Rules", "Reader Settings" outside
+  the hub, and the four `tab_*` strings deleted in 7C2.
+- Deliberately still open: "Paste & Speak" survives as two *default data* strings (the
+  author on a scratchpad export and the fallback clip title), not as screen labels.
+  Renaming them would change exported metadata, so they stay until that is a decision.
+- "Range" and "Dismiss" are not swept as literals: 7C4 already moved the chip to "Select a
+  range", and Listen's "Dismiss" clears the compile strip rather than removing a row.

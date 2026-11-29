@@ -221,7 +221,7 @@ fun SpeakingTextProcessScreen(
                     .navigationBarsPadding()
                     .testTag("add_pronunciation_rule_fab")
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Pronunciation Rule")
+                Icon(Icons.Default.Add, contentDescription = "Add rule")
             }
         }
     ) { paddingValues ->

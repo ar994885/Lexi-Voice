@@ -1282,7 +1282,7 @@ private fun buildSeedFromSafTree(context: android.content.Context, treeUri: Uri)
 }
 
 /**
- * The compile dialog, still opened by Listen's "Compile to M4B" action on an audiobook
+ * The compile dialog, still opened by Listen's "Build audiobook" action on an audiobook
  * card. It is now assembled from [BuilderDetailsStep], [BuilderChaptersStep] and
  * [BuilderDeleteSourcesRow] — the same pieces S14's steps use — so the two entry points
  * cannot drift apart. Its layout, order and confirm behaviour are unchanged.
