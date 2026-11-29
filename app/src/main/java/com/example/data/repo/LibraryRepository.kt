@@ -16,8 +16,11 @@ import com.example.data.db.BookEntity
 import com.example.data.db.FolderDao
 import com.example.data.db.LibrarySortOption
 import com.example.data.db.WatchedFolderEntity
+import com.example.util.NaturalOrder
+import com.example.util.sortedNaturallyBy
 import com.example.epub.EpubParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,15 +58,39 @@ class LibraryRepository(
         languageFilter: String? = null,
         showHidden: Boolean = false,
         sortOption: LibrarySortOption = LibrarySortOption.RECENT
-    ): Flow<List<BookEntity>> = bookDao.observeLibraryBooks(
-        searchQuery = searchQuery,
-        folderFilter = folderFilter,
-        shelfId = shelfId,
-        progressFilter = progressFilter,
-        languageFilter = languageFilter,
-        showHidden = showHidden,
-        sortOption = sortOption
-    )
+    ): Flow<List<BookEntity>> = bookDao
+        .observeLibraryBooks(
+            searchQuery = searchQuery,
+            folderFilter = folderFilter,
+            shelfId = shelfId,
+            progressFilter = progressFilter,
+            languageFilter = languageFilter,
+            showHidden = showHidden,
+            sortOption = sortOption
+        )
+        // SQLite has no natural sort, so "Book 10" lands before "Book 2". The DAO keeps its
+        // COLLATE NOCASE ordering (section 11.1: no query change) and the title/author
+        // orderings are redone here with the shared comparator. Date and recency sorts are
+        // left exactly as the query returned them.
+        .map { books ->
+            when (sortOption) {
+                LibrarySortOption.TITLE -> books.sortedNaturallyBy { it.title }
+                LibrarySortOption.AUTHOR -> books.sortedWith(
+                    compareBy(NaturalOrder) { it.author }.thenBy(NaturalOrder) { it.title }
+                )
+                // Direction matters: the two progress sorts differ only in it, and the
+                // tie-break on title is natural in both.
+                LibrarySortOption.PROGRESS_ASC -> books.sortedWith(
+                    compareBy<BookEntity> { it.progressPercent }
+                        .thenBy(NaturalOrder) { it.title }
+                )
+                LibrarySortOption.PROGRESS_DESC -> books.sortedWith(
+                    compareByDescending<BookEntity> { it.progressPercent }
+                        .thenBy(NaturalOrder) { it.title }
+                )
+                LibrarySortOption.RECENT, LibrarySortOption.DATE_ADDED -> books
+            }
+        }
 
     fun observeLibraryBooks(
         searchQuery: String,

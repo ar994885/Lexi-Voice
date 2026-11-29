@@ -90,6 +90,7 @@ import com.example.ui.components.LexiSecondaryButton
 import com.example.ui.components.LexiSectionHeader
 import com.example.ui.components.LexiStepHeader
 import java.io.File
+import com.example.util.sortedNaturallyBy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -250,7 +251,7 @@ fun M4bBuilderScreen(
                             isDirectPath = false,
                             durationMs = dur
                         )
-                    }.sortedBy { it.fileName.lowercase() }
+                    }.sortedNaturallyBy { it.fileName }
                 }
                 val defaultTree = savedFolders.firstOrNull()?.uri.orEmpty()
                 applySeed(
@@ -332,9 +333,9 @@ fun M4bBuilderScreen(
 
     LexiScreenScaffold(
         title = "Build from audio files",
-        // Same split as S13: the app bar leaves the flow, the step header walks back a
-        // step. Two different jobs, so they are not the same callback.
-        onBack = onBack,
+        // One arrow, in the step header: it walks back a step and, from step 1, leaves the
+        // flow. Two arrows a line apart did the same job twice (8J, bug 7).
+        onBack = null,
         modifier = modifier.testTag("studio_build_screen")
     ) { innerPadding ->
         Column(
@@ -1258,7 +1259,7 @@ private fun buildSeedFromSafTree(context: android.content.Context, treeUri: Uri)
     val docFiles = rootDoc.listFiles()
     val mp3Docs = docFiles
         .filter { it.isFile && (it.name?.endsWith(".mp3", ignoreCase = true) == true) }
-        .sortedBy { it.name.orEmpty().lowercase() }
+        .sortedNaturallyBy { it.name.orEmpty() }
 
     if (mp3Docs.isEmpty()) return null
 

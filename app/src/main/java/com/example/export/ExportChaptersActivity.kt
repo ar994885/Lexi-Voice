@@ -739,7 +739,12 @@ private fun ExportChaptersScreen(
 
         Surface(
             color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize()
+            // These step screens are siblings of the Scaffold, not its content, so they
+            // cover the app bar and start at y=0. The inset the bar would have paid is
+            // paid here instead (8J, bug 2).
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
             Column(
                 modifier = Modifier
@@ -838,7 +843,12 @@ private fun ExportChaptersScreen(
     if (step == 2) {
         Surface(
             color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize()
+            // These step screens are siblings of the Scaffold, not its content, so they
+            // cover the app bar and start at y=0. The inset the bar would have paid is
+            // paid here instead (8J, bug 2).
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
             Column(
                 modifier = Modifier
@@ -963,7 +973,12 @@ private fun ExportChaptersScreen(
     if (step == 3) {
         Surface(
             color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize()
+            // These step screens are siblings of the Scaffold, not its content, so they
+            // cover the app bar and start at y=0. The inset the bar would have paid is
+            // paid here instead (8J, bug 2).
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
             Column(
                 modifier = Modifier

@@ -96,7 +96,9 @@ fun StudioExportEpubScreen(
     val app = context.applicationContext as LexiVoiceApplication
     val scope = rememberCoroutineScope()
 
-    var step by remember { mutableIntStateOf(1) }
+    // rememberSaveable: this decides which step renders, so restoring the fields
+    // without it hides them behind step 1 (8J, bug 3).
+    var step by rememberSaveable { mutableIntStateOf(1) }
 
     // Step 2
     var applyRules by rememberSaveable { mutableStateOf(true) }
@@ -269,7 +271,9 @@ fun StudioExportEpubScreen(
 
     LexiScreenScaffold(
         title = "Export edited book",
-        onBack = onBack,
+        // The step header's arrow is the only one: it walks back a step and, from step 1,
+        // leaves the flow. Two arrows a line apart did the same job twice (8J, bug 7).
+        onBack = null,
         modifier = modifier.testTag("epub_export_screen")
     ) { innerPadding ->
         Column(

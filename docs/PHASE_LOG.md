@@ -331,3 +331,32 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   its chapter list — saving the step without the chapters would restore onto an empty
   step 2. `progress` stays a plain `remember` because a `Pair` is not Bundle-friendly and
   would throw on save; cover bytes and URIs stay unsaved.
+
+## Phase 8J1 — natural chapter order (device pass, bug 1)
+
+- New `com.example.util.NaturalOrder`: digit runs compare as numbers, everything else
+  case-insensitively, leading zeros insignificant. Verified against
+  Chapter-1/2/3/10/11/100 — the lexicographic order the device showed is gone.
+- Applied at all four sorts: `M4bBuilderScreen` (picked files and folder children) and
+  `AudiobookRepository` (folder files and SAF documents). The repository is a section 11.1
+  file; both changes are call-site sorts inside existing methods — no query, no schema, no
+  behaviour beyond the order — which is what rule 11.1.4 allows. Recorded here rather than
+  as a new exception.
+- The Library's Title/AUTHOR/PROGRESS sorts are redone in `LibraryRepository` after the DAO
+  returns: SQLite has no natural sort and `Daos.kt` keeps its `COLLATE NOCASE` ordering
+  untouched. Progress direction is preserved, and the title tie-break is natural in both.
+- Deliberately not done: no `COLLATE` added to the schema, no DAO change.
+
+## Phase 8J2 — insets, the missed step state, and the second back arrow
+
+- **Bug 2.** Steps 2-4 of Create audiobook are rendered as siblings of the `Scaffold`, not
+  as its content — which is why the app bar appeared to vanish and the step header drew
+  from y=0. Each step `Surface` now pays the status-bar inset itself. The two Compose
+  wizards are unaffected: their content is the scaffold's, padded by `innerPadding`, and
+  the double arrow in bug 7 is the proof their app bar is present.
+- **Bug 3.** `StudioExportEpubScreen`'s `step` was the one value 8I missed (its sweep
+  matched `mutableStateOf`, not `mutableIntStateOf`). Now `rememberSaveable`; the other two
+  wizards were audited and are already saveable.
+- **Bug 7.** The builder and the EPUB wizard pass `onBack = null` to `LexiScreenScaffold`:
+  the step header's arrow already walks back a step and leaves the flow from step 1, so the
+  app bar's arrow was the same job twice, one line apart. No navigation is lost.

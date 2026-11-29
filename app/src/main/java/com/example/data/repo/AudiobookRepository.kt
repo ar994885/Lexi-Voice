@@ -21,6 +21,7 @@ import com.example.data.db.AudiobookDao
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.FolderDao
 import com.example.data.prefs.PreferencesRepository
+import com.example.util.sortedNaturallyBy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -727,7 +728,7 @@ class AudiobookRepository(
         mp3Files: List<File>,
         existingSync: BookSyncMap?
     ): BookSyncMap {
-        val sorted = mp3Files.sortedBy { it.name.lowercase() }
+        val sorted = mp3Files.sortedNaturallyBy { it.name }
         val existingByName = existingSync?.chapters.orEmpty().associateBy { it.fileName }
         var detectedAlbum = existingSync?.bookTitle.orEmpty()
         var detectedArtist = existingSync?.author.orEmpty()
@@ -770,7 +771,7 @@ class AudiobookRepository(
         mp3Docs: List<Triple<String, String, Uri>>,
         existingSync: BookSyncMap?
     ): BookSyncMap {
-        val sorted = mp3Docs.sortedBy { it.second.lowercase() }
+        val sorted = mp3Docs.sortedNaturallyBy { it.second }
         val existingByName = existingSync?.chapters.orEmpty().associateBy { it.fileName }
         var detectedAlbum = existingSync?.bookTitle.orEmpty()
         var detectedArtist = existingSync?.author.orEmpty()
