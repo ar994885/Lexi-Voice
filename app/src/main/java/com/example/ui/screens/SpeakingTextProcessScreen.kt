@@ -819,16 +819,16 @@ fun PronunciationRuleEditorDialog(
 
                 HorizontalDivider()
 
-                Text("Apply Rule To", style = MaterialTheme.typography.labelLarge)
+                Text("What it changes", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("TTS & Audio Export", style = MaterialTheme.typography.bodyMedium)
+                        Text("Spoken", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Modifies spoken voice & MP3/M4B export",
+                            "Changes the voice and the MP3/M4B export",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -839,6 +839,25 @@ fun PronunciationRuleEditorDialog(
                         modifier = Modifier.testTag("pronunciation_apply_audio_switch")
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Shown", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Changes the text in the reader and in an exported edited book",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = applyToReaderText,
+                        onCheckedChange = { applyToReaderText = it },
+                        modifier = Modifier.testTag("pronunciation_apply_reader_switch")
+                    )
+                }
                 HorizontalDivider()
 
                 Text("Rule Scope", style = MaterialTheme.typography.labelLarge)
@@ -846,14 +865,14 @@ fun PronunciationRuleEditorDialog(
                     FilterChip(
                         selected = scopeChoice == PronunciationScope.GLOBAL,
                         onClick = { scopeChoice = PronunciationScope.GLOBAL },
-                        label = { Text("Global — All Books") },
+                        label = { Text("All books") },
                         modifier = Modifier.testTag("scope_global_chip")
                     )
                     FilterChip(
                         selected = scopeChoice == PronunciationScope.BOOK,
                         onClick = { scopeChoice = PronunciationScope.BOOK },
                         enabled = (targetBookId != null && targetBookId!! > 0L) || availableBooks.isNotEmpty(),
-                        label = { Text("This Book Only") },
+                        label = { Text("This book") },
                         modifier = Modifier.testTag("scope_book_chip")
                     )
                 }

@@ -173,3 +173,30 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   a book rule with the same word stay duplicates when the view is narrowed to one book.
   When the twin is not on screen the note says "Duplicates a rule outside this view"; it
   only says "This looks like a duplicate" when the other copy is visible.
+
+## Phase 7E1 — the rule editor's vocabulary
+
+- The editor dialog now speaks the row's language: the "Apply Rule To" header is
+  "What it changes", the audio row is **Spoken** and the reader row is **Shown**. The
+  Shown row is new — the dialog already carried an `applyToReaderText` value through
+  `onSave`, but had no control for it, so a rule created here was spoken-only until the
+  row switch was used.
+- Scope chips read **All books** / **This book**, matching the list's scope control.
+
+## Phase 7E2 — what Phase 7 did not finish (recorded, not claimed)
+
+- **S17's nine groups are six.** Settings carries "Reading & library folders", "Listening &
+  voices", "Appearance", "Storage & permissions", "About & updates", "Backup & restore".
+  Missing: a separate **Reading** and **Library & folders** (they are still one card), and
+  the **Playback** group (rewind, forward and sleep defaults still live in the player and
+  the reader sheet). The reorder into S17's order is also incomplete: Production defaults
+  still sits after Backup.
+- **S17's search field does not exist.** No `settings_search`, no `SearchBar`. S17 wants a
+  client-side filter over row names *and* explanations, which needs every row to carry an
+  explanation first — that is the same work as S17's "every row: name, one-line
+  explanation, trailing control", and it is the larger half of the screen's rebuild.
+- Both are deferred to **Phase 8**, deliberately: the row-level explanations and the
+  search are one job, and doing the search over six groups before the nine exist would
+  mean filtering a list that is about to be rearranged.
+- "Dismiss" (compile strip reset) and "Paste & Speak" (export metadata defaults) remain by
+  decision, recorded in 7C1 and 7C5.
