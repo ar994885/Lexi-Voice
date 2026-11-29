@@ -473,7 +473,15 @@ private fun LexiVoiceAppRoot(
                 composable(Routes.M4B_BUILDER) {
                     M4bBuilderScreen(
                         viewModel = audiobooksViewModel,
-                        onOpenDrawer = openMoreAction,
+                        // S14 walks back through its own steps first; once on step 1 the
+                        // back arrow leaves the flow. popBackStack returns false when the
+                        // builder was opened as the start of the stack, so fall back to
+                        // Studio rather than leaving the user on a dead arrow.
+                        onBack = {
+                            if (!navController.popBackStack()) {
+                                navigateTopLevel(Routes.STUDIO)
+                            }
+                        },
                         onOpenPlayer = { audiobookId ->
                             navController.navigate(Routes.m4bPlayerRoute(audiobookId))
                         }
