@@ -34,7 +34,14 @@ data class ExportRecord(
     val outcome: ExportOutcome,
     val errorMessage: String?,
     val timestampMs: Long,
-    val onRetry: ((Context) -> Unit)? = null
+    val onRetry: ((Context) -> Unit)? = null,
+    /**
+     * The single file this export produced, when there is exactly one: the built .m4b, or
+     * the edited .epub. Null for a chapter export, whose output is a folder of files with
+     * names this record does not know — and deleting a folder we cannot enumerate
+     * precisely would risk another book's export.
+     */
+    val fileName: String? = null
 )
 
 /**
@@ -66,7 +73,8 @@ object SessionExportHistory {
         audiobookId: Long?,
         outcome: ExportOutcome,
         errorMessage: String?,
-        onRetry: ((Context) -> Unit)? = null
+        onRetry: ((Context) -> Unit)? = null,
+        fileName: String? = null
     ): ExportRecord {
         val record = ExportRecord(
             id = nextId++,
@@ -79,7 +87,8 @@ object SessionExportHistory {
             outcome = outcome,
             errorMessage = errorMessage,
             timestampMs = System.currentTimeMillis(),
-            onRetry = onRetry
+            onRetry = onRetry,
+            fileName = fileName
         )
         _entries.update { current -> (listOf(record) + current).take(MAX_ENTRIES) }
         return record

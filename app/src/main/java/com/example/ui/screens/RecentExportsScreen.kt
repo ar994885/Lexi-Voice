@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
@@ -28,6 +32,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.export.ExportKind
 import com.example.export.ExportOutcome
@@ -61,7 +69,10 @@ fun RecentExportsScreen(
     onOpenPlayer: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val entries by SessionExportHistory.entries.collectAsStateWithLifecycle()
+    var pendingDelete by remember { mutableStateOf<ExportRecord?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
 
     LexiScreenScaffold(
         title = "Recent exports",
@@ -85,6 +96,17 @@ fun RecentExportsScreen(
                 )
             }
 
+            deleteError?.let { message ->
+                item {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("recent_exports_delete_error")
+                    )
+                }
+            }
+
             if (entries.isEmpty()) {
                 item {
                     LexiCard {
@@ -101,12 +123,89 @@ fun RecentExportsScreen(
                     ExportRecordCard(
                         record = record,
                         onOpenPlayer = onOpenPlayer,
+                        onRequestDelete = { pendingDelete = it },
                         modifier = Modifier.testTag("recent_export_row_${record.id}")
                     )
                 }
             }
         }
     }
+
+    pendingDelete?.let { record ->
+        DeleteExportDialog(
+            record = record,
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                val fileName = record.fileName ?: record.name
+                if (deleteRecordFile(context, record)) {
+                    SessionExportHistory.remove(record.id)
+                    deleteError = null
+                } else {
+                    deleteError = "Could not delete $fileName. It may already be gone, or the folder grant was lost."
+                }
+                pendingDelete = null
+            }
+        )
+    }
+}
+
+/**
+ * Confirms before removing anything from the device: this deletes a file the user asked
+ * for, and the list is the only place that says where it went.
+ */
+@Composable
+private fun DeleteExportDialog(
+    record: ExportRecord,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete the exported file?") },
+        text = {
+            Text(
+                "${record.fileName ?: record.name} is removed from this device. " +
+                    "Your books and audiobooks in LexiVoice are not affected."
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("export_delete_confirm")
+            ) {
+                Text("Delete")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("export_delete_cancel")
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+/**
+ * Deletes the one file the record names, inside the folder the export wrote to.
+ *
+ * Returns true when the file is gone. A tree URI is resolved through SAF so the app only
+ * needs the grant it already holds; a single-file record (an edited book) is deleted
+ * directly.
+ */
+private fun deleteRecordFile(context: android.content.Context, record: ExportRecord): Boolean {
+    val uriString = record.destinationUri ?: return false
+    val fileName = record.fileName ?: return false
+    val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+    return runCatching {
+        if (uriString.contains("/tree/")) {
+            DocumentFile.fromTreeUri(context, uri)?.findFile(fileName)?.delete() == true
+        } else {
+            DocumentFile.fromSingleUri(context, uri)?.delete() == true
+        }
+    }.getOrDefault(false)
 }
 
 /**
@@ -117,6 +216,7 @@ fun RecentExportsScreen(
 fun ExportRecordCard(
     record: ExportRecord,
     onOpenPlayer: (Long) -> Unit,
+    onRequestDelete: (ExportRecord) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -201,6 +301,24 @@ fun ExportRecordCard(
                     modifier = Modifier.testTag("export_row_retry")
                 ) {
                     Text("Try again")
+                }
+            }
+            // Delete is offered only where the record names exactly one file. A chapter
+            // export writes a folder of files whose names this record does not know, and
+            // deleting by pattern would risk another book's export in the same folder.
+            if (record.fileName != null && record.outcome == ExportOutcome.DONE) {
+                TextButton(
+                    onClick = { onRequestDelete(record) },
+                    modifier = Modifier.testTag("export_row_delete")
+                ) {
+                    Icon(
+                        Icons.Filled.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete files", color = MaterialTheme.colorScheme.error)
                 }
             }
             // Share only a real file. A folder is not something another app can accept,

@@ -218,3 +218,16 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   pre-report checks now include a nesting-depth check: every `item`/`items` inside a
   LazyColumn must sit at the container's depth or one deeper (inside an `if`), which this
   failure breaks.
+
+## Phase 8B — S19 delete-files
+
+- Rows for an edited book and a built audiobook now carry **Delete files**, behind a
+  confirmation that names the file and says the library is not affected. The delete
+  resolves the file inside the folder grant with `DocumentFile` (SAF), so no new permission
+  is needed, and the record is dropped only when the file is actually gone — otherwise the
+  row stays and an error line explains why.
+- `ExportRecord` gained `fileName`, filled for the two kinds that produce exactly one file
+  (the built .m4b, the edited .epub). A chapter export writes a folder of files whose names
+  the record does not know, so **it offers no Delete** — deleting by pattern would risk
+  another book's export in the same folder. Say the word if you want it, and it needs the
+  export to record its file names first (a service change).

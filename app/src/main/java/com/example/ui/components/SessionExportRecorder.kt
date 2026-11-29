@@ -91,6 +91,8 @@ fun SessionExportRecorder() {
                 detail = if (chapterCount > 0) "$chapterCount chapters" else "",
                 destinationLabel = request?.targetFolderUri?.let { labelFor(it) }.orEmpty(),
                 destinationUri = request?.targetFolderUri,
+                // The built .m4b is the one file this export owns outright.
+                fileName = compileState.createdFileName.takeIf { it.isNotBlank() },
                 audiobookId = compileState.createdAudiobookId.takeIf { it > 0L },
                 outcome = when {
                     compileState.isCompleted -> ExportOutcome.DONE

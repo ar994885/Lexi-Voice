@@ -211,7 +211,8 @@ fun StudioExportEpubScreen(
                     audiobookId = null,
                     outcome = ExportOutcome.DONE,
                     errorMessage = null,
-                    onRetry = null
+                    onRetry = null,
+                    fileName = destinationName.takeIf { it.isNotBlank() }
                 )
                 // EPUBCheck on a big book runs for seconds after the bar reads 100%,
                 // so the screen says what it is doing instead of freezing.
