@@ -99,6 +99,7 @@ import com.example.data.prefs.FloatingAppearanceMode
 import com.example.data.prefs.FloatingOverlaySettings
 import com.example.data.prefs.ReaderSettings
 import com.example.data.repo.BackupSyncRepository
+import com.example.export.EpubCheckRunner
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.OverlayStyleHelper
 import com.example.tts.TtsStateHolder
@@ -177,6 +178,10 @@ fun SettingsScreen(
 
     var resumeTick by remember { mutableIntStateOf(0) }
     var showTtsSheet by remember { mutableStateOf(false) }
+    // Read on composition and after a removal; a directory check, so no I/O thread needed.
+    var validatorInstalled by remember(resumeTick) {
+        mutableStateOf(EpubCheckRunner.isAvailable(context))
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -575,6 +580,16 @@ fun SettingsScreen(
                                 context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                             }
                         }
+                    }
+                )
+            }
+
+            item {
+                SettingsValidatorRow(
+                    installed = validatorInstalled,
+                    onRemove = {
+                        EpubCheckRunner.remove(context)
+                        validatorInstalled = EpubCheckRunner.isAvailable(context)
                     }
                 )
             }
@@ -1113,6 +1128,74 @@ private fun parseHexColorOrNull(raw: String): Int? {
         6 -> clean.toLongOrNull(16)?.let { (0xFF000000L or it).toInt() }
         8 -> clean.toLongOrNull(16)?.toInt()
         else -> null
+    }
+}
+
+/**
+ * The downloaded EPUBCheck validator (8.17 group 7).
+ *
+ * Remove frees the space and re-enables the download in the export wizard's check step.
+ * The installed version is not shown: the version constant is private inside
+ * EpubCheckRunner.kt, a section 11.1 file, and a getter there would need an exception.
+ */
+@Composable
+private fun SettingsValidatorRow(
+    installed: Boolean,
+    onRemove: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_epubcheck_row")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = if (installed) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "Downloaded validator", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (installed) {
+                        "Installed. Used only when you pick the official EPUBCheck."
+                    } else {
+                        "Not downloaded. ${EpubCheckRunner.downloadSizeLabel()} if you pick the official EPUBCheck."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (installed) {
+                TextButton(
+                    onClick = onRemove,
+                    modifier = Modifier.testTag("settings_epubcheck_remove_button")
+                ) {
+                    Text("Remove")
+                }
+            } else {
+                Text(
+                    text = "Not installed",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 

@@ -27,3 +27,13 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - `builder_blocked_no_chapters` appears twice in `M4bBuilderScreen.kt` (S14 step 2 and
   step 4). The steps are mutually exclusive, so it joins the four intentional duplicates
   already listed in the plan's section 13 — a duplicate-tag scan should whitelist it too.
+
+## Phase 7B1 — the validator row in Settings
+
+- Lands ahead of the S17 group reorder, which does not fit the patch limit: moving the
+  existing cards into the nine groups is a ~600-line diff on its own.
+- The row shows "Installed" or "Not downloaded" but **not** the installed version, as
+  S17 asks. The version constant is private inside `EpubCheckRunner.kt`, a section 11.1
+  file, and exposing it would need an exception.
+- Appendix B of the plan is empty: heading, one explanatory line, no table. The Phase 7
+  wording sweep has no list to work from until that table exists.
