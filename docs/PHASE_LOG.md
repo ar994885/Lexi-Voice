@@ -131,3 +131,8 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - Deferred to 7D2/7D3: the "Book Filter / Target" field becomes the scope control, the two
   remaining Appendix B labels ("Showing", "Replacement"), the row overflow, and duplicate
   detection.
+- 7D1 fix: inserting `RuleFlagSwitch` between `@OptIn(ExperimentalLayoutApi::class)` and
+  `PronunciationRuleCard` moved the opt-in onto the helper and left the card using
+  `FlowRow` without it. Same shape as the 7A failure; the annotation is back on the card.
+  The pre-report checks now include "every function that uses an experimental API has its
+  own @OptIn", proven against a re-created broken copy before shipping.

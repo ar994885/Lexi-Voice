@@ -436,7 +436,6 @@ fun SpeakingTextProcessScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 /**
  * "Spoken" and "Shown" for one rule (8.15). Two compact switches rather than chips:
  * a rule's two jobs are the thing the row exists to show, and today they were read-only.
@@ -462,6 +461,7 @@ private fun RuleFlagSwitch(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PronunciationRuleCard(
     rule: PronunciationRuleEntity,
