@@ -446,3 +446,8 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   `fillMaxSize()` inside a Column that already held the toolbar, so it asked for the whole
   screen height instead of the remainder — now `weight(1f)`, which is what was putting the
   list's first row under the toolbar.
+- 9.1 build fix: `WindowInsets.statusBars` is an extension property and needs
+  `import androidx.compose.foundation.layout.statusBars`, which the patch did not add. Every
+  new symbol from Phase 9 is now checked against its import — `consumeWindowInsets`,
+  `windowInsetsPadding`, `WindowInsetsSides`, `rememberSaveable`, `statusBars` — with the
+  check written as a scan over the whole tree rather than a look at the file I edited.
