@@ -259,7 +259,7 @@ fun SpeakingTextProcessScreen(
                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                         modifier = Modifier.testTag("rule_scope_all")
                     ) {
-                        Text("All rules")
+                        Text("Any book")
                     }
                     SegmentedButton(
                         selected = thisBookOnly,

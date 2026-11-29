@@ -147,3 +147,11 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   Settings is a capability, and the segmented control only covers the book in context.
 - Not done: duplicate-rule detection (7D3), and the row overflow (Edit / Test / Delete) —
   the inline test, enable and delete controls still do the job.
+- 7D2 wording: the segmented control reads **This book only / Any book**, not "All rules".
+  With a book picked the pair used to contradict itself ("All rules" beside "Showing:
+  Dune"); the axis is *which book*, not *how many rules*. Do not rename it back to "All
+  rules" — the two states with "Any book" are "Showing: <book>" and "Showing: All Books",
+  and both now read correctly.
+- `exportEditedEpubToStream` (internal) now carries a comment saying callers must
+  pre-filter on `isEnabled` and `applyToReaderText`. The gate lives in
+  `exportEditedEpubToUri`, so the note is what keeps a future direct caller honest.

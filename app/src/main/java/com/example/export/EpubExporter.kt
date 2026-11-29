@@ -94,6 +94,15 @@ object EpubExporter {
         }
     }
 
+    /**
+     * Writes the edited copy straight to [outputStream].
+     *
+     * **Callers must pre-filter [visualRules] on `isEnabled` and `applyToReaderText`.**
+     * The gate lives in [exportEditedEpubToUri] (and in the DAO query behind it), not in
+     * the per-rule predicates below — `applyAnchoredTerms` deliberately does not repeat
+     * it. Calling this directly with an unfiltered list would apply rules the user has
+     * turned off.
+     */
     internal fun exportEditedEpubToStream(
         zip: java.util.zip.ZipFile,
         bookId: Long?,
