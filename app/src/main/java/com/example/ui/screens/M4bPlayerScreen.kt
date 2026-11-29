@@ -348,13 +348,23 @@ fun M4bPlayerScreen(
                         val totalDur = playerState.durationMs.coerceAtLeast(1L)
                         val bookElapsed = playerState.currentPositionMs.coerceIn(0L, totalDur)
                         val bookLeft = (totalDur - bookElapsed).coerceAtLeast(0L)
+                        // Two lines instead of one 40-character line: at fontScale 1.3 the
+                        // single line was already ellipsising on a 360 dp phone.
                         Text(
-                            text = "Book: ${formatDuration(bookElapsed)} / ${formatDuration(totalDur)} • ${formatDuration(bookLeft)} left",
+                            text = "Book: ${formatDuration(bookElapsed)} / ${formatDuration(totalDur)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("m4b_whole_book_progress_label")
+                        )
+                        Text(
+                            text = "${formatDuration(bookLeft)} left",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("m4b_whole_book_left_label")
                         )
                     }
                 },
@@ -1253,14 +1263,21 @@ private fun LyricReadAlongView(
                     .padding(start = 16.dp, bottom = 16.dp)
                     .widthIn(max = 220.dp)
             ) {
-                Text(
-                    text = "Ch ${playerState.currentChapterIndex + 1} • $currentChTitle",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    // The number gets its own line so a long title is not squeezed by it.
+                    Text(
+                        text = "Chapter ${playerState.currentChapterIndex + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = currentChTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

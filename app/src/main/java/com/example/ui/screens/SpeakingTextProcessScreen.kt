@@ -695,19 +695,39 @@ private fun PronunciationRuleCard(
                     }
                 }
 
-                IconButton(onClick = onTestSpeak) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Test Pronunciation", tint = MaterialTheme.colorScheme.primary)
-                }
-                Switch(
-                    checked = rule.isEnabled,
-                    onCheckedChange = onToggleEnabled
-                )
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Default.DeleteOutline,
-                        contentDescription = "Delete Rule",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                // Three trailing controls in a row cost ~144 dp of a 360 dp screen and
+                // squeezed the text at fontScale 1.3. The switch stays out here; the two
+                // icons sit under it at 32 dp, so the row keeps every action and gives the
+                // word pair the width instead.
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Switch(
+                        checked = rule.isEnabled,
+                        onCheckedChange = onToggleEnabled
                     )
+                    Row {
+                        IconButton(
+                            onClick = onTestSpeak,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = "Test Pronunciation",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.DeleteOutline,
+                                contentDescription = "Delete Rule",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

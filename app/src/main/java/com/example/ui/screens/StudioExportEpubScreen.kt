@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,45 +99,46 @@ fun StudioExportEpubScreen(
     var step by remember { mutableIntStateOf(1) }
 
     // Step 2
-    var applyRules by remember { mutableStateOf(true) }
+    var applyRules by rememberSaveable { mutableStateOf(true) }
     val ruleCounts by remember(book.id) { viewModel.observeRuleCounts(book.id) }
         .collectAsStateWithLifecycle(initialValue = 0 to 0)
 
     // Step 3 — every blank field stays null, which is what "keep the original" means.
-    var title by remember { mutableStateOf(book.title) }
-    var subtitle by remember { mutableStateOf("") }
-    var author by remember { mutableStateOf(book.author) }
-    var language by remember { mutableStateOf(book.language) }
-    var series by remember { mutableStateOf("") }
-    var seriesIndex by remember { mutableStateOf("") }
-    var publisher by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf("") }
-    var identifier by remember { mutableStateOf("") }
-    var rights by remember { mutableStateOf("") }
-    var synopsis by remember { mutableStateOf("") }
-    var subjects by remember { mutableStateOf(listOf<String>()) }
-    var subjectDraft by remember { mutableStateOf("") }
-    var showMoreDetails by remember { mutableStateOf(false) }
+    var title by rememberSaveable { mutableStateOf(book.title) }
+    var subtitle by rememberSaveable { mutableStateOf("") }
+    var author by rememberSaveable { mutableStateOf(book.author) }
+    var language by rememberSaveable { mutableStateOf(book.language) }
+    var series by rememberSaveable { mutableStateOf("") }
+    var seriesIndex by rememberSaveable { mutableStateOf("") }
+    var publisher by rememberSaveable { mutableStateOf("") }
+    var date by rememberSaveable { mutableStateOf("") }
+    var identifier by rememberSaveable { mutableStateOf("") }
+    var rights by rememberSaveable { mutableStateOf("") }
+    var synopsis by rememberSaveable { mutableStateOf("") }
+    var subjects by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var subjectDraft by rememberSaveable { mutableStateOf("") }
+    var showMoreDetails by rememberSaveable { mutableStateOf(false) }
     var coverBytes by remember { mutableStateOf<ByteArray?>(null) }
     var coverMime by remember { mutableStateOf<String?>(null) }
     var coverName by remember { mutableStateOf<String?>(null) }
 
     // Step 4
-    var checkMode by remember { mutableStateOf("builtin") }
-    var epubCheckReady by remember { mutableStateOf(EpubCheckRunner.isAvailable(context)) }
-    var downloading by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableStateOf(0f) }
-    var downloadFailed by remember { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
+    var checkMode by rememberSaveable { mutableStateOf("builtin") }
+    var epubCheckReady by rememberSaveable { mutableStateOf(EpubCheckRunner.isAvailable(context)) }
+    var downloading by rememberSaveable { mutableStateOf(false) }
+    var downloadProgress by rememberSaveable { mutableStateOf(0f) }
+    var downloadFailed by rememberSaveable { mutableStateOf(false) }
+    var checking by rememberSaveable { mutableStateOf(false) }
     var checkElapsed by remember { mutableIntStateOf(0) }
     var checkJob by remember { mutableStateOf<Job?>(null) }
-    var checkTimedOut by remember { mutableStateOf(false) }
-    var checkCancelled by remember { mutableStateOf(false) }
+    var checkTimedOut by rememberSaveable { mutableStateOf(false) }
+    var checkCancelled by rememberSaveable { mutableStateOf(false) }
     var destinationUri by remember { mutableStateOf<Uri?>(null) }
-    var destinationName by remember { mutableStateOf("") }
+    var destinationName by rememberSaveable { mutableStateOf("") }
 
     // Export state
-    var exporting by remember { mutableStateOf(app.editedBookExportJob?.isActive == true) }
+    var exporting by rememberSaveable { mutableStateOf(app.editedBookExportJob?.isActive == true) }
+    // Not saveable on purpose: a Pair is not Bundle-friendly and progress is transient.
     var progress by remember { mutableStateOf(0 to 0) }
     var result by remember { mutableStateOf<com.example.export.EpubExportResult?>(null) }
     var report by remember { mutableStateOf<EpubValidationReport?>(null) }

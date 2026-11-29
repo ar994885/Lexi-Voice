@@ -311,3 +311,23 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - The player's chapter label pairs elapsed with the chapter percentage — "1:04:12 · 38%" —
   next to the existing "-…" remaining label, so you get position and proportion without
   subtracting.
+
+## Phase 8I — the 1.3 layout fixes and wizard state that survives rotation
+
+- **Buttons grow.** `LexiPrimaryButton` / `LexiSecondaryButton` use `heightIn(min = 48.dp)`
+  and their label allows two lines before ellipsising: "Next: output & details" and
+  "Check the exported file" were clipping on a 360 dp phone at 1.3.
+- **Player labels split.** The whole-book line is now "Book: 1:04:12 / 12:34:56" with
+  "7h 28m left" on its own line (new tag `m4b_whole_book_left_label`), and the floating
+  chapter chip puts "Chapter N" above the title so a long title is not squeezed by it.
+- **Rule row.** The three trailing controls became one column — the enable switch with
+  test and delete at 32 dp beneath it — returning ~90 dp to the word pair.
+- **Reader top bar: nothing to change.** It already renders "Chapter N of M" with
+  `maxLines = 1` and ellipsis; the long "Ch 144/448 · 140. …" line the review describes is
+  not in this tree.
+- **Wizard state survives rotation.** All three wizards moved their plain `remember` to
+  `rememberSaveable`: the export wizard's step, folder, M4B options and metadata; the EPUB
+  wizard's step and every text field; the builder's step and fields, plus a `listSaver` for
+  its chapter list — saving the step without the chapters would restore onto an empty
+  step 2. `progress` stays a plain `remember` because a `Pair` is not Bundle-friendly and
+  would throw on save; cover bytes and URIs stay unsaved.

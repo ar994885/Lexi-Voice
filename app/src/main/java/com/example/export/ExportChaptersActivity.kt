@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -199,22 +200,22 @@ private fun ExportChaptersScreen(
     var editChapterInitialTitle by remember { mutableStateOf("") }
     // S12 is a numbered workflow, so the state is the step, not a sheet flag.
     // 2 = chapters, 4 = output & details, 5 = review. 1 and 3 arrive in 5C.
-    var step by remember { mutableIntStateOf(1) }
+    var step by rememberSaveable { mutableIntStateOf(1) }
     var showVoicePicker by remember { mutableStateOf(false) }
 
     // Advanced M4B Audiobook & Folder state
-    var selectedFolderUri by remember { mutableStateOf("") }
-    var selectedFolderName by remember { mutableStateOf("") }
-    var combineM4b by remember { mutableStateOf(false) }
-    var keepMp3s by remember { mutableStateOf(true) }
-    var syncWithEpub by remember { mutableStateOf(fileKey.isNotBlank()) }
-    var metaTitle by remember { mutableStateOf(sourceTitle) }
-    var metaAuthor by remember { mutableStateOf(sourceAuthor) }
-    var metaAlbum by remember { mutableStateOf(sourceTitle) }
-    var metaNarrator by remember { mutableStateOf("LexiVoice TTS") }
-    var metaYear by remember { mutableStateOf("2026") }
-    var metaGenre by remember { mutableStateOf("Audiobook") }
-    var includeCoverArt by remember { mutableStateOf(true) }
+    var selectedFolderUri by rememberSaveable { mutableStateOf("") }
+    var selectedFolderName by rememberSaveable { mutableStateOf("") }
+    var combineM4b by rememberSaveable { mutableStateOf(false) }
+    var keepMp3s by rememberSaveable { mutableStateOf(true) }
+    var syncWithEpub by rememberSaveable { mutableStateOf(fileKey.isNotBlank()) }
+    var metaTitle by rememberSaveable { mutableStateOf(sourceTitle) }
+    var metaAuthor by rememberSaveable { mutableStateOf(sourceAuthor) }
+    var metaAlbum by rememberSaveable { mutableStateOf(sourceTitle) }
+    var metaNarrator by rememberSaveable { mutableStateOf("LexiVoice TTS") }
+    var metaYear by rememberSaveable { mutableStateOf("2026") }
+    var metaGenre by rememberSaveable { mutableStateOf("Audiobook") }
+    var includeCoverArt by rememberSaveable { mutableStateOf(true) }
     var customCoverUri by remember { mutableStateOf<String?>(null) }
 
     val pickCoverLauncher = rememberLauncherForActivityResult(

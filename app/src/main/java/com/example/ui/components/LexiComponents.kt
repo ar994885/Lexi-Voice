@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -160,7 +161,9 @@ fun LexiPrimaryButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(48.dp),
+        // min, not a fixed height: at fontScale 1.3 a two-line label must grow the
+        // button rather than be clipped to 48 dp.
+        modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 16.dp)
@@ -180,7 +183,9 @@ fun LexiSecondaryButton(
 ) {
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.height(48.dp),
+        // min, not a fixed height: at fontScale 1.3 a two-line label must grow the
+        // button rather than be clipped to 48 dp.
+        modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         contentPadding = PaddingValues(horizontal = 16.dp)
@@ -206,7 +211,9 @@ private fun ButtonLabel(text: String, icon: ImageVector?) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
+            // Two lines before ellipsis: "Next: output & details" and "Check the exported
+            // file" do not fit on one line at 1.3 on a 360 dp phone.
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

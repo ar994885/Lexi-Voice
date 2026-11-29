@@ -55,6 +55,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -103,6 +105,38 @@ import kotlinx.coroutines.withContext
  * progress while the user walks back through the earlier steps.
  */
 @OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The wizard's chapter list across a rotation. Saving the step without the list would
+ * restore the user onto step 2 with nothing in it — worse than starting over.
+ */
+private val ChapterListSaver = listSaver<SnapshotStateList<M4bCompileChapterItem>, Any>(
+    save = { list ->
+        list.flatMap {
+            listOf(
+                it.chapterIndex, it.title, it.fileName, it.uriString,
+                it.isDirectPath, it.durationMs, it.isSelected
+            )
+        }
+    },
+    restore = { flat ->
+        mutableStateListOf<M4bCompileChapterItem>().apply {
+            flat.chunked(7).forEach { f ->
+                add(
+                    M4bCompileChapterItem(
+                        chapterIndex = f[0] as Int,
+                        title = f[1] as String,
+                        fileName = f[2] as String,
+                        uriString = f[3] as String,
+                        isDirectPath = f[4] as Boolean,
+                        durationMs = f[5] as Long,
+                        isSelected = f[6] as Boolean
+                    )
+                )
+            }
+        }
+    }
+)
+
 @Composable
 fun M4bBuilderScreen(
     viewModel: AudiobooksViewModel,
@@ -139,21 +173,21 @@ fun M4bBuilderScreen(
 
     // ---- Wizard state. Every value the dialog used to own lives here now, because the
     // steps are separate screens rather than one scrolling dialog.
-    var step by remember { mutableIntStateOf(1) }
-    val chapters = remember { mutableStateListOf<M4bCompileChapterItem>() }
+    var step by rememberSaveable { mutableIntStateOf(1) }
+    val chapters = rememberSaveable(saver = ChapterListSaver) { mutableStateListOf<M4bCompileChapterItem>() }
     var sourceAudiobook by remember { mutableStateOf<AudiobookEntity?>(null) }
     var sourceCoverPath by remember { mutableStateOf<String?>(null) }
     var needsFolderPick by remember { mutableStateOf(false) }
-    var bookTitle by remember { mutableStateOf("") }
-    var author by remember { mutableStateOf("") }
-    var narrator by remember { mutableStateOf("") }
-    var year by remember { mutableStateOf("") }
-    var includeCover by remember { mutableStateOf(true) }
+    var bookTitle by rememberSaveable { mutableStateOf("") }
+    var author by rememberSaveable { mutableStateOf("") }
+    var narrator by rememberSaveable { mutableStateOf("") }
+    var year by rememberSaveable { mutableStateOf("") }
+    var includeCover by rememberSaveable { mutableStateOf(true) }
     var customCoverUri by remember { mutableStateOf<String?>(null) }
-    var deleteSourceMp3s by remember { mutableStateOf(false) }
-    var destFolderUri by remember { mutableStateOf("") }
-    var destIsDirect by remember { mutableStateOf(false) }
-    var destDisplayLabel by remember { mutableStateOf("") }
+    var deleteSourceMp3s by rememberSaveable { mutableStateOf(false) }
+    var destFolderUri by rememberSaveable { mutableStateOf("") }
+    var destIsDirect by rememberSaveable { mutableStateOf(false) }
+    var destDisplayLabel by rememberSaveable { mutableStateOf("") }
 
     // Loads a picked source into the wizard. Everything it sets is what the dialog used
     // to set from `seed`, so a source reached from a continue row, a folder card or a
