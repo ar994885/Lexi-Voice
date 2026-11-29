@@ -187,24 +187,42 @@ fun SpeakingTextProcessScreen(
         }
     }
 
-    // 8.15 duplicate detection. A rule is flagged when an *older* enabled rule has the
-    // same text and a scope that overlaps it — two globals, or a global and a book rule
-    // for the same book, both change the same words. Display only: nothing is merged or
-    // deleted automatically.
-    val duplicateRuleIds = remember(filteredRules) {
-        val enabled = filteredRules.filter { it.isEnabled }
-        enabled.filter { rule ->
+    // 8.15 duplicate detection.
+    //
+    // Two enabled rules duplicate each other when they share the text, their scopes
+    // overlap (two globals, or a global and a book rule for the same book) and they act
+    // the same way — both spoken, or both shown. A spoken-only and a shown-only rule for
+    // one word are complementary, not redundant.
+    //
+    // Computed over *all* rules, not the filtered list: a global and a book rule with the
+    // same word must not stop being duplicates just because the view is narrowed. The
+    // value says whether the twin is on screen, so the note can word it honestly.
+    // Display only: nothing is merged or deleted automatically.
+    val duplicateTwinVisible: Map<Long, Boolean> = remember(allRules, filteredRules) {
+        val enabled = allRules.filter { it.isEnabled }
+        val visibleIds = filteredRules.map { it.id }.toSet()
+        val result = mutableMapOf<Long, Boolean>()
+        for (rule in enabled) {
             val key = rule.findText.trim().lowercase(Locale.ROOT)
-            key.isNotBlank() && enabled.any { other ->
-                other.id < rule.id &&
+            if (key.isBlank()) continue
+            val twins = enabled.filter { other ->
+                other.id != rule.id &&
                     other.findText.trim().lowercase(Locale.ROOT) == key &&
                     (
                         other.scope == PronunciationScope.GLOBAL ||
                             rule.scope == PronunciationScope.GLOBAL ||
                             other.bookId == rule.bookId
+                        ) &&
+                    (
+                        (other.applyToAudio && rule.applyToAudio) ||
+                            (other.applyToReaderText && rule.applyToReaderText)
                         )
             }
-        }.map { it.id }.toSet()
+            if (twins.isNotEmpty()) {
+                result[rule.id] = twins.any { it.id in visibleIds }
+            }
+        }
+        result
     }
 
     Scaffold(
@@ -432,7 +450,7 @@ fun SpeakingTextProcessScreen(
                         PronunciationRuleCard(
                             rule = rule,
                             bookTitle = rule.bookId?.let { bookTitleMap[it] },
-                            isDuplicate = rule.id in duplicateRuleIds,
+                            duplicateTwinVisible = duplicateTwinVisible[rule.id],
                             onEdit = {
                                 editingRule = rule
                                 showEditorDialog = true
@@ -520,7 +538,7 @@ private fun RuleFlagSwitch(
 private fun PronunciationRuleCard(
     rule: PronunciationRuleEntity,
     bookTitle: String?,
-    isDuplicate: Boolean,
+    duplicateTwinVisible: Boolean?,
     onEdit: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleSpoken: (Boolean) -> Unit,
@@ -587,7 +605,7 @@ private fun PronunciationRuleCard(
                             testTag = "rule_shown_switch_${rule.id}"
                         )
                     }
-                    if (isDuplicate) {
+                    if (duplicateTwinVisible != null) {
                         Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -598,7 +616,11 @@ private fun PronunciationRuleCard(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "This looks like a duplicate",
+                                text = if (duplicateTwinVisible) {
+                                    "This looks like a duplicate"
+                                } else {
+                                    "Duplicates a rule outside this view"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.weight(1f)

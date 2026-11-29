@@ -166,3 +166,10 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   the "Any book / This book only" switch and the dropdown without extra queries.
 - The inline test / enable / delete controls and the row overflow are unchanged; the note
   sits above the scope chip row.
+- 7D4 correction: a duplicate now needs an **overlapping effect** as well — both spoken, or
+  both shown. A spoken-only and a shown-only rule for one word are complementary, and
+  flagging them invited deleting a rule that was doing a different job.
+- 7D4 correction: detection runs over **all rules**, not the filtered list, so a global and
+  a book rule with the same word stay duplicates when the view is narrowed to one book.
+  When the twin is not on screen the note says "Duplicates a rule outside this view"; it
+  only says "This looks like a duplicate" when the other copy is visible.
