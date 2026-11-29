@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -327,10 +328,13 @@ fun M4bBuilderScreen(
             Spacer(Modifier.height(8.dp))
 
             // Ungated: a running build reports here whichever step is showing.
-            if (compileState.isRunning || compileState.isCompleted || compileState.errorMessage != null) {
+            if (compileState.isRunning || compileState.isCompleted ||
+                compileState.isCancelled || compileState.errorMessage != null
+            ) {
                 M4bCompileStatusCard(
                     state = compileState,
-                    onOpenPlayer = onOpenPlayer
+                    onOpenPlayer = onOpenPlayer,
+                    onCancel = { M4bCompileService.cancelCompile(context) }
                 )
                 Spacer(Modifier.height(12.dp))
             }
@@ -710,18 +714,26 @@ fun M4bBuilderScreen(
     }
 }
 
-/** The build card, shown above the step content on every step. */
+/**
+ * The build card, shown above the step content on every step.
+ *
+ * While a build runs it carries Cancel: a 448-chapter merge is long, and until now the
+ * only way out of a mis-started build was to force-stop the app. Cancelling keeps the
+ * chapter selection, so step 4 is immediately ready to start again.
+ */
 @Composable
 private fun M4bCompileStatusCard(
     state: M4bCompileProgressState,
-    onOpenPlayer: (Long) -> Unit
+    onOpenPlayer: (Long) -> Unit,
+    onCancel: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (state.errorMessage != null) {
-                MaterialTheme.colorScheme.errorContainer
-            } else {
-                MaterialTheme.colorScheme.primaryContainer
+            // A deliberate stop is not a failure: no red, no "Build Error".
+            containerColor = when {
+                state.isCancelled -> MaterialTheme.colorScheme.surfaceContainer
+                state.errorMessage != null -> MaterialTheme.colorScheme.errorContainer
+                else -> MaterialTheme.colorScheme.primaryContainer
             }
         ),
         shape = RoundedCornerShape(16.dp),
@@ -732,6 +744,7 @@ private fun M4bCompileStatusCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = when {
+                    state.isCancelled -> "Build cancelled"
                     state.isRunning -> "Building M4B Audiobook..."
                     state.isCompleted -> "M4B Ready: ${state.createdFileName}"
                     else -> "Build Error"
@@ -744,12 +757,31 @@ private fun M4bCompileStatusCard(
                 text = state.errorMessage ?: state.statusText,
                 style = MaterialTheme.typography.bodySmall
             )
-            if (state.isRunning) {
+            if (state.isCancelled) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { M4bCompileStateHolder.reset() },
+                        modifier = Modifier.testTag("m4b_cancel_dismiss_button")
+                    ) {
+                        Text("Dismiss")
+                    }
+                }
+            } else if (state.isRunning) {
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { state.progressPercent / 100f },
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("m4b_cancel_build_button")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Cancel build")
+                }
             } else if (state.isCompleted && state.createdAudiobookId > 0L) {
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -38,6 +38,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -62,6 +64,11 @@ class AudioExportService : Service() {
     @Volatile
     private var isCancelledFlag = false
 
+    // Phase 5B. True while the user has paused. The pipeline suspends on this at the next
+    // chunk boundary; nothing is torn down, so a resume continues from the next
+    // unsynthesised chunk. A StateFlow rather than a flag so the gate does not poll.
+    private val pauseSignal = MutableStateFlow(false)
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -79,6 +86,8 @@ class AudioExportService : Service() {
                     return START_NOT_STICKY
                 }
                 isCancelledFlag = false
+                // A fresh export starts unpaused, whatever the previous run left behind.
+                pauseSignal.value = false
                 startForeground(
                     NOTIFICATION_ID,
                     buildDualProgressNotification(
@@ -91,7 +100,27 @@ class AudioExportService : Service() {
                 )
                 startExportPipeline(config)
             }
+            ACTION_PAUSE_EXPORT -> {
+                // Nothing is torn down: no tts.stop(), no tts.shutdown(). Only the wake
+                // lock is released, because the pipeline is idle until the resume.
+                pauseSignal.value = true
+                wakeLock?.let { if (it.isHeld) it.release() }
+                ExportStateHolder.update {
+                    it.copy(isPaused = true)
+                }
+                refreshProgressNotification()
+            }
+            ACTION_RESUME_EXPORT -> {
+                pauseSignal.value = false
+                ExportStateHolder.update { it.copy(isPaused = false) }
+                wakeLock?.let { if (!it.isHeld) it.acquire(4 * 60 * 60 * 1000L) }
+                refreshProgressNotification()
+            }
             ACTION_CANCEL_EXPORT -> {
+                // A cancel while paused must still end. The gate is left alone on
+                // purpose: awaitUnpaused() is a cancellable suspension, so cancelling
+                // the job is what releases it — flipping the signal first would let the
+                // pipeline start one more chunk on its way out.
                 isCancelledFlag = true
                 pendingSyntheses.values.forEach { it.complete(false) }
                 pendingSyntheses.clear()
@@ -100,6 +129,7 @@ class AudioExportService : Service() {
                     it.copy(
                         isRunning = false,
                         isCancelled = true,
+                        isPaused = false,
                         currentChapterTitle = "Export cancelled"
                     )
                 }
@@ -108,6 +138,18 @@ class AudioExportService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Suspends the pipeline while paused, and returns immediately otherwise.
+     *
+     * Called at the chapter, chunk and M4B stages only — never inside a TTS utterance
+     * callback — so a pause always lands on a boundary and the engine stays alive.
+     * Cancellation still works while suspended: cancelling the job cancels this wait.
+     */
+    private suspend fun awaitUnpaused() {
+        if (!pauseSignal.value) return
+        pauseSignal.first { !it }
     }
 
     private fun startExportPipeline(config: ExportBatchConfig) {
@@ -189,6 +231,7 @@ class AudioExportService : Service() {
                 val total = config.chapters.size
                 config.chapters.forEachIndexed { batchIdx, chapterReq ->
                     if (isCancelledFlag) throw CancellationException("Cancelled by user")
+                    awaitUnpaused()
 
                     val displayNum = batchIdx + 1
                     val fileOrderNum = (chapterReq.index + 1).coerceAtLeast(1)
@@ -233,6 +276,7 @@ class AudioExportService : Service() {
                             val sentStartMs = chapterCursorMs
 
                             subChunks.forEachIndexed { subIdx, subText ->
+                                awaitUnpaused()
                                 val cleanRaw = subText.trim()
                                 val cleanSpeech = PronunciationProcessor.applyAudioRules(
                                     rawText = cleanRaw,
@@ -360,6 +404,7 @@ class AudioExportService : Service() {
                         var chapterDurationMs = 0L
                         chunks.forEachIndexed { chunkIdx, chunkText ->
                             if (isCancelledFlag) throw CancellationException("Cancelled by user")
+                            awaitUnpaused()
                             val spokenChunk = PronunciationProcessor.applyAudioRules(
                                 rawText = chunkText,
                                 rules = activeRules,
@@ -442,6 +487,7 @@ class AudioExportService : Service() {
                 }
 
                 var m4bOutputName: String? = null
+                awaitUnpaused()
                 if (buildM4b && m4bChapterGroups.isNotEmpty() && !isCancelledFlag) {
                     val m4bTitle = sanitizeFileName(bookTitle)
                     val m4bFileName = "$m4bTitle.m4b"
@@ -504,6 +550,7 @@ class AudioExportService : Service() {
                         isRunning = false,
                         isCompleted = true,
                         isCancelled = false,
+                        isPaused = false,
                         currentChapterTitle = "Export complete",
                         currentChapterProgressPercent = 100,
                         batchProgressPercent = 100,
@@ -519,13 +566,19 @@ class AudioExportService : Service() {
                 completedCleanly = true
             } catch (_: CancellationException) {
                 ExportStateHolder.update {
-                    it.copy(isRunning = false, isCancelled = true, currentChapterTitle = "Export cancelled")
+                    it.copy(
+                        isRunning = false,
+                        isCancelled = true,
+                        isPaused = false,
+                        currentChapterTitle = "Export cancelled"
+                    )
                 }
             } catch (e: Exception) {
                 ExportStateHolder.update {
                     it.copy(
                         isRunning = false,
                         isCompleted = false,
+                        isPaused = false,
                         errorMessage = e.message ?: "Export failed"
                     )
                 }
@@ -785,6 +838,27 @@ class AudioExportService : Service() {
             .ifBlank { "Chapter" }
     }
 
+    /**
+     * Re-posts the progress notification from the last published state, so pausing or
+     * resuming flips the button immediately instead of waiting for the next chunk.
+     */
+    private fun refreshProgressNotification() {
+        val state = ExportStateHolder.state.value
+        if (!state.isRunning) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(
+            NOTIFICATION_ID,
+            buildDualProgressNotification(
+                chapterTitle = state.currentChapterTitle,
+                chapterPercent = state.currentChapterProgressPercent,
+                currentChapterNum = state.currentChapterNumber,
+                totalChapters = state.totalChapters,
+                batchPercent = state.batchProgressPercent,
+                paused = state.isPaused
+            )
+        )
+    }
+
     private fun updateDualNotification(
         chapterTitle: String,
         chapterPercent: Int,
@@ -811,7 +885,8 @@ class AudioExportService : Service() {
                 chapterPercent = chapterPercent,
                 currentChapterNum = currentChapterNum,
                 totalChapters = totalChapters,
-                batchPercent = batchPercent
+                batchPercent = batchPercent,
+                paused = pauseSignal.value
             )
         )
     }
@@ -821,12 +896,22 @@ class AudioExportService : Service() {
         chapterPercent: Int,
         currentChapterNum: Int,
         totalChapters: Int,
-        batchPercent: Int
+        batchPercent: Int,
+        paused: Boolean = false
     ): Notification {
         val cancelIntent = PendingIntent.getService(
             this,
             99,
             Intent(this, AudioExportService::class.java).setAction(ACTION_CANCEL_EXPORT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        // One button, two actions: it offers whatever the export is not currently doing.
+        val pauseOrResumeIntent = PendingIntent.getService(
+            this,
+            98,
+            Intent(this, AudioExportService::class.java)
+                .setAction(if (paused) ACTION_RESUME_EXPORT else ACTION_PAUSE_EXPORT),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -843,6 +928,11 @@ class AudioExportService : Service() {
             setProgressBar(R.id.pb_chapter_progress, 100, chapterPercent.coerceIn(0, 100), false)
             setTextViewText(R.id.tv_batch_status, "Chapter $currentChapterNum of $totalChapters")
             setProgressBar(R.id.pb_batch_progress, 100, batchPercent.coerceIn(0, 100), false)
+            setOnClickPendingIntent(R.id.btn_pause_export, pauseOrResumeIntent)
+            setTextViewText(
+                R.id.btn_pause_export,
+                getString(if (paused) R.string.resume else R.string.pause)
+            )
             setOnClickPendingIntent(R.id.btn_cancel_export, cancelIntent)
         }
 
@@ -894,6 +984,7 @@ class AudioExportService : Service() {
             it.copy(
                 isRunning = false,
                 isCancelled = true,
+                isPaused = false,
                 errorMessage = "Export stopped: Android's background time limit was reached. " +
                     "Re-run the export, or keep LexiVoice in the foreground."
             )
@@ -909,6 +1000,8 @@ class AudioExportService : Service() {
 
         const val ACTION_START_EXPORT = "com.example.export.START"
         const val ACTION_CANCEL_EXPORT = "com.example.export.CANCEL"
+        const val ACTION_PAUSE_EXPORT = "com.example.export.PAUSE"
+        const val ACTION_RESUME_EXPORT = "com.example.export.RESUME"
 
         fun startExport(context: Context, config: ExportBatchConfig) {
             ExportStateHolder.pendingBatchConfig = config
@@ -918,6 +1011,21 @@ class AudioExportService : Service() {
 
         fun cancelExport(context: Context) {
             val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_CANCEL_EXPORT)
+            context.startService(intent)
+        }
+
+        /**
+         * Phase 5B. Pauses at the next chunk boundary. The TTS engine stays initialised
+         * and the chapters already written stay on disk, so resuming continues from the
+         * next unsynthesised chunk instead of starting the book again.
+         */
+        fun pauseExport(context: Context) {
+            val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_PAUSE_EXPORT)
+            context.startService(intent)
+        }
+
+        fun resumeExport(context: Context) {
+            val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_RESUME_EXPORT)
             context.startService(intent)
         }
     }

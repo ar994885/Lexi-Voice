@@ -41,10 +41,11 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -193,7 +194,9 @@ private fun ExportChaptersScreen(
     var rangeAnchorPos by remember { mutableIntStateOf(-1) }
     var selectionVersion by remember { mutableIntStateOf(0) }
     var editingChapterPos by remember { mutableIntStateOf(-1) }
-    var editChapterDraft by remember { mutableStateOf("") }
+    // The title the rename dialog opens with. The dialog owns the draft while it is
+    // open, so nothing writes this during editing.
+    var editChapterInitialTitle by remember { mutableStateOf("") }
     // S12 is a numbered workflow, so the state is the step, not a sheet flag.
     // 2 = chapters, 4 = output & details, 5 = review. 1 and 3 arrive in 5C.
     var step by remember { mutableIntStateOf(1) }
@@ -320,7 +323,7 @@ private fun ExportChaptersScreen(
             onEditChapterName = { pos ->
                 if (pos in chapters.indices) {
                     editingChapterPos = pos
-                    editChapterDraft = chapters[pos].exportTitle
+                    editChapterInitialTitle = chapters[pos].exportTitle
                 }
             }
         )
@@ -425,10 +428,34 @@ private fun ExportChaptersScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)",
+                                    text = buildString {
+                                        if (exportProgress.isPaused) append("Paused · ")
+                                        append("Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)")
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (exportProgress.isPaused) {
+                                        AudioExportService.resumeExport(context)
+                                    } else {
+                                        AudioExportService.pauseExport(context)
+                                    }
+                                },
+                                modifier = Modifier.testTag("export_pause_button")
+                            ) {
+                                Icon(
+                                    if (exportProgress.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    contentDescription = if (exportProgress.isPaused) {
+                                        "Resume export"
+                                    } else {
+                                        "Pause export"
+                                    }
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (exportProgress.isPaused) "Resume" else "Pause")
                             }
                             TextButton(
                                 onClick = { AudioExportService.cancelExport(context) },
@@ -677,7 +704,7 @@ private fun ExportChaptersScreen(
         // so both use the same dialog. Wording, blank-title rule and Save/Cancel are
         // unchanged from the inline copy this replaced.
         ChapterTitleDialog(
-            initialValue = editChapterDraft,
+            initialValue = editChapterInitialTitle,
             onDismiss = { editingChapterPos = -1 },
             onSave = { trimmed ->
                 chapters[editingChapterPos] = chapters[editingChapterPos].copy(exportTitle = trimmed)

@@ -39,6 +39,18 @@
         </LinearLayout>
 
         <Button
+            android:id="@+id/btn_pause_export"
+            style="@android:style/Widget.Material.Button.Borderless"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minWidth="64dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/pause"
+            android:textColor="#2A6F68"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <Button
             android:id="@+id/btn_cancel_export"
             style="@android:style/Widget.Material.Button.Borderless"
             android:layout_width="wrap_content"

@@ -49,6 +49,9 @@ data class ExportProgressState(
     val isRunning: Boolean = false,
     val isCompleted: Boolean = false,
     val isCancelled: Boolean = false,
+    // Paused on purpose, still resumable: isRunning stays true, because the pipeline is
+    // suspended between chunks rather than stopped. Phase 5B.
+    val isPaused: Boolean = false,
     val errorMessage: String? = null,
     val currentChapterTitle: String = "",
     val currentChapterProgressPercent: Int = 0,

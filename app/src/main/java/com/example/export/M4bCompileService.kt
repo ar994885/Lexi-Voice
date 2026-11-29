@@ -61,6 +61,9 @@ data class M4bCompileRequest(
 data class M4bCompileProgressState(
     val isRunning: Boolean = false,
     val isCompleted: Boolean = false,
+    // Cancelled on purpose, so the UI can offer an exit ramp instead of showing the
+    // red "Build Error" card for a stop the user asked for.
+    val isCancelled: Boolean = false,
     val errorMessage: String? = null,
     val progressPercent: Int = 0,
     val statusText: String = "",
@@ -115,7 +118,11 @@ class M4bCompileService : Service() {
             ACTION_CANCEL_COMPILE -> {
                 compileJob?.cancel()
                 M4bCompileStateHolder.update {
-                    it.copy(isRunning = false, errorMessage = "Compilation cancelled")
+                    it.copy(
+                        isRunning = false,
+                        isCancelled = true,
+                        errorMessage = "Compilation cancelled"
+                    )
                 }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -523,6 +530,16 @@ class M4bCompileService : Service() {
             M4bCompileStateHolder.pendingRequest = request
             val intent = Intent(context, M4bCompileService::class.java).setAction(ACTION_START_COMPILE)
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        /**
+         * Stops a running compile and leaves the chapter selection untouched, so the
+         * caller can start again without re-picking files. The action and the handler
+         * already existed; this is only the call site the UI was missing.
+         */
+        fun cancelCompile(context: Context) {
+            val intent = Intent(context, M4bCompileService::class.java).setAction(ACTION_CANCEL_COMPILE)
+            context.startService(intent)
         }
     }
 }
