@@ -136,7 +136,7 @@ fun StudioExportEpubScreen(
     var destinationName by remember { mutableStateOf("") }
 
     // Export state
-    var exporting by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(app.editedBookExportJob?.isActive == true) }
     var progress by remember { mutableStateOf(0 to 0) }
     var result by remember { mutableStateOf<com.example.export.EpubExportResult?>(null) }
     var report by remember { mutableStateOf<EpubValidationReport?>(null) }
@@ -163,6 +163,11 @@ fun StudioExportEpubScreen(
         // cancel the write and leave a partial file with nothing recorded (8.13). The
         // application context is held instead of the activity so the job cannot pin it.
         val jobContext = context.applicationContext
+        if (app.editedBookExportJob?.isActive == true) {
+            // An export started before this screen was reopened is still writing.
+            exporting = true
+            return
+        }
         val job = app.appScope.launch {
             // getRulesForExport, not the reader-display variant: the reader applies
             // WORD-scoped ("this word") terms itself by range, so that accessor strips
@@ -237,6 +242,7 @@ fun StudioExportEpubScreen(
             }
             exporting = false
         }
+        app.editedBookExportJob = job
         checkJob = job
     }
 

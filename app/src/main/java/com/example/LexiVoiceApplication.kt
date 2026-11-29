@@ -21,6 +21,7 @@ import com.example.library.FolderSyncWorker
 import com.example.overlay.FloatingOverlayController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 
 class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderFactory {
@@ -34,6 +35,15 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
      * file work inside them switches to IO itself.
      */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * The edited-book export in flight, if any. Held here rather than in the wizard
+     * because the wizard's own flag dies with its composition: without this, leaving the
+     * screen mid-export and coming back let a second export start into the same
+     * destination.
+     */
+    @Volatile
+    var editedBookExportJob: Job? = null
 
     val database: LexiDatabase by lazy { LexiDatabase.getInstance(this) }
     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }

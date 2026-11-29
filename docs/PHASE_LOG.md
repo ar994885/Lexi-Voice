@@ -245,3 +245,17 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - Not done: a second export started while the first is still running is not blocked. The
   wizard's own `exporting` flag is per-composition, so re-entering the screen resets it.
   Worth a guard if it ever bites; the window is a few seconds on a normal book.
+
+## Phase 8D — the export guard, and two empty states
+
+- The job returned by `startExport` is no longer thrown away: it is stored on
+  `LexiVoiceApplication.editedBookExportJob`, `startExport` refuses to start a second
+  export while that job is active, and the wizard seeds its `exporting` flag from it — so
+  returning to the screen mid-export shows the export rather than an idle form.
+- Empty states: Listen now shows a "Folder audiobooks (0)" line when there are single
+  audiobooks but no folders, and the rules screen's empty state uses the screen's
+  vocabulary ("No rules yet", "Add a rule").
+- Already in place before this patch, confirmed rather than rebuilt: Recent exports has an
+  empty state, and S19 delete-files already resolves both URI shapes — a tree child via
+  `fromTreeUri(...).findFile(name)` for the built .m4b, and `fromSingleUri(...)` for the
+  edited .epub the SAF `CreateDocument` returned.

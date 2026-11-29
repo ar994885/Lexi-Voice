@@ -416,13 +416,13 @@ fun SpeakingTextProcessScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "No Pronunciation Rules Yet",
+                            text = "No rules yet",
                             style = MaterialTheme.typography.titleMedium,
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Tap + to fix mispronounced names, fantasy terms, or abbreviations for live TTS and audio export.",
+                            text = "Add a rule to change how a word is spoken, how it is shown in the reader, or both.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -436,7 +436,7 @@ fun SpeakingTextProcessScreen(
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Add First Rule")
+                            Text("Add a rule")
                         }
                     }
                 }

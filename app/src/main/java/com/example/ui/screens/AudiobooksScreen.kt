@@ -287,6 +287,22 @@ fun AudiobooksScreen(
                         }
                     }
 
+                    if (folderBooks.isEmpty() && singleBooks.isNotEmpty()) {
+                        // The section is otherwise silent when it has nothing, which reads
+                        // as "this screen is finished" rather than "nothing here yet".
+                        item {
+                            Column(modifier = Modifier.testTag("listen_folder_section_empty")) {
+                                LexiSectionHeader(title = "Folder audiobooks (0)")
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "No folder audiobooks yet. Create an audiobook from a book and it appears here.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
                     if (folderBooks.isNotEmpty()) {
                         item {
                             LexiSectionHeader(
