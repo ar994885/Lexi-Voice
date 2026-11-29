@@ -1,0 +1,94 @@
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index bb51b95..cd7e929 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -673,7 +673,12 @@ private fun LexiVoiceAppRoot(
+                     M4bPlayerScreen(
+                         audiobookId = audiobookId,
+                         forceReadAlongTrigger = forceReadAlongTrigger,
+-                        onBack = { navController.popBackStack() }
++                        onBack = { navController.popBackStack() },
++                        onOpenBookDetails = { bookId ->
++                            navController.navigate(Routes.bookRoute(bookId)) {
++                                launchSingleTop = true
++                            }
++                        }
+                     )
+                 }
+             }
+diff --git a/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt b/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
+index 8d01491..417ecf9 100644
+--- a/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
+@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.automirrored.filled.ArrowBack
+ import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
++import androidx.compose.material.icons.automirrored.filled.MenuBook
+ import androidx.compose.material.icons.filled.Add
+ import androidx.compose.material.icons.filled.AutoStories
+ import androidx.compose.material.icons.filled.Bedtime
+@@ -128,6 +129,7 @@ fun M4bPlayerScreen(
+     audiobookId: Long,
+     onBack: () -> Unit,
+     forceReadAlongTrigger: Long = 0L,
++    onOpenBookDetails: (Long) -> Unit = {},
+     modifier: Modifier = Modifier
+ ) {
+     val context = LocalContext.current
+@@ -144,6 +146,10 @@ fun M4bPlayerScreen(
+     var showSleepDialog by remember { mutableStateOf(false) }
+     var showSkipIntervalDialog by remember { mutableStateOf(false) }
+     var readAlongEnabled by remember { mutableStateOf(true) }
++    // The book this audiobook was generated from, when there is one (8.9 "Book details").
++    // Resolved from the sync key rather than passed in, so the entry point works however
++    // the player was opened — row, notification, deep link.
++    var linkedBookId by remember { mutableStateOf<Long?>(null) }
+     var epubChapters by remember { mutableStateOf<List<EpubChapterSummary>>(emptyList()) }
+     var loadedWebPayload by remember { mutableStateOf<EpubParser.WebChapterPayload?>(null) }
+     var isSeeking by remember { mutableStateOf(false) }
+@@ -160,6 +166,17 @@ fun M4bPlayerScreen(
+         }
+     }
+ 
++    LaunchedEffect(playerState.sourceEpubKey) {
++        val key = playerState.sourceEpubKey
++        linkedBookId = if (key.isNullOrBlank()) {
++            null
++        } else {
++            withContext(Dispatchers.IO) {
++                runCatching { app.libraryRepository.getBookByFileKey(key)?.id }.getOrNull()
++            }
++        }
++    }
++
+     LaunchedEffect(audiobookId) {
+         if (playerState.audiobookId != audiobookId || !playerState.isActive) {
+             M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_LOAD_AND_PLAY) {
+@@ -549,6 +566,26 @@ fun M4bPlayerScreen(
+                             )
+                         }
+                     }
++                    val bookId = linkedBookId
++                    if (bookId != null) {
++                        Row(
++                            modifier = Modifier.fillMaxWidth(),
++                            horizontalArrangement = Arrangement.Center
++                        ) {
++                            TextButton(
++                                onClick = { onOpenBookDetails(bookId) },
++                                modifier = Modifier.testTag("m4b_book_details_button")
++                            ) {
++                                Icon(
++                                    Icons.AutoMirrored.Filled.MenuBook,
++                                    contentDescription = null,
++                                    modifier = Modifier.size(16.dp)
++                                )
++                                Spacer(Modifier.width(6.dp))
++                                Text("Book details")
++                            }
++                        }
++                    }
+                 }
+             }
+         }
