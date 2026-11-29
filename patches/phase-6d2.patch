@@ -1,0 +1,211 @@
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index a680baa..a7674f0 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -43,6 +43,7 @@ import androidx.compose.material3.Scaffold
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.rememberModalBottomSheetState
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableLongStateOf
+@@ -58,6 +59,9 @@ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+ import androidx.core.content.ContextCompat
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.LifecycleEventObserver
++import androidx.lifecycle.compose.LocalLifecycleOwner
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import androidx.lifecycle.viewmodel.compose.viewModel
+ import androidx.navigation.NavGraph.Companion.findStartDestination
+@@ -396,6 +400,24 @@ private fun LexiVoiceAppRoot(
+     LaunchedEffect(readerIsFront) {
+         FloatingOverlayController.setReaderActive(readerIsFront)
+     }
++    // The system bubble belongs outside the app (S18). The activity's own lifecycle is
++    // the honest signal for that: started = the app is in front, stopped = it is not.
++    val activityLifecycleOwner = LocalLifecycleOwner.current
++    DisposableEffect(activityLifecycleOwner) {
++        val observer = LifecycleEventObserver { _, event ->
++            when (event) {
++                Lifecycle.Event.ON_START -> FloatingOverlayController.setAppActive(true)
++                Lifecycle.Event.ON_STOP -> FloatingOverlayController.setAppActive(false)
++                else -> Unit
++            }
++        }
++        activityLifecycleOwner.lifecycle.addObserver(observer)
++        onDispose {
++            activityLifecycleOwner.lifecycle.removeObserver(observer)
++            FloatingOverlayController.setAppActive(false)
++        }
++    }
++
+     val showBottomBar = currentRoute == null || currentRoute !in BAR_HIDDEN_ROUTES
+     val showMiniBar = currentRoute == null || currentRoute in MINI_BAR_ROUTES
+ 
+diff --git a/app/src/main/java/com/example/overlay/FloatingOverlayState.kt b/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
+index 6a6145b..a0c0903 100644
+--- a/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
++++ b/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
+@@ -80,10 +80,23 @@ data class FloatingOverlayConfig(
+      * cannot undo a hide the user chose for themselves.
+      */
+     val readerActive: Boolean = false,
++    /**
++     * True while LexiVoice itself is in front. The system bubble belongs outside the app
++     * (S18); inside it, the docked mini bar or the in-app popup is the player surface.
++     * Kept separate from [isTemporarilyHidden] so leaving the app cannot undo a hide the
++     * user chose for themselves.
++     */
++    val appInForeground: Boolean = false,
+     val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE
+ )
+ 
+ data class FloatingOverlayState(
++    /**
++     * What the user asked for, regardless of where they are: the overlay setting is on.
++     * In-app surfaces read this; [isVisible] additionally accounts for the app being in
++     * front, which is what the system bubble needs.
++     */
++    val userEnabled: Boolean = true,
+     val isVisible: Boolean = false,
+     val masterEnabled: Boolean = true,
+     val isTemporarilyHidden: Boolean = false,
+@@ -122,7 +135,9 @@ object FloatingOverlayController {
+             else -> UnifiedOverlaySource.NONE
+         }
+ 
+-        val effectiveVisible = appearance.masterEnabled && cfg.isVisible
++        val userEnabled = appearance.masterEnabled && cfg.isVisible
++        // The bubble only draws outside the app; the in-app surfaces use userEnabled.
++        val effectiveVisible = userEnabled && !cfg.appInForeground
+ 
+         when (resolvedSource) {
+             UnifiedOverlaySource.AUDIOBOOK -> {
+@@ -131,6 +146,7 @@ object FloatingOverlayController {
+                     chapterName.ifBlank { m4b.title.ifBlank { "Audiobook Ready" } }
+                 }
+                 FloatingOverlayState(
++                    userEnabled = userEnabled,
+                     isVisible = effectiveVisible,
+                     masterEnabled = appearance.masterEnabled,
+                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+@@ -151,6 +167,7 @@ object FloatingOverlayController {
+                     }
+                 }
+                 FloatingOverlayState(
++                    userEnabled = userEnabled,
+                     isVisible = effectiveVisible,
+                     masterEnabled = appearance.masterEnabled,
+                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+@@ -166,6 +183,7 @@ object FloatingOverlayController {
+             }
+             UnifiedOverlaySource.NONE -> {
+                 FloatingOverlayState(
++                    userEnabled = userEnabled,
+                     isVisible = effectiveVisible,
+                     masterEnabled = appearance.masterEnabled,
+                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+@@ -246,6 +264,15 @@ object FloatingOverlayController {
+         config.update { it.copy(readerActive = active) }
+     }
+ 
++    /**
++     * The app's own claim on the bubble: hidden while LexiVoice is in front, drawn again
++     * as soon as it leaves. ORed into visibility the same way [setReaderActive] is, and
++     * only affects the system bubble — the in-app mini bar and popup read `userEnabled`.
++     */
++    fun setAppActive(active: Boolean) {
++        config.update { it.copy(appInForeground = active) }
++    }
++
+     fun setTemporarilyHidden(hidden: Boolean) {
+         config.update { it.copy(isTemporarilyHidden = hidden) }
+         TtsStateHolder.updateState { it.copy(floatingPopupTemporarilyHidden = hidden) }
+diff --git a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+index 94f49ee..5660b49 100644
+--- a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
++++ b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+@@ -257,7 +257,7 @@ fun TtsControlsModalSheet(
+     var customMinutesInput by remember { mutableStateOf("20") }
+     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
+     val exportProgress by ExportStateHolder.state.collectAsStateWithLifecycle()
+-    val canDrawOverlay = remember(overlayState.isVisible) {
++    val canDrawOverlay = remember(overlayState.userEnabled) {
+         Settings.canDrawOverlays(context)
+     }
+ 
+@@ -573,7 +573,7 @@ fun TtsControlsModalSheet(
+             ) {
+                 Button(
+                     onClick = {
+-                        FloatingOverlayController.setVisible(context, !overlayState.isVisible)
++                        FloatingOverlayController.setVisible(context, !overlayState.userEnabled)
+                     },
+                     modifier = Modifier
+                         .weight(1f)
+@@ -581,7 +581,7 @@ fun TtsControlsModalSheet(
+                 ) {
+                     Icon(Icons.Default.PictureInPictureAlt, contentDescription = null)
+                     Spacer(Modifier.width(6.dp))
+-                    Text(if (overlayState.isVisible) "Hide Floating Bar" else "Show Floating Bar")
++                    Text(if (overlayState.userEnabled) "Hide Floating Bar" else "Show Floating Bar")
+                 }
+ 
+                 if (!canDrawOverlay) {
+@@ -768,7 +768,9 @@ fun InAppFloatingTtsPopup(
+     onTapSentence: (FloatingOverlayState) -> Unit = {},
+     modifier: Modifier = Modifier
+ ) {
+-    if (!overlayState.isVisible) return
++    // userEnabled, not isVisible: the popup is an in-app surface, so the app being in
++    // front must not hide it (only the system bubble cares about that).
++    if (!overlayState.userEnabled) return
+     val context = LocalContext.current
+     // No permission check: whether the system bubble may draw is the bubble's business.
+     // Inside the app this popup is the player surface on the screens the mini bar does not
+diff --git a/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt b/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
+index 417ecf9..d7137f4 100644
+--- a/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
+@@ -361,14 +361,14 @@ fun M4bPlayerScreen(
+                 actions = {
+                     IconButton(
+                         onClick = {
+-                            FloatingOverlayController.setVisible(context, !overlayState.isVisible)
++                            FloatingOverlayController.setVisible(context, !overlayState.userEnabled)
+                         },
+                         modifier = Modifier.testTag("m4b_floating_popup_button")
+                     ) {
+                         Icon(
+                             imageVector = Icons.Default.PictureInPictureAlt,
+-                            contentDescription = if (overlayState.isVisible) "Hide Floating Overlay" else "Show Floating Overlay",
+-                            tint = if (overlayState.isVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
++                            contentDescription = if (overlayState.userEnabled) "Hide Floating Overlay" else "Show Floating Overlay",
++                            tint = if (overlayState.userEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                         )
+                     }
+                     if (playerState.hasSyncedEpub) {
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index b6662c2..713089f 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -14,3 +14,16 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+ - Settings lost its temporary drawer button with the group rename, so `onOpenDrawer` is
+   gone from `SettingsScreen` and its `drawer_menu_button` tag with it. Settings is a
+   top-level destination with its own tab.
++
++## Phase 6D2 — the bubble stops drawing over the app
++
++- Correction to the v1.7 note in the plan: this did **not** need a third §11.1 exception.
++  The bubble's visibility is decided in `FloatingOverlayState.kt` (the state computation),
++  not in the frozen `FloatingOverlayService.kt`, so `isVisible` can be gated on the app
++  being in front from there.
++- `FloatingOverlayState` gained `userEnabled` (what the user asked for) alongside
++  `isVisible` (what the bubble may draw). In-app surfaces read `userEnabled`, so the app
++  being in front no longer hides the mini bar or the in-app popup.
++- `builder_blocked_no_chapters` appears twice in `M4bBuilderScreen.kt` (S14 step 2 and
++  step 4). The steps are mutually exclusive, so it joins the four intentional duplicates
++  already listed in the plan's section 13 — a duplicate-tag scan should whitelist it too.
