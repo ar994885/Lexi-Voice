@@ -73,22 +73,31 @@ class LibraryRepository(
         // orderings are redone here with the shared comparator. Date and recency sorts are
         // left exactly as the query returned them.
         .map { books ->
+            // Comparators are written out rather than built with compareBy(comparator) { }:
+            // that overload needs both of its type arguments or neither, so an explicit
+            // <BookEntity> silently picks the vararg overload and the selector stops
+            // resolving (8J3 build fix, second attempt).
             when (sortOption) {
                 LibrarySortOption.TITLE -> books.sortedNaturallyBy { it.title }
                 LibrarySortOption.AUTHOR -> books.sortedWith(
-                    // The type argument is required: with only a Comparator<String> to go
-                    // on, Kotlin cannot infer T for the selector (8J3 build fix).
-                    compareBy<BookEntity>(NaturalOrder) { it.author }.thenBy(NaturalOrder) { it.title }
+                    Comparator<BookEntity> { a, b ->
+                        val byAuthor = NaturalOrder.compare(a.author, b.author)
+                        if (byAuthor != 0) byAuthor else NaturalOrder.compare(a.title, b.title)
+                    }
                 )
                 // Direction matters: the two progress sorts differ only in it, and the
                 // tie-break on title is natural in both.
                 LibrarySortOption.PROGRESS_ASC -> books.sortedWith(
-                    compareBy<BookEntity> { it.progressPercent }
-                        .thenBy(NaturalOrder) { it.title }
+                    Comparator<BookEntity> { a, b ->
+                        val byProgress = a.progressPercent.compareTo(b.progressPercent)
+                        if (byProgress != 0) byProgress else NaturalOrder.compare(a.title, b.title)
+                    }
                 )
                 LibrarySortOption.PROGRESS_DESC -> books.sortedWith(
-                    compareByDescending<BookEntity> { it.progressPercent }
-                        .thenBy(NaturalOrder) { it.title }
+                    Comparator<BookEntity> { a, b ->
+                        val byProgress = b.progressPercent.compareTo(a.progressPercent)
+                        if (byProgress != 0) byProgress else NaturalOrder.compare(a.title, b.title)
+                    }
                 )
                 LibrarySortOption.RECENT, LibrarySortOption.DATE_ADDED -> books
             }

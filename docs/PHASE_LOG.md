@@ -381,3 +381,9 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   infer its type argument — a `Comparator<String>` gives the compiler nothing to infer `T`
   from, so the selector's `it` was unresolved. It reads `compareBy<BookEntity>(NaturalOrder)`
   now. The two `thenBy` calls were fine: their receiver already fixes `T`.
+- 8J3 build fix, second attempt: `compareBy<BookEntity>(NaturalOrder) { it.author }` failed
+  again — that overload takes *two* type arguments, so supplying one silently selects the
+  vararg overload and the selector no longer resolves. All three orderings are now plain
+  `Comparator<BookEntity> { a, b -> … }` lambdas calling `NaturalOrder.compare` directly,
+  which leaves nothing for the compiler to infer. The `thenBy(NaturalOrder)` calls went with
+  them.
