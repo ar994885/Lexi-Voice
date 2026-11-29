@@ -305,6 +305,74 @@ fun SettingsScreen(
         ) {
             item {
                 SettingsGroupHeader(
+                    title = "Reading & library folders",
+                    explanation = "Fonts and page layout, and which folders the library shows.",
+                    testTag = "settings_group_reading"
+                )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Show Folder Categories in Library", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Display indexed folder filter pills in the Library screen",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = readerSettings.showLibraryFolders,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        prefsRepo.updateReaderSettings { it.copy(showLibraryFolders = checked) }
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_show_library_folders_switch")
+                            )
+                        }
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Volume Keys Turn Pages", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Use Volume Down / Up to turn pages or scroll while reading",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = readerSettings.volumeKeysTurnPages,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        prefsRepo.updateReaderSettings { it.copy(volumeKeysTurnPages = checked) }
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_volume_keys_switch")
+                            )
+                        }
+
+                    }
+                }
+            }
+
+            item {
+                SettingsGroupHeader(
                     title = "Listening & voices",
                     explanation = "Engine, language, voice, speed and pitch, plus the rules that change how words are spoken.",
                     testTag = "settings_group_listening"
@@ -403,74 +471,6 @@ fun SettingsScreen(
                         scope.launch { prefsRepo.updateFloatingOverlaySettings(transform) }
                     }
                 )
-            }
-
-            item {
-                SettingsGroupHeader(
-                    title = "Reading & library folders",
-                    explanation = "Fonts and page layout, and which folders the library shows.",
-                    testTag = "settings_group_reading"
-                )
-            }
-
-            item {
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Show Folder Categories in Library", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Display indexed folder filter pills in the Library screen",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = readerSettings.showLibraryFolders,
-                                onCheckedChange = { checked ->
-                                    scope.launch {
-                                        prefsRepo.updateReaderSettings { it.copy(showLibraryFolders = checked) }
-                                    }
-                                },
-                                modifier = Modifier.testTag("settings_show_library_folders_switch")
-                            )
-                        }
-                        HorizontalDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Volume Keys Turn Pages", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Use Volume Down / Up to turn pages or scroll while reading",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = readerSettings.volumeKeysTurnPages,
-                                onCheckedChange = { checked ->
-                                    scope.launch {
-                                        prefsRepo.updateReaderSettings { it.copy(volumeKeysTurnPages = checked) }
-                                    }
-                                },
-                                modifier = Modifier.testTag("settings_volume_keys_switch")
-                            )
-                        }
-
-                    }
-                }
             }
 
             item {
