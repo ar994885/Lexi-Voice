@@ -78,3 +78,14 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - Still dead in the same file, not deleted here: `ReaderValidationDialog` and
   `ReaderEpubCheckPromptDialog` have no references either. Next patch, so this one stays
   one concern.
+
+## Phase 7C3 — the last two dead reader dialogs
+
+- `ReaderValidationDialog` and `ReaderEpubCheckPromptDialog` deleted; neither had a caller
+  since validation moved to S13 in 6A. With them go the four strings only they used, so
+  those Appendix B rows are moot. `ReaderSettingsHub.kt` now holds only the hub: 351 → 212
+  lines, and the file matches its name.
+- Eight imports were **not** shared with the hub above, contrary to the brief: `heightIn`,
+  `rememberScrollState`, `verticalScroll`, `CheckCircle`, `Warning`, `AlertDialog`,
+  `HorizontalDivider`, `TextButton` were used only by the two dialogs (grep: zero body
+  hits each). Removed, so the file leaves no warnings behind.

@@ -8,28 +8,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -217,135 +209,4 @@ private fun ReaderSwitchRow(
             modifier = Modifier.testTag(testTag)
         )
     }
-}
-
-/**
- * Result of the post-export structural check. Errors are shown first, because
- * they are the ones that make a reader refuse the file.
- */
-@Composable
-fun ReaderValidationDialog(
-    report: com.example.export.EpubValidationReport,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = if (report.isClean) Icons.Default.CheckCircle else Icons.Default.Warning,
-                contentDescription = null,
-                tint = if (report.isClean) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.error
-            )
-        },
-        title = { Text(if (report.isClean) "Export looks valid" else "Export has problems") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(report.summary(), style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    text = "Checked with " + report.engine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                report.errors.take(25).forEach { issue ->
-                    Text(
-                        text = "• " + issue.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                report.warnings.take(25).forEach { issue ->
-                    Text(
-                        text = "• " + issue.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (report.errors.size > 25 || report.warnings.size > 25) {
-                    Text(
-                        text = "… more findings not shown",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("reader_validation_ok")
-            ) { Text("OK") }
-        }
-    )
-}
-
-/**
- * The EPUBCheck opt-in. The official engine is 21 MB, so it is never shipped in
- * the APK: the reader is offered it once, and the built-in structural checker
- * remains the default for anyone who declines.
- */
-@Composable
-fun ReaderEpubCheckPromptDialog(
-    sizeLabel: String,
-    busy: Boolean,
-    progressText: String,
-    onDownloadAndCheck: () -> Unit,
-    onUseBuiltIn: () -> Unit,
-    onSkip: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { if (!busy) onSkip() },
-        icon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
-        title = { Text("Validate with EPUBCheck?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "EPUBCheck is the official W3C validator. It is downloaded once (" +
-                        sizeLabel + ") and kept on this device, then reused for every export.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Text(
-                    text = "Optional. The built-in checker is instant and covers the structural " +
-                        "basics — a broken manifest, a bad spine, malformed XHTML — but it is not " +
-                        "a conformance check.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (busy || progressText.isNotBlank()) {
-                    HorizontalDivider()
-                    Text(
-                        text = progressText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                if (!busy) {
-                    TextButton(
-                        onClick = onUseBuiltIn,
-                        modifier = Modifier.testTag("epubcheck_use_builtin")
-                    ) { Text("Use the built-in checker instead") }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDownloadAndCheck,
-                enabled = !busy,
-                modifier = Modifier.testTag("epubcheck_download")
-            ) { Text(if (busy) "Downloading…" else "Download & check") }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onSkip,
-                enabled = !busy,
-                modifier = Modifier.testTag("epubcheck_skip")
-            ) { Text("Skip") }
-        }
-    )
 }
