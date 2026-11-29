@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.UploadFile
@@ -89,6 +90,7 @@ import com.example.data.db.PronunciationScope
 import com.example.data.repo.BackupSyncRepository
 import com.example.tts.TtsPlaybackService
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private enum class RuleFilterTab(val label: String) {
     ALL("All"),
@@ -183,6 +185,26 @@ fun SpeakingTextProcessScreen(
                 }
             }
         }
+    }
+
+    // 8.15 duplicate detection. A rule is flagged when an *older* enabled rule has the
+    // same text and a scope that overlaps it — two globals, or a global and a book rule
+    // for the same book, both change the same words. Display only: nothing is merged or
+    // deleted automatically.
+    val duplicateRuleIds = remember(filteredRules) {
+        val enabled = filteredRules.filter { it.isEnabled }
+        enabled.filter { rule ->
+            val key = rule.findText.trim().lowercase(Locale.ROOT)
+            key.isNotBlank() && enabled.any { other ->
+                other.id < rule.id &&
+                    other.findText.trim().lowercase(Locale.ROOT) == key &&
+                    (
+                        other.scope == PronunciationScope.GLOBAL ||
+                            rule.scope == PronunciationScope.GLOBAL ||
+                            other.bookId == rule.bookId
+                        )
+            }
+        }.map { it.id }.toSet()
     }
 
     Scaffold(
@@ -410,6 +432,7 @@ fun SpeakingTextProcessScreen(
                         PronunciationRuleCard(
                             rule = rule,
                             bookTitle = rule.bookId?.let { bookTitleMap[it] },
+                            isDuplicate = rule.id in duplicateRuleIds,
                             onEdit = {
                                 editingRule = rule
                                 showEditorDialog = true
@@ -497,6 +520,7 @@ private fun RuleFlagSwitch(
 private fun PronunciationRuleCard(
     rule: PronunciationRuleEntity,
     bookTitle: String?,
+    isDuplicate: Boolean,
     onEdit: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleSpoken: (Boolean) -> Unit,
@@ -562,6 +586,30 @@ private fun PronunciationRuleCard(
                             onCheckedChange = onToggleShown,
                             testTag = "rule_shown_switch_${rule.id}"
                         )
+                    }
+                    if (isDuplicate) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "This looks like a duplicate",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onDelete,
+                                modifier = Modifier.testTag("rule_remove_duplicate_${rule.id}")
+                            ) {
+                                Text("Remove this copy", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     FlowRow(

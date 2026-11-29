@@ -155,3 +155,14 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - `exportEditedEpubToStream` (internal) now carries a comment saying callers must
   pre-filter on `isEnabled` and `applyToReaderText`. The gate lives in
   `exportEditedEpubToUri`, so the note is what keeps a future direct caller honest.
+
+## Phase 7D4 — duplicate-rule detection (S15's last item)
+
+- A rule is flagged when an **older enabled rule** has the same `findText` (trimmed, case
+  insensitive) and a scope that overlaps it: two globals, or a global and a book rule for
+  the same book. The note is amber ("This looks like a duplicate") with **Remove this
+  copy**, which deletes only the newer row — nothing is merged or removed automatically.
+- Detection is display-only and computed from the filtered list on screen, so it follows
+  the "Any book / This book only" switch and the dropdown without extra queries.
+- The inline test / enable / delete controls and the row overflow are unchanged; the note
+  sits above the scope chip row.
