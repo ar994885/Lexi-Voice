@@ -1,0 +1,139 @@
+diff --git a/app/src/main/java/com/example/LexiVoiceApplication.kt b/app/src/main/java/com/example/LexiVoiceApplication.kt
+index 12db87a..1fbb633 100644
+--- a/app/src/main/java/com/example/LexiVoiceApplication.kt
++++ b/app/src/main/java/com/example/LexiVoiceApplication.kt
+@@ -21,6 +21,7 @@ import com.example.library.FolderSyncWorker
+ import com.example.overlay.FloatingOverlayController
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.SupervisorJob
+ 
+ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderFactory {
+@@ -35,6 +36,15 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
+      */
+     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+ 
++    /**
++     * The edited-book export in flight, if any. Held here rather than in the wizard
++     * because the wizard's own flag dies with its composition: without this, leaving the
++     * screen mid-export and coming back let a second export start into the same
++     * destination.
++     */
++    @Volatile
++    var editedBookExportJob: Job? = null
++
+     val database: LexiDatabase by lazy { LexiDatabase.getInstance(this) }
+     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }
+     val libraryRepository: LibraryRepository by lazy {
+diff --git a/app/src/main/java/com/example/ui/screens/AudiobooksScreen.kt b/app/src/main/java/com/example/ui/screens/AudiobooksScreen.kt
+index 244f4a8..ee56e0a 100644
+--- a/app/src/main/java/com/example/ui/screens/AudiobooksScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/AudiobooksScreen.kt
+@@ -287,6 +287,22 @@ fun AudiobooksScreen(
+                         }
+                     }
+ 
++                    if (folderBooks.isEmpty() && singleBooks.isNotEmpty()) {
++                        // The section is otherwise silent when it has nothing, which reads
++                        // as "this screen is finished" rather than "nothing here yet".
++                        item {
++                            Column(modifier = Modifier.testTag("listen_folder_section_empty")) {
++                                LexiSectionHeader(title = "Folder audiobooks (0)")
++                                Spacer(Modifier.height(4.dp))
++                                Text(
++                                    text = "No folder audiobooks yet. Create an audiobook from a book and it appears here.",
++                                    style = MaterialTheme.typography.bodySmall,
++                                    color = MaterialTheme.colorScheme.onSurfaceVariant
++                                )
++                            }
++                        }
++                    }
++
+                     if (folderBooks.isNotEmpty()) {
+                         item {
+                             LexiSectionHeader(
+diff --git a/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt b/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
+index 5ecf3f9..e55ea95 100644
+--- a/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
+@@ -416,13 +416,13 @@ fun SpeakingTextProcessScreen(
+                         )
+                         Spacer(Modifier.height(12.dp))
+                         Text(
+-                            text = "No Pronunciation Rules Yet",
++                            text = "No rules yet",
+                             style = MaterialTheme.typography.titleMedium,
+                             textAlign = TextAlign.Center
+                         )
+                         Spacer(Modifier.height(6.dp))
+                         Text(
+-                            text = "Tap + to fix mispronounced names, fantasy terms, or abbreviations for live TTS and audio export.",
++                            text = "Add a rule to change how a word is spoken, how it is shown in the reader, or both.",
+                             style = MaterialTheme.typography.bodySmall,
+                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                             textAlign = TextAlign.Center
+@@ -436,7 +436,7 @@ fun SpeakingTextProcessScreen(
+                         ) {
+                             Icon(Icons.Default.Add, contentDescription = null)
+                             Spacer(Modifier.width(6.dp))
+-                            Text("Add First Rule")
++                            Text("Add a rule")
+                         }
+                     }
+                 }
+diff --git a/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt b/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
+index ee69942..064bec4 100644
+--- a/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/StudioExportEpubScreen.kt
+@@ -136,7 +136,7 @@ fun StudioExportEpubScreen(
+     var destinationName by remember { mutableStateOf("") }
+ 
+     // Export state
+-    var exporting by remember { mutableStateOf(false) }
++    var exporting by remember { mutableStateOf(app.editedBookExportJob?.isActive == true) }
+     var progress by remember { mutableStateOf(0 to 0) }
+     var result by remember { mutableStateOf<com.example.export.EpubExportResult?>(null) }
+     var report by remember { mutableStateOf<EpubValidationReport?>(null) }
+@@ -163,6 +163,11 @@ fun StudioExportEpubScreen(
+         // cancel the write and leave a partial file with nothing recorded (8.13). The
+         // application context is held instead of the activity so the job cannot pin it.
+         val jobContext = context.applicationContext
++        if (app.editedBookExportJob?.isActive == true) {
++            // An export started before this screen was reopened is still writing.
++            exporting = true
++            return
++        }
+         val job = app.appScope.launch {
+             // getRulesForExport, not the reader-display variant: the reader applies
+             // WORD-scoped ("this word") terms itself by range, so that accessor strips
+@@ -237,6 +242,7 @@ fun StudioExportEpubScreen(
+             }
+             exporting = false
+         }
++        app.editedBookExportJob = job
+         checkJob = job
+     }
+ 
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index 5df7c85..44bf363 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -245,3 +245,17 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+ - Not done: a second export started while the first is still running is not blocked. The
+   wizard's own `exporting` flag is per-composition, so re-entering the screen resets it.
+   Worth a guard if it ever bites; the window is a few seconds on a normal book.
++
++## Phase 8D — the export guard, and two empty states
++
++- The job returned by `startExport` is no longer thrown away: it is stored on
++  `LexiVoiceApplication.editedBookExportJob`, `startExport` refuses to start a second
++  export while that job is active, and the wizard seeds its `exporting` flag from it — so
++  returning to the screen mid-export shows the export rather than an idle form.
++- Empty states: Listen now shows a "Folder audiobooks (0)" line when there are single
++  audiobooks but no folders, and the rules screen's empty state uses the screen's
++  vocabulary ("No rules yet", "Add a rule").
++- Already in place before this patch, confirmed rather than rebuilt: Recent exports has an
++  empty state, and S19 delete-files already resolves both URI shapes — a tree child via
++  `fromTreeUri(...).findFile(name)` for the built .m4b, and `fromSingleUri(...)` for the
++  edited .epub the SAF `CreateDocument` returned.
