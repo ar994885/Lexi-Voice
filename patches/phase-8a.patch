@@ -1,0 +1,129 @@
+diff --git a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+index fbeeb00..ebd4d53 100644
+--- a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+@@ -473,6 +473,52 @@ fun SettingsScreen(
+                 )
+             }
+ 
++            if (savedExportFolders.isNotEmpty()) {
++                item {
++                    Spacer(Modifier.height(4.dp))
++                    Text(
++                        text = "Production defaults",
++                        style = MaterialTheme.typography.titleMedium,
++                        color = MaterialTheme.colorScheme.primary
++                    )
++                    Text(
++                        text = "Where exports are saved. ${savedExportFolders.size} folder(s) saved.",
++                        style = MaterialTheme.typography.bodySmall,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant
++                    )
++                }
++
++                items(savedExportFolders, key = { it.uri }) { folder ->
++                    Card(
++                        shape = RoundedCornerShape(14.dp),
++                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
++                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
++                        modifier = Modifier.fillMaxWidth()
++                    ) {
++                        Row(
++                            modifier = Modifier
++                                .fillMaxWidth()
++                                .padding(horizontal = 14.dp, vertical = 10.dp),
++                            verticalAlignment = Alignment.CenterVertically
++                        ) {
++                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
++                            Spacer(Modifier.width(12.dp))
++                            Text(
++                                text = folder.displayName,
++                                style = MaterialTheme.typography.bodyMedium,
++                                maxLines = 1,
++                                overflow = TextOverflow.Ellipsis,
++                                modifier = Modifier.weight(1f)
++                            )
++                            IconButton(
++                                onClick = {
++                                    scope.launch { prefsRepo.removeSavedExportFolder(folder.uri) }
++                                }
++                            ) {
++                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Saved Export Folder")
++                            }
++                        }
++                    }
+             item {
+                 SettingsGroupHeader(
+                     title = "Storage & permissions",
+@@ -748,52 +794,6 @@ fun SettingsScreen(
+                 }
+             }
+ 
+-            if (savedExportFolders.isNotEmpty()) {
+-                item {
+-                    Spacer(Modifier.height(4.dp))
+-                    Text(
+-                        text = "Production defaults",
+-                        style = MaterialTheme.typography.titleMedium,
+-                        color = MaterialTheme.colorScheme.primary
+-                    )
+-                    Text(
+-                        text = "Where exports are saved. ${savedExportFolders.size} folder(s) saved.",
+-                        style = MaterialTheme.typography.bodySmall,
+-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+-                    )
+-                }
+-
+-                items(savedExportFolders, key = { it.uri }) { folder ->
+-                    Card(
+-                        shape = RoundedCornerShape(14.dp),
+-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+-                        modifier = Modifier.fillMaxWidth()
+-                    ) {
+-                        Row(
+-                            modifier = Modifier
+-                                .fillMaxWidth()
+-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+-                            verticalAlignment = Alignment.CenterVertically
+-                        ) {
+-                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+-                            Spacer(Modifier.width(12.dp))
+-                            Text(
+-                                text = folder.displayName,
+-                                style = MaterialTheme.typography.bodyMedium,
+-                                maxLines = 1,
+-                                overflow = TextOverflow.Ellipsis,
+-                                modifier = Modifier.weight(1f)
+-                            )
+-                            IconButton(
+-                                onClick = {
+-                                    scope.launch { prefsRepo.removeSavedExportFolder(folder.uri) }
+-                                }
+-                            ) {
+-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Saved Export Folder")
+-                            }
+-                        }
+-                    }
+                 }
+             }
+         }
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index f08c459..2b73aa3 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -200,3 +200,14 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+   mean filtering a list that is about to be rearranged.
+ - "Dismiss" (compile strip reset) and "Paste & Speak" (export metadata defaults) remain by
+   decision, recorded in 7C1 and 7C5.
++
++## Phase 8A — Production defaults moved into §8.17 order
++
++- "Production defaults" now sits between Appearance and Storage & permissions, as §8.17
++  orders it. Settings reads Reading & library folders → Listening & voices → Appearance →
++  Production defaults → Storage & permissions → About & updates → Backup & restore.
++- One swap still remains for the full §8.17 order: **About & updates should follow Backup &
++  restore**, not precede it. That one is a 150-line move and lands with the nine-group
++  rebuild, not before it.
++- Still open from §8.17 and unchanged by this: Reading and Library & folders are one card,
++  there is no Playback group, and no search field (recorded in 7E2).
