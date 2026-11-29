@@ -54,10 +54,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -791,8 +793,14 @@ private fun LexiBottomBar(
                     )
                 },
                 label = {
+                    // Clamp the label's font scale rather than allow two lines: at system
+                    // scale 2.0 the four one-word labels ellipsised to "Libr…", "List…"
+                    // (8J, bug 5). 1.3 keeps them whole and still respects accessibility
+                    // everywhere else on the screen.
+                    val density = LocalDensity.current
                     Text(
                         text = stringResource(item.labelRes),
+                        fontSize = (12f * density.fontScale.coerceAtMost(1.3f)).sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

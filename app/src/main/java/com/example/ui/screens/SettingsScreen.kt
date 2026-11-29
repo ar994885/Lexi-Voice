@@ -310,7 +310,7 @@ fun SettingsScreen(
 
         val show_reading = groupMatches(
             "Reading", "How the reader behaves while you are in a book",
-            "Reading appearance", "Volume keys turn pages"
+            "Volume keys turn pages", "font size", "line spacing", "theme", "margins"
         )
         val show_listening = groupMatches(
             "Listening & voices", "Engine, language, voice, speed and pitch",
@@ -394,7 +394,7 @@ fun SettingsScreen(
             item {
                 SettingsGroupHeader(
                     title = "Reading",
-                    explanation = "How the reader behaves while you are in a book.",
+                    explanation = "Volume keys, and where reading appearance lives: font size, spacing, theme and margins are set in a book's display settings.",
                     testTag = "settings_group_reading"
                 )
             }
@@ -407,19 +407,10 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Not a second set of appearance controls: font size, spacing,
-                        // theme and margins are edited in the reader's own sheet, with a
-                        // live preview. Two editors for one preference is how the shelf,
-                        // the mini bar and the rules scope each went wrong.
-                        Column(modifier = Modifier.testTag("settings_reading_appearance_row")) {
-                            Text("Reading appearance", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "Font size, line spacing, theme and margins are changed from a book's display settings, so there is one place to set them.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        HorizontalDivider()
+                        // No appearance controls here on purpose: font size, spacing, theme
+                        // and margins are edited in the reader's own sheet, with a live
+                        // preview. Two editors for one preference is how the shelf, the mini
+                        // bar and the rules scope each went wrong (8J, bug 6).
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,

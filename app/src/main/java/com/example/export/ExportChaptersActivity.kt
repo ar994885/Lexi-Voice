@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -169,7 +172,7 @@ class ExportChaptersActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ExportChaptersScreen(
     sourceTitle: String,
@@ -397,7 +400,7 @@ private fun ExportChaptersScreen(
                             text = "Step 1 of 4 · Choose chapters · $sourceTitle",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -516,30 +519,31 @@ private fun ExportChaptersScreen(
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(
-                                    text = "$selectedCount of ${chapters.size} selected",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Est. ~$selectedMinutes min audio",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        // Column, not a SpaceBetween Row: at font scale 2.0 the Row left the
+                        // button a sliver of width and it collapsed to one character per line
+                        // (8J, bug 4).
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "$selectedCount of ${chapters.size} selected",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Est. ~$selectedMinutes min audio",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
                             Button(
                                 onClick = { step = 2 },
                                 enabled = selectedCount > 0 && !isLoading,
-                                modifier = Modifier.testTag("export_choose_output_button")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("export_choose_output_button")
                             ) {
                                 Icon(Icons.Default.AudioFile, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Next: output & details")
+                                Text("Next: output & details", maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -558,10 +562,13 @@ private fun ExportChaptersScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Row(
+                    // FlowRow, not Row: Select all / Deselect all / Select a range do not fit
+                    // one line at font scale 2.0, and overflowing pushed the row below out
+                    // from under the toolbar (8J, bug 8).
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         OutlinedButton(
                             onClick = {
@@ -822,7 +829,7 @@ private fun ExportChaptersScreen(
                     enabled = chosen.isNotEmpty() && selectedFolderUri.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("start_batch_export_button")
                 ) {
                     Text("Start export")
@@ -944,7 +951,7 @@ private fun ExportChaptersScreen(
                     onClick = { step = 3 },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("create_next")
                 ) {
                     Text("Next: Output & details")
@@ -1300,7 +1307,7 @@ private fun ExportChaptersScreen(
                     enabled = selectedFolderUri.isNotBlank() && selectedCount > 0,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("export_next_review_button")
                 ) {
                     Text("Next: Review")

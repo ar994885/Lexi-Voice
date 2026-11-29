@@ -360,3 +360,24 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - **Bug 7.** The builder and the EPUB wizard pass `onBack = null` to `LexiScreenScaffold`:
   the step header's arrow already walks back a step and leaves the flow from step 1, so the
   app bar's arrow was the same job twice, one line apart. No navigation is lost.
+
+## Phase 8J3 — max-font layout, nav labels, and the dead Settings row
+
+- **Bug 4.** Step 1's summary and button were a `SpaceBetween` Row, so at scale 2.0 the
+  button got the leftover width and collapsed to one character per line. Now a Column with
+  a full-width button. Also the three other primary buttons in the wizard used
+  `height(52.dp)`, which clips a two-line label — all four are `heightIn(min = 52.dp)`.
+- **Bug 5.** The bottom-nav labels clamp their own font scale to 1.3 rather than allowing
+  two lines: at 2.0 they read "Libr…", "List…", "Stud…", "Sett…". Everything else on the
+  screen still scales with the system setting.
+- **Bug 6.** "Reading appearance" was a card that looked tappable and did nothing. The
+  sentence moved into the Reading group's explanation and the row is gone — no dead
+  affordance, no second editor for the reader sheet's preferences. The search index picked
+  up "font size", "line spacing", "theme" and "margins" so those words still find Reading.
+- **Bug 8.** The chapter-list toolbar's three controls wrap (`FlowRow`) instead of
+  overflowing and covering the row beneath it, and the step subtitle allows two lines
+  instead of truncating to "… · What Should I Do If the Me Insid…".
+- 8J3 build fix: `compareBy(NaturalOrder) { it.author }` in `LibraryRepository` could not
+  infer its type argument — a `Comparator<String>` gives the compiler nothing to infer `T`
+  from, so the selector's `it` was unresolved. It reads `compareBy<BookEntity>(NaturalOrder)`
+  now. The two `thenBy` calls were fine: their receiver already fixes `T`.

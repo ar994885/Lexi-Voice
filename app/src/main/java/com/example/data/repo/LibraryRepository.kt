@@ -76,7 +76,9 @@ class LibraryRepository(
             when (sortOption) {
                 LibrarySortOption.TITLE -> books.sortedNaturallyBy { it.title }
                 LibrarySortOption.AUTHOR -> books.sortedWith(
-                    compareBy(NaturalOrder) { it.author }.thenBy(NaturalOrder) { it.title }
+                    // The type argument is required: with only a Comparator<String> to go
+                    // on, Kotlin cannot infer T for the selector (8J3 build fix).
+                    compareBy<BookEntity>(NaturalOrder) { it.author }.thenBy(NaturalOrder) { it.title }
                 )
                 // Direction matters: the two progress sorts differ only in it, and the
                 // tie-break on title is natural in both.
