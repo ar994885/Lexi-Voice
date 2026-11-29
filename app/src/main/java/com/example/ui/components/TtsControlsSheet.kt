@@ -257,7 +257,7 @@ fun TtsControlsModalSheet(
     var customMinutesInput by remember { mutableStateOf("20") }
     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
     val exportProgress by ExportStateHolder.state.collectAsStateWithLifecycle()
-    val canDrawOverlay = remember(overlayState.isVisible) {
+    val canDrawOverlay = remember(overlayState.userEnabled) {
         Settings.canDrawOverlays(context)
     }
 
@@ -573,7 +573,7 @@ fun TtsControlsModalSheet(
             ) {
                 Button(
                     onClick = {
-                        FloatingOverlayController.setVisible(context, !overlayState.isVisible)
+                        FloatingOverlayController.setVisible(context, !overlayState.userEnabled)
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -581,7 +581,7 @@ fun TtsControlsModalSheet(
                 ) {
                     Icon(Icons.Default.PictureInPictureAlt, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text(if (overlayState.isVisible) "Hide Floating Bar" else "Show Floating Bar")
+                    Text(if (overlayState.userEnabled) "Hide Floating Bar" else "Show Floating Bar")
                 }
 
                 if (!canDrawOverlay) {
@@ -768,7 +768,9 @@ fun InAppFloatingTtsPopup(
     onTapSentence: (FloatingOverlayState) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    if (!overlayState.isVisible) return
+    // userEnabled, not isVisible: the popup is an in-app surface, so the app being in
+    // front must not hide it (only the system bubble cares about that).
+    if (!overlayState.userEnabled) return
     val context = LocalContext.current
     // No permission check: whether the system bubble may draw is the bubble's business.
     // Inside the app this popup is the player surface on the screens the mini bar does not

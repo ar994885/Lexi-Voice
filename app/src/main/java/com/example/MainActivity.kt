@@ -43,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -58,6 +59,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -396,6 +400,24 @@ private fun LexiVoiceAppRoot(
     LaunchedEffect(readerIsFront) {
         FloatingOverlayController.setReaderActive(readerIsFront)
     }
+    // The system bubble belongs outside the app (S18). The activity's own lifecycle is
+    // the honest signal for that: started = the app is in front, stopped = it is not.
+    val activityLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(activityLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> FloatingOverlayController.setAppActive(true)
+                Lifecycle.Event.ON_STOP -> FloatingOverlayController.setAppActive(false)
+                else -> Unit
+            }
+        }
+        activityLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            activityLifecycleOwner.lifecycle.removeObserver(observer)
+            FloatingOverlayController.setAppActive(false)
+        }
+    }
+
     val showBottomBar = currentRoute == null || currentRoute !in BAR_HIDDEN_ROUTES
     val showMiniBar = currentRoute == null || currentRoute in MINI_BAR_ROUTES
 

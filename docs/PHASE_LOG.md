@@ -14,3 +14,16 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - Settings lost its temporary drawer button with the group rename, so `onOpenDrawer` is
   gone from `SettingsScreen` and its `drawer_menu_button` tag with it. Settings is a
   top-level destination with its own tab.
+
+## Phase 6D2 — the bubble stops drawing over the app
+
+- Correction to the v1.7 note in the plan: this did **not** need a third §11.1 exception.
+  The bubble's visibility is decided in `FloatingOverlayState.kt` (the state computation),
+  not in the frozen `FloatingOverlayService.kt`, so `isVisible` can be gated on the app
+  being in front from there.
+- `FloatingOverlayState` gained `userEnabled` (what the user asked for) alongside
+  `isVisible` (what the bubble may draw). In-app surfaces read `userEnabled`, so the app
+  being in front no longer hides the mini bar or the in-app popup.
+- `builder_blocked_no_chapters` appears twice in `M4bBuilderScreen.kt` (S14 step 2 and
+  step 4). The steps are mutually exclusive, so it joins the four intentional duplicates
+  already listed in the plan's section 13 — a duplicate-tag scan should whitelist it too.

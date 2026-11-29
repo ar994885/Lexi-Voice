@@ -361,14 +361,14 @@ fun M4bPlayerScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            FloatingOverlayController.setVisible(context, !overlayState.isVisible)
+                            FloatingOverlayController.setVisible(context, !overlayState.userEnabled)
                         },
                         modifier = Modifier.testTag("m4b_floating_popup_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.PictureInPictureAlt,
-                            contentDescription = if (overlayState.isVisible) "Hide Floating Overlay" else "Show Floating Overlay",
-                            tint = if (overlayState.isVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            contentDescription = if (overlayState.userEnabled) "Hide Floating Overlay" else "Show Floating Overlay",
+                            tint = if (overlayState.userEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                     if (playerState.hasSyncedEpub) {

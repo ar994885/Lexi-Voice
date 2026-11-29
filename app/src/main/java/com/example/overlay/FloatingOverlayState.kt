@@ -80,10 +80,23 @@ data class FloatingOverlayConfig(
      * cannot undo a hide the user chose for themselves.
      */
     val readerActive: Boolean = false,
+    /**
+     * True while LexiVoice itself is in front. The system bubble belongs outside the app
+     * (S18); inside it, the docked mini bar or the in-app popup is the player surface.
+     * Kept separate from [isTemporarilyHidden] so leaving the app cannot undo a hide the
+     * user chose for themselves.
+     */
+    val appInForeground: Boolean = false,
     val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE
 )
 
 data class FloatingOverlayState(
+    /**
+     * What the user asked for, regardless of where they are: the overlay setting is on.
+     * In-app surfaces read this; [isVisible] additionally accounts for the app being in
+     * front, which is what the system bubble needs.
+     */
+    val userEnabled: Boolean = true,
     val isVisible: Boolean = false,
     val masterEnabled: Boolean = true,
     val isTemporarilyHidden: Boolean = false,
@@ -122,7 +135,9 @@ object FloatingOverlayController {
             else -> UnifiedOverlaySource.NONE
         }
 
-        val effectiveVisible = appearance.masterEnabled && cfg.isVisible
+        val userEnabled = appearance.masterEnabled && cfg.isVisible
+        // The bubble only draws outside the app; the in-app surfaces use userEnabled.
+        val effectiveVisible = userEnabled && !cfg.appInForeground
 
         when (resolvedSource) {
             UnifiedOverlaySource.AUDIOBOOK -> {
@@ -131,6 +146,7 @@ object FloatingOverlayController {
                     chapterName.ifBlank { m4b.title.ifBlank { "Audiobook Ready" } }
                 }
                 FloatingOverlayState(
+                    userEnabled = userEnabled,
                     isVisible = effectiveVisible,
                     masterEnabled = appearance.masterEnabled,
                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
@@ -151,6 +167,7 @@ object FloatingOverlayController {
                     }
                 }
                 FloatingOverlayState(
+                    userEnabled = userEnabled,
                     isVisible = effectiveVisible,
                     masterEnabled = appearance.masterEnabled,
                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
@@ -166,6 +183,7 @@ object FloatingOverlayController {
             }
             UnifiedOverlaySource.NONE -> {
                 FloatingOverlayState(
+                    userEnabled = userEnabled,
                     isVisible = effectiveVisible,
                     masterEnabled = appearance.masterEnabled,
                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
@@ -244,6 +262,15 @@ object FloatingOverlayController {
      */
     fun setReaderActive(active: Boolean) {
         config.update { it.copy(readerActive = active) }
+    }
+
+    /**
+     * The app's own claim on the bubble: hidden while LexiVoice is in front, drawn again
+     * as soon as it leaves. ORed into visibility the same way [setReaderActive] is, and
+     * only affects the system bubble — the in-app mini bar and popup read `userEnabled`.
+     */
+    fun setAppActive(active: Boolean) {
+        config.update { it.copy(appInForeground = active) }
     }
 
     fun setTemporarilyHidden(hidden: Boolean) {
