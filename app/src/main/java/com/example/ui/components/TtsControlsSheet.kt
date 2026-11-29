@@ -571,9 +571,21 @@ fun TtsControlsModalSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Two different jobs, kept apart (9.2, bug 3):
+                //  - the Settings switch decides whether the feature exists at all;
+                //  - this button hides it for now, and cannot contradict that switch.
+                // Before, this button flipped the same flag Settings owned, which is how a
+                // user could turn the feature on in Settings and still get nothing.
+                val hiddenForNow = overlayState.isTemporarilyHidden
                 Button(
                     onClick = {
-                        FloatingOverlayController.setVisible(context, !overlayState.userEnabled)
+                        if (!overlayState.masterEnabled) {
+                            // Explicit user action in the surface that shows the bar, so
+                            // turning it on here is the same as turning it on in Settings.
+                            FloatingOverlayController.setVisible(context, true)
+                        } else {
+                            FloatingOverlayController.setTemporarilyHidden(!hiddenForNow)
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -581,7 +593,13 @@ fun TtsControlsModalSheet(
                 ) {
                     Icon(Icons.Default.PictureInPictureAlt, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text(if (overlayState.userEnabled) "Hide Floating Bar" else "Show Floating Bar")
+                    Text(
+                        when {
+                            !overlayState.masterEnabled -> "Show Floating Bar"
+                            hiddenForNow -> "Show Floating Bar"
+                            else -> "Hide Floating Bar"
+                        }
+                    )
                 }
 
                 if (!canDrawOverlay) {

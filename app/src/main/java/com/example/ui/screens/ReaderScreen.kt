@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -232,7 +233,10 @@ fun ReaderScreen(
     var webViewContainerSize by remember { mutableStateOf(IntSize.Zero) }
     var selectionPillSize by remember { mutableStateOf(IntSize.Zero) }
     var showQuickRuleDialog by remember { mutableStateOf(false) }
-    var latestScrollY by remember { mutableIntStateOf(0) }
+    // rememberSaveable: this is the only value handed to saveScrollProgress, so a rotation
+    // used to start the new composition at 0 and save that over the real position (9.3,
+    // bug 5).
+    var latestScrollY by rememberSaveable { mutableIntStateOf(0) }
     var showAudiobookAvailablePrompt by remember(bookId) { mutableStateOf(false) }
     var promptedAudiobookForSession by remember(bookId) { mutableStateOf(false) }
     var pendingTtsActionDuringExport by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -546,6 +550,9 @@ fun ReaderScreen(
                                     showFinishBookDialog = true
                                 }
                             },
+                            // Handed back to the WebView once, on the first page load after a
+                            // configuration change; the WebView ignores it for later loads.
+                            initialScrollY = latestScrollY,
                             onScrollChanged = { y -> latestScrollY = y },
                             onTextSelectedWithSentence = { selected, sentIdx ->
                                 selectedWordForRule = selected.trim()

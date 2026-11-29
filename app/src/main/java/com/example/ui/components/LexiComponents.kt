@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -640,6 +643,12 @@ fun LexiStepHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            // The header is the first thing under the app bar and, on the export wizard's
+            // steps 2+, it is the top element outright. windowInsetsPadding rather than
+            // statusBarsPadding: the scaffold's content consumes the padding it already
+            // paid, so this resolves to zero there and to the status-bar height where
+            // nothing has paid it yet (9.1, bug 1).
+            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {

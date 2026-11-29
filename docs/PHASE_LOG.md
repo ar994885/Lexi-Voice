@@ -387,3 +387,62 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   `Comparator<BookEntity> { a, b -> … }` lambdas calling `NaturalOrder.compare` directly,
   which leaves nothing for the compiler to infer. The `thenBy(NaturalOrder)` calls went with
   them.
+
+
+# Phase 9 — device pass on a physical phone
+
+## 9.1 — step headers and the status bar (bug 1)
+
+- **Cause.** `LexiStepHeader` drew with no inset of its own and relied on the scaffold above
+  it to have paid the status bar. On the export wizard's steps 2+ the header *is* the top
+  element, so it started at y=0 and collided with the clock.
+- **Fix.** `LexiStepHeader` now applies
+  `windowInsetsPadding(WindowInsets.statusBars.only(Top))`, and both Compose wizards call
+  `consumeWindowInsets(innerPadding)` on their content column. That pairing is what makes it
+  safe: beneath an app bar the scaffold's padding is consumed and the header's inset resolves
+  to zero, so there is no second gap; where nothing has paid the inset, the header pays it.
+- The export wizard's steps 2-4 already pay the inset on their full-screen `Surface` (8J2),
+  and its step-1 app bar keeps its manual `statusBarsPadding()` — left alone, since that is
+  the one step the device reported as correct.
+
+## 9.2 — the player surfaces: mini bar and floating bubble (bugs 2, 3, 4)
+
+- **Bug 2, cause and fix.** `stopPlaybackAndService()` set `isActive`/`isPlaying` false but
+  left `sourceType` at its old value, and `resolvedSource` ends with
+  `tts.sourceType != NONE -> TTS`, so a stopped reader still resolved to TTS and the docked
+  bar outlived the stop. The stop path now clears `sourceType = NONE`, `bookId`,
+  `chapterTitle` and `currentSentenceText` as well. Section 11.1 file, confined to the
+  existing stop path: no start, query or session behaviour touched.
+- **Bug 3, cause and fix.** `userEnabled` ANDed the Settings switch with `cfg.isVisible`,
+  which defaults to false and which only the reader's sheet could set — so the advertised
+  switch did nothing. `userEnabled` is now `appearance.masterEnabled` alone; the bubble
+  needs `isVisible` too, and `isVisible` is started on playback by the new
+  `FloatingOverlayController.onPlaybackStarted(context)` (switch on, permission granted;
+  it never turns the switch on by itself). The sheet's and the player's overlay buttons are
+  now per-session hides that cannot contradict Settings, and both read
+  `isTemporarilyHidden` so their icon matches what is on screen.
+- **Bug 4, what the investigation found.** The resolver, the `activeSource == NONE` gate in
+  `MiniPlayerBar` and the `MINI_BAR_ROUTES` list all already include TTS and Library, and
+  bug 2's own symptom — a bar that *stayed* after a stop — proves the TTS branch does
+  resolve while a session exists. So nothing in the bar's own path explains a bar that never
+  appears, and this patch does not touch that path. What it does change is that the bar is
+  no longer reached through a flag the reader sheet owned. If it still fails to appear,
+  the remaining suspect is `TtsStateHolder.isPlaying` being false while the service speaks.
+
+## 9.3 — the reader keeps its place, and the chapter toolbar at max font (bugs 5, 6)
+
+- **Bug 5, cause and fix.** `latestScrollY` was a plain `remember`, and it is the only value
+  ever handed to `saveScrollProgress`, so a rotation started the new composition at 0 and
+  saved that over the real position. It is `rememberSaveable` now, and the reader passes it
+  to `EpubWebView(initialScrollY = …)`.
+  `EpubWebView.kt` is a section 11.1 file; this is an **additive, defaulted parameter** —
+  no caller has to pass it, and parsing, segmentation and scroll bookkeeping are untouched,
+  the same shape as the `includeCover` precedent. The restore runs in `onPageFinished`
+  (never before layout, which would land at 0) and is guarded by a one-shot
+  `AtomicBoolean`, so a pull-to-turn, a chapter change or a renderer restart cannot
+  re-apply an offset from a chapter the user has left.
+- **Bug 6, cause and fix.** The "Deselect first 4 / Over 12 hours of audio" row was a plain
+  `Row`, so at scale 2.0 the second item clipped; it is a `FlowRow` now. The list itself was
+  `fillMaxSize()` inside a Column that already held the toolbar, so it asked for the whole
+  screen height instead of the remainder — now `weight(1f)`, which is what was putting the
+  list's first row under the toolbar.

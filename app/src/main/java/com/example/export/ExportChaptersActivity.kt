@@ -615,10 +615,15 @@ private fun ExportChaptersScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.padding(top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // FlowRow: "Deselect first 4" and "Over 12 hours of audio" do not fit
+                    // one line at font scale 2.0, and a plain Row clipped the second one
+                    // (9.3, bug 6).
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         TextButton(
                             onClick = {
@@ -671,8 +676,11 @@ private fun ExportChaptersScreen(
             } else {
                 // Genuine RecyclerView with DragSelectTouchListener (OnItemTouchListener)
                 AndroidView(
+                    // weight, not fillMaxSize: inside this Column the list must take what the
+                    // toolbar left, not the whole screen height (9.3, bug 6).
                     modifier = Modifier
-                        .fillMaxSize()
+                        .weight(1f)
+                        .fillMaxWidth()
                         .testTag("export_chapters_recyclerview"),
                     factory = { ctx ->
                         RecyclerView(ctx).apply {

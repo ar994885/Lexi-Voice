@@ -369,16 +369,25 @@ fun M4bPlayerScreen(
                     }
                 },
                 actions = {
+                    // Per-session hide, like the reader sheet's button: the Settings switch
+                    // owns whether the feature exists, this owns whether it is showing now
+                    // (9.2, bug 3). Reading it off `userEnabled` would leave the icon
+                    // saying "Hide" while the bubble was already hidden.
+                    val overlayHiddenForNow = overlayState.isTemporarilyHidden
                     IconButton(
                         onClick = {
-                            FloatingOverlayController.setVisible(context, !overlayState.userEnabled)
+                            if (!overlayState.masterEnabled) {
+                                FloatingOverlayController.setVisible(context, true)
+                            } else {
+                                FloatingOverlayController.setTemporarilyHidden(!overlayHiddenForNow)
+                            }
                         },
                         modifier = Modifier.testTag("m4b_floating_popup_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.PictureInPictureAlt,
-                            contentDescription = if (overlayState.userEnabled) "Hide Floating Overlay" else "Show Floating Overlay",
-                            tint = if (overlayState.userEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            contentDescription = if (overlayHiddenForNow) "Show Floating Overlay" else "Hide Floating Overlay",
+                            tint = if (overlayHiddenForNow) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary
                         )
                     }
                     if (playerState.hasSyncedEpub) {

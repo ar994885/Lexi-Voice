@@ -531,6 +531,13 @@ fun EpubWebView(
     onTextSelectedWithRect: (TextSelectionRectInfo) -> Unit = {},
     initialPageOnLoad: Int = 0,
     initialAnchorOnLoad: String? = null,
+    /**
+     * Scroll offset to restore once, after the first page of this composition has finished
+     * loading. Used across a configuration change, where the reader's saved offset is known
+     * before the WebView exists (9.3, bug 5). Additive and defaulted: no caller has to pass
+     * it, and nothing about parsing or scroll bookkeeping changes.
+     */
+    initialScrollY: Int = 0,
     targetPageTrigger: Pair<Int, Long>? = null,
     pageFlipTrigger: Pair<Int, Long>? = null,
     webActionTrigger: Pair<String, Long>? = null,
@@ -578,6 +585,10 @@ fun EpubWebView(
     val latestActiveSentence by rememberUpdatedState(activeSentenceIndex)
     val latestInitialPage by rememberUpdatedState(initialPageOnLoad)
     val latestInitialAnchor by rememberUpdatedState(initialAnchorOnLoad)
+    val latestInitialScrollY by rememberUpdatedState(initialScrollY)
+    // One application per composition: a pull-to-turn, a chapter change or a reload must
+    // not re-apply an offset that belongs to the chapter the user has already left.
+    val initialScrollApplied = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val latestHasPrevChapter by rememberUpdatedState(hasPrevChapter)
     val latestHasNextChapter by rememberUpdatedState(hasNextChapter)
     val latestZipHolder by rememberUpdatedState(zipHolder)
@@ -1020,6 +1031,17 @@ ${if (activeIdx >= 0) "setTimeout(function(){ window.lexiHighlightSentence && wi
 """.trimIndent(),
 null
 )
+// Restore the offset only for the first page this composition loads, and only after the
+// content exists: applying it before layout would land at 0.
+if (initialScrollApplied.compareAndSet(false, true)) {
+    val restoreY = latestInitialScrollY
+    if (restoreY > 0) {
+        view?.evaluateJavascript(
+            "setTimeout(function(){ window.scrollTo(0, $restoreY); }, 80);",
+            null
+        )
+    }
+}
 }
 override fun onRenderProcessGone(
 view: WebView?,

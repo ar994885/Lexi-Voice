@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -342,6 +343,10 @@ fun M4bBuilderScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                // What the scaffold paid is consumed here, so the step header's own inset
+                // resolves to zero beneath the app bar instead of stacking a second gap
+                // (9.1, bug 1).
+                .consumeWindowInsets(innerPadding)
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)

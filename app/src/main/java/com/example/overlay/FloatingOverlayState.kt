@@ -135,9 +135,13 @@ object FloatingOverlayController {
             else -> UnifiedOverlaySource.NONE
         }
 
-        val userEnabled = appearance.masterEnabled && cfg.isVisible
-        // The bubble only draws outside the app; the in-app surfaces use userEnabled.
-        val effectiveVisible = userEnabled && !cfg.appInForeground
+        // One user-facing switch (9.2, bug 3). The in-app surfaces — the docked mini bar
+        // and the floating popup — read this, so they no longer depend on a second flag
+        // that only the reader's sheet could set.
+        val userEnabled = appearance.masterEnabled
+        // The system bubble additionally needs its service running (cfg.isVisible, started
+        // on playback) and the app out of the foreground, where the docked bar takes over.
+        val bubbleVisible = userEnabled && cfg.isVisible && !cfg.appInForeground
 
         when (resolvedSource) {
             UnifiedOverlaySource.AUDIOBOOK -> {
@@ -147,7 +151,7 @@ object FloatingOverlayController {
                 }
                 FloatingOverlayState(
                     userEnabled = userEnabled,
-                    isVisible = effectiveVisible,
+                    isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
                     activeSource = UnifiedOverlaySource.AUDIOBOOK,
@@ -168,7 +172,7 @@ object FloatingOverlayController {
                 }
                 FloatingOverlayState(
                     userEnabled = userEnabled,
-                    isVisible = effectiveVisible,
+                    isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
                     activeSource = UnifiedOverlaySource.TTS,
@@ -184,7 +188,7 @@ object FloatingOverlayController {
             UnifiedOverlaySource.NONE -> {
                 FloatingOverlayState(
                     userEnabled = userEnabled,
-                    isVisible = effectiveVisible,
+                    isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
                     isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
                     activeSource = UnifiedOverlaySource.NONE,
@@ -219,6 +223,24 @@ object FloatingOverlayController {
         }
         setVisibleInternal(context, enabled)
     }
+
+    /**
+     * Called when playback starts (TTS or audiobook). Starts the system bubble when the
+     * user's switch is on and the permission is granted — and does nothing otherwise,
+     * because [setVisible] would turn the switch on by itself and this must not.
+     *
+     * Before 9.2 nothing set `isVisible` at playback start, so a user who enabled the
+     * feature where Settings advertises it got a bubble that could never appear.
+     */
+    fun onPlaybackStarted(context: Context) {
+        if (!appearanceFlow.value.masterEnabled) return
+        if (!Settings.canDrawOverlays(context)) return
+        setVisibleInternal(context, true)
+    }
+
+    /** True when the user's switch is on but Android has not granted the overlay. */
+    fun needsOverlayPermission(context: Context): Boolean =
+        appearanceFlow.value.masterEnabled && !Settings.canDrawOverlays(context)
 
     fun markActiveSource(source: UnifiedOverlaySource) {
         if (source == UnifiedOverlaySource.NONE) return

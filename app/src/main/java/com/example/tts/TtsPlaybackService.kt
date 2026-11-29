@@ -526,6 +526,10 @@ class TtsPlaybackService : Service() {
         val chapterTitle = session.chapters.getOrNull(session.currentChapterIndex)?.title
             ?: session.bookTitle
 
+        // Playback has begun: start the bubble if the user asked for it and Android
+        // allows it. Doing this here rather than in the UI means every entry point that
+        // starts reading — reader, popup, media button — behaves the same (9.2, bug 3).
+        FloatingOverlayController.onPlaybackStarted(this)
         TtsStateHolder.updateState {
             it.copy(
                 isActive = true,
@@ -592,6 +596,7 @@ class TtsPlaybackService : Service() {
         val sentence = session.sentences.getOrNull(st.sentenceIndex) ?: return
         val paragraphText = session.paragraphs.getOrNull(sentence.paragraphIndex)?.text ?: sentence.text
 
+        FloatingOverlayController.onPlaybackStarted(this)
         TtsStateHolder.updateState {
             it.copy(
                 isPlaying = true,
@@ -916,6 +921,15 @@ class TtsPlaybackService : Service() {
             it.copy(
                 isActive = false,
                 isPlaying = false,
+                // sourceType was never reset, and FloatingOverlayController.resolvedSource
+                // ends with `tts.sourceType != NONE -> TTS`. So a stopped reader still
+                // resolved to TTS, activeSource never became NONE, and the docked mini bar
+                // outlived the stop until the app was killed (9.2, bug 2). The fields that
+                // only mean anything while active are cleared with it.
+                sourceType = TtsSourceType.NONE,
+                bookId = -1L,
+                chapterTitle = "",
+                currentSentenceText = "",
                 floatingPopupVisible = false,
                 floatingPopupTemporarilyHidden = false
             )
