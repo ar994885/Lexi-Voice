@@ -211,3 +211,10 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   rebuild, not before it.
 - Still open from §8.17 and unchanged by this: Reading and Library & folders are one card,
   there is no Playback group, and no search field (recorded in 7E2).
+- 8A fix: moving the Production-defaults block left its two closing braces behind, so every
+  `item {}` after it sat inside a stale `if` scope and the build failed with "cannot be
+  called in this context with an implicit receiver". Brace *balance* was still zero — the
+  orphans were at the old position and the moved block was short by the same two. The
+  pre-report checks now include a nesting-depth check: every `item`/`items` inside a
+  LazyColumn must sit at the container's depth or one deeper (inside an `if`), which this
+  failure breaks.

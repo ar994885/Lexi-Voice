@@ -519,6 +519,9 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
             item {
                 SettingsGroupHeader(
                     title = "Storage & permissions",
@@ -791,9 +794,6 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-            }
-
                 }
             }
         }
