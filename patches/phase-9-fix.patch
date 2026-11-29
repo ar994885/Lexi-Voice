@@ -1,0 +1,25 @@
+diff --git a/app/src/main/java/com/example/ui/components/LexiComponents.kt b/app/src/main/java/com/example/ui/components/LexiComponents.kt
+index 681b590..7350f86 100644
+--- a/app/src/main/java/com/example/ui/components/LexiComponents.kt
++++ b/app/src/main/java/com/example/ui/components/LexiComponents.kt
+@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.WindowInsets
+ import androidx.compose.foundation.layout.windowInsetsPadding
+ import androidx.compose.foundation.layout.only
++import androidx.compose.foundation.layout.statusBars
+ import androidx.compose.foundation.layout.WindowInsetsSides
+ import androidx.compose.foundation.layout.aspectRatio
+ import androidx.compose.foundation.layout.fillMaxSize
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index f72f742..7ee9035 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -446,3 +446,8 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+   `fillMaxSize()` inside a Column that already held the toolbar, so it asked for the whole
+   screen height instead of the remainder — now `weight(1f)`, which is what was putting the
+   list's first row under the toolbar.
++- 9.1 build fix: `WindowInsets.statusBars` is an extension property and needs
++  `import androidx.compose.foundation.layout.statusBars`, which the patch did not add. Every
++  new symbol from Phase 9 is now checked against its import — `consumeWindowInsets`,
++  `windowInsetsPadding`, `WindowInsetsSides`, `rememberSaveable`, `statusBars` — with the
++  check written as a scan over the whole tree rather than a look at the file I edited.
