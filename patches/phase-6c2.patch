@@ -1,0 +1,12 @@
+diff --git a/app/src/main/java/com/example/ui/screens/PasteAndSpeakScreen.kt b/app/src/main/java/com/example/ui/screens/PasteAndSpeakScreen.kt
+index df03716..c36cd54 100644
+--- a/app/src/main/java/com/example/ui/screens/PasteAndSpeakScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/PasteAndSpeakScreen.kt
+@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.navigationBarsPadding
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.statusBarsPadding
++import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.items
