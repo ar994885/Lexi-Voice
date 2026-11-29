@@ -1,0 +1,205 @@
+diff --git a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+index 35102b6..9e3e6d8 100644
+--- a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
++++ b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+@@ -21,6 +21,7 @@ import com.example.data.db.AudiobookDao
+ import com.example.data.db.AudiobookEntity
+ import com.example.data.db.FolderDao
+ import com.example.data.prefs.PreferencesRepository
++import com.example.util.sortedNaturallyBy
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.first
+@@ -727,7 +728,7 @@ class AudiobookRepository(
+         mp3Files: List<File>,
+         existingSync: BookSyncMap?
+     ): BookSyncMap {
+-        val sorted = mp3Files.sortedBy { it.name.lowercase() }
++        val sorted = mp3Files.sortedNaturallyBy { it.name }
+         val existingByName = existingSync?.chapters.orEmpty().associateBy { it.fileName }
+         var detectedAlbum = existingSync?.bookTitle.orEmpty()
+         var detectedArtist = existingSync?.author.orEmpty()
+@@ -770,7 +771,7 @@ class AudiobookRepository(
+         mp3Docs: List<Triple<String, String, Uri>>,
+         existingSync: BookSyncMap?
+     ): BookSyncMap {
+-        val sorted = mp3Docs.sortedBy { it.second.lowercase() }
++        val sorted = mp3Docs.sortedNaturallyBy { it.second }
+         val existingByName = existingSync?.chapters.orEmpty().associateBy { it.fileName }
+         var detectedAlbum = existingSync?.bookTitle.orEmpty()
+         var detectedArtist = existingSync?.author.orEmpty()
+diff --git a/app/src/main/java/com/example/data/repo/LibraryRepository.kt b/app/src/main/java/com/example/data/repo/LibraryRepository.kt
+index fefda4a..fcab5eb 100644
+--- a/app/src/main/java/com/example/data/repo/LibraryRepository.kt
++++ b/app/src/main/java/com/example/data/repo/LibraryRepository.kt
+@@ -16,8 +16,11 @@ import com.example.data.db.BookEntity
+ import com.example.data.db.FolderDao
+ import com.example.data.db.LibrarySortOption
+ import com.example.data.db.WatchedFolderEntity
++import com.example.util.NaturalOrder
++import com.example.util.sortedNaturallyBy
+ import com.example.epub.EpubParser
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.StateFlow
+@@ -55,15 +58,39 @@ class LibraryRepository(
+         languageFilter: String? = null,
+         showHidden: Boolean = false,
+         sortOption: LibrarySortOption = LibrarySortOption.RECENT
+-    ): Flow<List<BookEntity>> = bookDao.observeLibraryBooks(
+-        searchQuery = searchQuery,
+-        folderFilter = folderFilter,
+-        shelfId = shelfId,
+-        progressFilter = progressFilter,
+-        languageFilter = languageFilter,
+-        showHidden = showHidden,
+-        sortOption = sortOption
+-    )
++    ): Flow<List<BookEntity>> = bookDao
++        .observeLibraryBooks(
++            searchQuery = searchQuery,
++            folderFilter = folderFilter,
++            shelfId = shelfId,
++            progressFilter = progressFilter,
++            languageFilter = languageFilter,
++            showHidden = showHidden,
++            sortOption = sortOption
++        )
++        // SQLite has no natural sort, so "Book 10" lands before "Book 2". The DAO keeps its
++        // COLLATE NOCASE ordering (section 11.1: no query change) and the title/author
++        // orderings are redone here with the shared comparator. Date and recency sorts are
++        // left exactly as the query returned them.
++        .map { books ->
++            when (sortOption) {
++                LibrarySortOption.TITLE -> books.sortedNaturallyBy { it.title }
++                LibrarySortOption.AUTHOR -> books.sortedWith(
++                    compareBy(NaturalOrder) { it.author }.thenBy(NaturalOrder) { it.title }
++                )
++                // Direction matters: the two progress sorts differ only in it, and the
++                // tie-break on title is natural in both.
++                LibrarySortOption.PROGRESS_ASC -> books.sortedWith(
++                    compareBy<BookEntity> { it.progressPercent }
++                        .thenBy(NaturalOrder) { it.title }
++                )
++                LibrarySortOption.PROGRESS_DESC -> books.sortedWith(
++                    compareByDescending<BookEntity> { it.progressPercent }
++                        .thenBy(NaturalOrder) { it.title }
++                )
++                LibrarySortOption.RECENT, LibrarySortOption.DATE_ADDED -> books
++            }
++        }
+ 
+     fun observeLibraryBooks(
+         searchQuery: String,
+diff --git a/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt b/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
+index 1782370..d2e9469 100644
+--- a/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
+@@ -90,6 +90,7 @@ import com.example.ui.components.LexiSecondaryButton
+ import com.example.ui.components.LexiSectionHeader
+ import com.example.ui.components.LexiStepHeader
+ import java.io.File
++import com.example.util.sortedNaturallyBy
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+@@ -250,7 +251,7 @@ fun M4bBuilderScreen(
+                             isDirectPath = false,
+                             durationMs = dur
+                         )
+-                    }.sortedBy { it.fileName.lowercase() }
++                    }.sortedNaturallyBy { it.fileName }
+                 }
+                 val defaultTree = savedFolders.firstOrNull()?.uri.orEmpty()
+                 applySeed(
+@@ -1258,7 +1259,7 @@ private fun buildSeedFromSafTree(context: android.content.Context, treeUri: Uri)
+     val docFiles = rootDoc.listFiles()
+     val mp3Docs = docFiles
+         .filter { it.isFile && (it.name?.endsWith(".mp3", ignoreCase = true) == true) }
+-        .sortedBy { it.name.orEmpty().lowercase() }
++        .sortedNaturallyBy { it.name.orEmpty() }
+ 
+     if (mp3Docs.isEmpty()) return null
+ 
+diff --git a/app/src/main/java/com/example/util/NaturalOrder.kt b/app/src/main/java/com/example/util/NaturalOrder.kt
+new file mode 100644
+index 0000000..f79806d
+--- /dev/null
++++ b/app/src/main/java/com/example/util/NaturalOrder.kt
+@@ -0,0 +1,50 @@
++package com.example.util
++
++/**
++ * Natural order for chapter files, book titles and author names.
++ *
++ * A plain string sort puts "Chapter-10" before "Chapter-2" and "Book 100" before "Book 2",
++ * which matters here more than it looks: the chapter order on S14's step 2 is the order the
++ * M4B is compiled in, and the same order feeds the read-along sync map. A 433-chapter book
++ * sorted lexicographically produces an audiobook whose chapters are in the wrong order and
++ * a map that aligns text to the wrong audio.
++ *
++ * Digit runs compare as numbers; everything else compares case-insensitively. Comparison is
++ * consistent with equality, so it is safe as a `Comparator`.
++ */
++object NaturalOrder : Comparator<String> {
++
++    override fun compare(a: String, b: String): Int {
++        var i = 0
++        var j = 0
++        while (i < a.length && j < b.length) {
++            val ca = a[i]
++            val cb = b[j]
++            if (ca.isDigit() && cb.isDigit()) {
++                var endA = i
++                while (endA < a.length && a[endA].isDigit()) endA++
++                var endB = j
++                while (endB < b.length && b[endB].isDigit()) endB++
++                // Leading zeros are not significant: "007" and "7" are the same number.
++                val numA = a.substring(i, endA).trimStart('0')
++                val numB = b.substring(j, endB).trimStart('0')
++                if (numA.length != numB.length) return numA.length - numB.length
++                val byValue = numA.compareTo(numB)
++                if (byValue != 0) return byValue
++                i = endA
++                j = endB
++            } else {
++                val lowerA = ca.lowercaseChar()
++                val lowerB = cb.lowercaseChar()
++                if (lowerA != lowerB) return lowerA.compareTo(lowerB)
++                i++
++                j++
++            }
++        }
++        return (a.length - i) - (b.length - j)
++    }
++}
++
++/** Sorts by [selector] in natural order, e.g. `files.sortedNaturallyBy { it.name }`. */
++fun <T> Iterable<T>.sortedNaturallyBy(selector: (T) -> String): List<T> =
++    sortedWith(compareBy(NaturalOrder, selector))
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index a6e1fad..f948c38 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -331,3 +331,19 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+   its chapter list — saving the step without the chapters would restore onto an empty
+   step 2. `progress` stays a plain `remember` because a `Pair` is not Bundle-friendly and
+   would throw on save; cover bytes and URIs stay unsaved.
++
++## Phase 8J1 — natural chapter order (device pass, bug 1)
++
++- New `com.example.util.NaturalOrder`: digit runs compare as numbers, everything else
++  case-insensitively, leading zeros insignificant. Proven against
++  Chapter-1/2/3/10/11/100 — the lexicographic order the device showed is gone.
++- Applied at all four sorts: `M4bBuilderScreen` (picked files and folder children) and
++  `AudiobookRepository` (folder files and SAF documents). The repository is a section 11.1
++  file; both changes are call-site sorts inside existing methods — no query, no schema, no
++  behaviour beyond the order — which is what rule 11.1.4 allows. Recorded here rather than
++  as a new exception.
++- The Library's Title/AUTHOR/PROGRESS sorts are redone in `LibraryRepository` after the
++  DAO returns: SQLite has no natural sort and `Daos.kt` keeps its `COLLATE NOCASE`
++  ordering untouched. Progress direction is preserved, and the title tie-break is natural
++  in both directions.
++- Deliberately not done: no `COLLATE` added to the schema, no DAO change.
