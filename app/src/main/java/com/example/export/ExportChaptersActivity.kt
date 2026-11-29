@@ -538,7 +538,7 @@ private fun ExportChaptersScreen(
                             ) {
                                 Icon(Icons.Default.AudioFile, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Output & Export")
+                                Text("Next: output & details")
                             }
                         }
                     }
@@ -595,7 +595,7 @@ private fun ExportChaptersScreen(
                                 rangeSelectMode = !rangeSelectMode
                                 rangeAnchorPos = -1
                             },
-                            label = { Text("Range") },
+                            label = { Text("Select a range") },
                             leadingIcon = {
                                 Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
@@ -640,12 +640,12 @@ private fun ExportChaptersScreen(
                     Text(
                         text = if (rangeSelectMode) {
                             if (rangeAnchorPos >= 0) {
-                                "Anchor set at Chapter ${rangeAnchorPos + 1} — tap ending chapter to select range"
+                                "Start at Chapter ${rangeAnchorPos + 1} — tap the last chapter in the range"
                             } else {
-                                "Shift/Range Select ON: tap start chapter, scroll, then tap end chapter"
+                                "Select a range is on: tap the first chapter, scroll, then tap the last"
                             }
                         } else {
-                            "Tip: Long-press any chapter and drag up/down to multi-select continuously"
+                            "Tip: press and hold a chapter, then drag to select several."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (rangeSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1101,7 +1101,7 @@ private fun ExportChaptersScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Export as Chaptered M4B Audiobook (.m4b)",
+                                text = "One M4B file with chapters",
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
@@ -1148,7 +1148,7 @@ private fun ExportChaptersScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Keep individual MP3 chapter files",
+                            text = "Also keep the MP3 files",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Switch(checked = keepMp3s, onCheckedChange = { keepMp3s = it })
@@ -1203,7 +1203,7 @@ private fun ExportChaptersScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Embed Cover Art", style = MaterialTheme.typography.bodyMedium)
+                                Text("Use a cover image", style = MaterialTheme.typography.bodyMedium)
                                 Switch(checked = includeCoverArt, onCheckedChange = { includeCoverArt = it })
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1255,7 +1255,7 @@ private fun ExportChaptersScreen(
                     OutlinedTextField(
                         value = metaAlbum,
                         onValueChange = { metaAlbum = it },
-                        label = { Text("Album / Series") },
+                        label = { Text("Series") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

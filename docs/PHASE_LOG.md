@@ -89,3 +89,17 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   `rememberScrollState`, `verticalScroll`, `CheckCircle`, `Warning`, `AlertDialog`,
   `HorizontalDivider`, `TextButton` were used only by the two dialogs (grep: zero body
   hits each). Removed, so the file leaves no warnings behind.
+
+## Phase 7C4 — the export wizard's strings
+
+- Six rows applied in `ExportChaptersActivity.kt`: Series, Use a cover image, One M4B
+  file with chapters, Also keep the MP3 files, Next: output & details, Select a range.
+  The seventh, "Start Export (N Ch → MP3 + M4B)", was already gone — the button reads
+  "Start export".
+- "Select a range" carries its two hint lines with it, so the chip and the mode text
+  agree: "Start at Chapter N — tap the last chapter in the range" and "Select a range is
+  on: tap the first chapter, scroll, then tap the last". The idle tip was also rewritten
+  to the appendix's target wording, although the grep read it absent — two phrasings for
+  one gesture is the drift the sweep exists to remove.
+- Not verified here: "Next: output & details" is longer than the label it replaces and
+  sits beside the selection count. It needs a fontScale 1.3 look on a device.
