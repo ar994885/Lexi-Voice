@@ -1,0 +1,33 @@
+diff --git a/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt b/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
+index a98c225..bd13808 100644
+--- a/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
+@@ -436,7 +436,6 @@ fun SpeakingTextProcessScreen(
+     }
+ }
+ 
+-@OptIn(ExperimentalLayoutApi::class)
+ /**
+  * "Spoken" and "Shown" for one rule (8.15). Two compact switches rather than chips:
+  * a rule's two jobs are the thing the row exists to show, and today they were read-only.
+@@ -462,6 +461,7 @@ private fun RuleFlagSwitch(
+     }
+ }
+ 
++@OptIn(ExperimentalLayoutApi::class)
+ @Composable
+ private fun PronunciationRuleCard(
+     rule: PronunciationRuleEntity,
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index 3ddce27..98b4475 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -131,3 +131,8 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+ - Deferred to 7D2/7D3: the "Book Filter / Target" field becomes the scope control, the two
+   remaining Appendix B labels ("Showing", "Replacement"), the row overflow, and duplicate
+   detection.
++- 7D1 fix: inserting `RuleFlagSwitch` between `@OptIn(ExperimentalLayoutApi::class)` and
++  `PronunciationRuleCard` moved the opt-in onto the helper and left the card using
++  `FlowRow` without it. Same shape as the 7A failure; the annotation is back on the card.
++  The pre-report checks now include "every function that uses an experimental API has its
++  own @OptIn", proven against a re-created broken copy before shipping.
