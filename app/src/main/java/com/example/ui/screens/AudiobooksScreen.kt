@@ -499,7 +499,20 @@ private fun AudiobookRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${formatDuration(audiobook.durationMs)} · ${(progress * 100).toInt()}%",
+                    text = buildString {
+                        append(formatDuration(audiobook.durationMs))
+                        append(" · ")
+                        append((progress * 100).toInt())
+                        append('%')
+                        // What is left, not just how long the book is: the number people
+                        // actually plan around.
+                        val remainingMs = (audiobook.durationMs - audiobook.lastPositionMs).coerceAtLeast(0L)
+                        if (audiobook.lastPositionMs > 0L && remainingMs > 0L) {
+                            append(" · ")
+                            append(formatDuration(remainingMs))
+                            append(" left")
+                        }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

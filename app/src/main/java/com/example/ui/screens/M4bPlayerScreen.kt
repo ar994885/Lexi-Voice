@@ -430,7 +430,11 @@ fun M4bPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = formatDuration(displayChPosMs),
+                            // Elapsed and percent together: the time tells you where you
+                            // are in the chapter, the percentage tells you how much of it
+                            // is left without doing the subtraction.
+                            text = formatDuration(displayChPosMs) + " · " +
+                                ((displayChPosMs.toFloat() / chDurMs.coerceAtLeast(1L).toFloat()) * 100).toInt() + "%",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("m4b_chapter_elapsed_label")

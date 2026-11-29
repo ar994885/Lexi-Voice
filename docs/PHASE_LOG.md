@@ -303,3 +303,11 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   live preview is. Two editors for one preference is how the shelf, the mini bar and the
   rules scope each went wrong; this keeps one source of truth and stops the group looking
   empty.
+
+## Phase 8H — the two player/library polish items
+
+- Listen rows now read "12h 40m · 41% · 7h 28m left". Remaining time is shown only once a
+  book has been opened, so an untouched row does not claim the whole book is "left".
+- The player's chapter label pairs elapsed with the chapter percentage — "1:04:12 · 38%" —
+  next to the existing "-…" remaining label, so you get position and proportion without
+  subtracting.
