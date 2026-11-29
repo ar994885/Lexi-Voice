@@ -1,0 +1,113 @@
+diff --git a/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt b/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
+index 0bd36bb..f7465d8 100644
+--- a/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SpeakingTextProcessScreen.kt
+@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Book
+ import androidx.compose.material.icons.filled.DeleteOutline
+ import androidx.compose.material.icons.filled.Download
+ import androidx.compose.material.icons.filled.PlayArrow
++import androidx.compose.material.icons.filled.WarningAmber
+ import androidx.compose.material.icons.filled.Public
+ import androidx.compose.material.icons.filled.RecordVoiceOver
+ import androidx.compose.material.icons.filled.UploadFile
+@@ -89,6 +90,7 @@ import com.example.data.db.PronunciationScope
+ import com.example.data.repo.BackupSyncRepository
+ import com.example.tts.TtsPlaybackService
+ import kotlinx.coroutines.launch
++import java.util.Locale
+ 
+ private enum class RuleFilterTab(val label: String) {
+     ALL("All"),
+@@ -185,6 +187,26 @@ fun SpeakingTextProcessScreen(
+         }
+     }
+ 
++    // 8.15 duplicate detection. A rule is flagged when an *older* enabled rule has the
++    // same text and a scope that overlaps it — two globals, or a global and a book rule
++    // for the same book, both change the same words. Display only: nothing is merged or
++    // deleted automatically.
++    val duplicateRuleIds = remember(filteredRules) {
++        val enabled = filteredRules.filter { it.isEnabled }
++        enabled.filter { rule ->
++            val key = rule.findText.trim().lowercase(Locale.ROOT)
++            key.isNotBlank() && enabled.any { other ->
++                other.id < rule.id &&
++                    other.findText.trim().lowercase(Locale.ROOT) == key &&
++                    (
++                        other.scope == PronunciationScope.GLOBAL ||
++                            rule.scope == PronunciationScope.GLOBAL ||
++                            other.bookId == rule.bookId
++                        )
++            }
++        }.map { it.id }.toSet()
++    }
++
+     Scaffold(
+         modifier = modifier,
+         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+@@ -410,6 +432,7 @@ fun SpeakingTextProcessScreen(
+                         PronunciationRuleCard(
+                             rule = rule,
+                             bookTitle = rule.bookId?.let { bookTitleMap[it] },
++                            isDuplicate = rule.id in duplicateRuleIds,
+                             onEdit = {
+                                 editingRule = rule
+                                 showEditorDialog = true
+@@ -497,6 +520,7 @@ private fun RuleFlagSwitch(
+ private fun PronunciationRuleCard(
+     rule: PronunciationRuleEntity,
+     bookTitle: String?,
++    isDuplicate: Boolean,
+     onEdit: () -> Unit,
+     onToggleEnabled: (Boolean) -> Unit,
+     onToggleSpoken: (Boolean) -> Unit,
+@@ -563,6 +587,30 @@ private fun PronunciationRuleCard(
+                             testTag = "rule_shown_switch_${rule.id}"
+                         )
+                     }
++                    if (isDuplicate) {
++                        Spacer(Modifier.height(6.dp))
++                        Row(verticalAlignment = Alignment.CenterVertically) {
++                            Icon(
++                                Icons.Default.WarningAmber,
++                                contentDescription = null,
++                                tint = MaterialTheme.colorScheme.tertiary,
++                                modifier = Modifier.size(14.dp)
++                            )
++                            Spacer(Modifier.width(4.dp))
++                            Text(
++                                text = "This looks like a duplicate",
++                                style = MaterialTheme.typography.labelSmall,
++                                color = MaterialTheme.colorScheme.tertiary,
++                                modifier = Modifier.weight(1f)
++                            )
++                            TextButton(
++                                onClick = onDelete,
++                                modifier = Modifier.testTag("rule_remove_duplicate_${rule.id}")
++                            ) {
++                                Text("Remove this copy", style = MaterialTheme.typography.labelSmall)
++                            }
++                        }
++                    }
+                     Spacer(Modifier.height(4.dp))
+                     FlowRow(
+                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index 2678d7c..0b8404c 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -155,3 +155,14 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+ - `exportEditedEpubToStream` (internal) now carries a comment saying callers must
+   pre-filter on `isEnabled` and `applyToReaderText`. The gate lives in
+   `exportEditedEpubToUri`, so the note is what keeps a future direct caller honest.
++
++## Phase 7D4 — duplicate-rule detection (S15's last item)
++
++- A rule is flagged when an **older enabled rule** has the same `findText` (trimmed, case
++  insensitive) and a scope that overlaps it: two globals, or a global and a book rule for
++  the same book. The note is amber ("This looks like a duplicate") with **Remove this
++  copy**, which deletes only the newer row — nothing is merged or removed automatically.
++- Detection is display-only and computed from the filtered list on screen, so it follows
++  the "Any book / This book only" switch and the dropdown without extra queries.
++- The inline test / enable / delete controls and the row overflow are unchanged; the note
++  sits above the scope chip row.
