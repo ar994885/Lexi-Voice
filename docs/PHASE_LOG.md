@@ -200,3 +200,14 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   mean filtering a list that is about to be rearranged.
 - "Dismiss" (compile strip reset) and "Paste & Speak" (export metadata defaults) remain by
   decision, recorded in 7C1 and 7C5.
+
+## Phase 8A — Production defaults moved into §8.17 order
+
+- "Production defaults" now sits between Appearance and Storage & permissions, as §8.17
+  orders it. Settings reads Reading & library folders → Listening & voices → Appearance →
+  Production defaults → Storage & permissions → About & updates → Backup & restore.
+- One swap still remains for the full §8.17 order: **About & updates should follow Backup &
+  restore**, not precede it. That one is a 150-line move and lands with the nine-group
+  rebuild, not before it.
+- Still open from §8.17 and unchanged by this: Reading and Library & folders are one card,
+  there is no Playback group, and no search field (recorded in 7E2).
