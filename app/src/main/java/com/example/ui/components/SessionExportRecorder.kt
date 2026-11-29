@@ -25,18 +25,21 @@ import com.example.export.SessionExportHistory
  *
  * Only transitions are recorded — a state holder that is already terminal when this
  * mounts does not add a row, and the same completion is never recorded twice.
+ *
+ * Both effects are keyed on `isRunning` alone. Keying on the whole state would relaunch
+ * them on every progress tick — thousands of times across a long export — for a body
+ * that only has anything to do when running flips.
  */
 @Composable
 fun SessionExportRecorder() {
     val exportState by ExportStateHolder.state.collectAsStateWithLifecycle()
     val compileState by M4bCompileStateHolder.state.collectAsStateWithLifecycle()
 
-    var previousExport by remember { mutableStateOf(exportState) }
-    var previousCompile by remember { mutableStateOf(compileState) }
+    var exportWasRunning by remember { mutableStateOf(exportState.isRunning) }
+    var compileWasRunning by remember { mutableStateOf(compileState.isRunning) }
 
-    LaunchedEffect(exportState) {
-        val previous = previousExport
-        if (previous.isRunning && !exportState.isRunning) {
+    LaunchedEffect(exportState.isRunning) {
+        if (exportWasRunning && !exportState.isRunning) {
             val config = ExportStateHolder.pendingBatchConfig
             val name = config?.sourceTitle?.takeIf { it.isNotBlank() }
                 ?: exportState.outputFolderName.takeIf { it.isNotBlank() }
@@ -71,12 +74,11 @@ fun SessionExportRecorder() {
                 }
             )
         }
-        previousExport = exportState
+        exportWasRunning = exportState.isRunning
     }
 
-    LaunchedEffect(compileState) {
-        val previous = previousCompile
-        if (previous.isRunning && !compileState.isRunning) {
+    LaunchedEffect(compileState.isRunning) {
+        if (compileWasRunning && !compileState.isRunning) {
             val request = M4bCompileStateHolder.pendingRequest
             val name = compileState.createdFileName
                 .takeIf { it.isNotBlank() }
@@ -103,7 +105,7 @@ fun SessionExportRecorder() {
                 }
             )
         }
-        previousCompile = compileState
+        compileWasRunning = compileState.isRunning
     }
 }
 

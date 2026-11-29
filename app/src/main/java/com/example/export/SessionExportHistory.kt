@@ -42,10 +42,15 @@ data class ExportRecord(
  *
  * Capped at [MAX_ENTRIES]: this is a task centre, not an archive, and nothing here is
  * worth unbounded memory.
+ *
+ * The cap is 10 rather than 20 because a failed or cancelled record holds an `onRetry`
+ * that closes over the whole [ExportBatchConfig] — chapter list included, tens of KB on
+ * a 448-chapter book. Successful records hold no config, so ten is a few hundred KB at
+ * worst instead of about a megabyte.
  */
 object SessionExportHistory {
 
-    const val MAX_ENTRIES = 20
+    const val MAX_ENTRIES = 10
 
     private val _entries = MutableStateFlow<List<ExportRecord>>(emptyList())
     val entries: StateFlow<List<ExportRecord>> = _entries.asStateFlow()

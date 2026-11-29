@@ -168,15 +168,19 @@ fun ExportRecordCard(
 
         Spacer(Modifier.height(2.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            val folderUri = record.destinationUri
-            if (folderUri != null) {
+            // A SAF tree URI is a folder; anything else is the single file an edited
+            // book was written to. The two need different labels and different actions:
+            // ACTION_SEND with a directory lands in an empty chooser on most devices.
+            val destinationUri = record.destinationUri
+            val isFolder = destinationUri?.contains("/tree/") == true
+            if (destinationUri != null) {
                 TextButton(
-                    onClick = { openFolder(context, folderUri) },
+                    onClick = { openDestination(context, destinationUri) },
                     modifier = Modifier.testTag("export_row_open_folder")
                 ) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Open folder")
+                    Text(if (isFolder) "Open folder" else "Open")
                 }
             }
             val audiobookId = record.audiobookId
@@ -199,9 +203,11 @@ fun ExportRecordCard(
                     Text("Try again")
                 }
             }
-            if (folderUri != null) {
+            // Share only a real file. A folder is not something another app can accept,
+            // and offering a button that opens an empty chooser is worse than no button.
+            if (destinationUri != null && !isFolder) {
                 TextButton(
-                    onClick = { shareFolder(context, folderUri, record.name) },
+                    onClick = { shareFile(context, destinationUri, record.name) },
                     modifier = Modifier.testTag("export_row_share")
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -229,25 +235,28 @@ private fun OutcomeChip(outcome: ExportOutcome) {
 }
 
 /**
- * Opens a SAF folder in whatever the device uses for folders. Not every file manager
- * handles a tree URI, so a failure is swallowed rather than crashing the list — the
- * folder name is still on the row.
+ * Opens a SAF folder in whatever the device uses for folders, or the file itself when the
+ * export was a single file. Not every file manager handles a tree URI, so a failure is
+ * swallowed rather than crashing the list — the destination is still named on the row.
  */
-private fun openFolder(context: android.content.Context, treeUri: String) {
-    val uri = runCatching { Uri.parse(treeUri) }.getOrNull() ?: return
+private fun openDestination(context: android.content.Context, uriString: String) {
+    val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
+    val isFolder = uriString.contains("/tree/")
     val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, "vnd.android.document/directory")
+        setDataAndType(
+            uri,
+            if (isFolder) "vnd.android.document/directory" else "application/epub+zip"
+        )
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
 }
 
-/** Shares the folder URI. The exports themselves are several files, so the folder is the
- *  only single thing worth handing to another app. */
-private fun shareFolder(context: android.content.Context, treeUri: String, name: String) {
-    val uri = runCatching { Uri.parse(treeUri) }.getOrNull() ?: return
+/** Shares the exported file. Only ever called for a file, never for a folder. */
+private fun shareFile(context: android.content.Context, uriString: String, name: String) {
+    val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
     val share = Intent(Intent.ACTION_SEND).apply {
-        type = "vnd.android.document/directory"
+        type = "application/epub+zip"
         putExtra(Intent.EXTRA_STREAM, uri)
         putExtra(Intent.EXTRA_SUBJECT, name)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
