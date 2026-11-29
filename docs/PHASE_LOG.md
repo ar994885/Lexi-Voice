@@ -259,3 +259,17 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   empty state, and S19 delete-files already resolves both URI shapes — a tree child via
   `fromTreeUri(...).findFile(name)` for the built .m4b, and `fromSingleUri(...)` for the
   edited .epub the SAF `CreateDocument` returned.
+
+## Phase 8E — Settings: the Playback group, and About last
+
+- Added the **Playback** group (rewind / forward skip, five-second steps, clamped to the
+  range `PreferencesRepository` enforces) between Listening & voices and Appearance, so
+  §8.17's group 3 exists. New tags `settings_rewind_*` / `settings_forward_*`.
+- **About & updates** now follows **Backup & restore**, which was the last ordering
+  deviation in the tail. Settings reads Reading & library folders → Listening & voices →
+  Playback → Appearance → Production defaults → Storage & permissions → Backup & restore
+  → About & updates.
+- Checked rather than added: every settings row already carries a one-line explanation
+  (the prerequisite for S17's search), so no row copy was invented in this patch.
+- Still open: Reading and Library & folders are one card — the split is the last structural
+  gap before the search can filter by group.

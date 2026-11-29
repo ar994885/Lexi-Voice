@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.UploadFile
@@ -455,6 +457,49 @@ fun SettingsScreen(
 
             item {
                 SettingsGroupHeader(
+                    title = "Playback",
+                    explanation = "How far the skip buttons jump in the audiobook player.",
+                    testTag = "settings_group_playback"
+                )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SettingsStepperRow(
+                            title = "Rewind",
+                            seconds = readerSettings.audiobookRewindSeconds,
+                            testTag = "settings_rewind",
+                            onChange = { next ->
+                                scope.launch {
+                                    prefsRepo.updateReaderSettings { it.copy(audiobookRewindSeconds = next) }
+                                }
+                            }
+                        )
+                        SettingsStepperRow(
+                            title = "Forward",
+                            seconds = readerSettings.audiobookForwardSeconds,
+                            testTag = "settings_forward",
+                            onChange = { next ->
+                                scope.launch {
+                                    prefsRepo.updateReaderSettings { it.copy(audiobookForwardSeconds = next) }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            item {
+                SettingsGroupHeader(
                     title = "Appearance",
                     explanation = "The app theme and how the floating player looks.",
                     testTag = "settings_group_appearance"
@@ -645,6 +690,63 @@ fun SettingsScreen(
 
             item {
                 SettingsGroupHeader(
+                    title = "Backup & restore",
+                    explanation = "Export your rules, bookmarks and progress, or import them back.",
+                    testTag = "settings_group_backup"
+                )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "LexiVoice automatically mirrors ${BackupSyncRepository.AUTO_MIRROR_FILENAME} to your configured audio export folder whenever rules, bookmarks, or highlights change.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    exportBackupLauncher.launch(BackupSyncRepository.AUTO_MIRROR_FILENAME)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_export_backup_button")
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export (.json)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Button(
+                                onClick = {
+                                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_import_backup_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import / Merge", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsGroupHeader(
                     title = "About & updates",
                     explanation = "Version, update checks and credits.",
                     testTag = "settings_group_about"
@@ -739,63 +841,6 @@ fun SettingsScreen(
                     }
                 }
             }
-
-            item {
-                SettingsGroupHeader(
-                    title = "Backup & restore",
-                    explanation = "Export your rules, bookmarks and progress, or import them back.",
-                    testTag = "settings_group_backup"
-                )
-            }
-
-            item {
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "LexiVoice automatically mirrors ${BackupSyncRepository.AUTO_MIRROR_FILENAME} to your configured audio export folder whenever rules, bookmarks, or highlights change.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    exportBackupLauncher.launch(BackupSyncRepository.AUTO_MIRROR_FILENAME)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_export_backup_button")
-                            ) {
-                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Export (.json)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Button(
-                                onClick = {
-                                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_import_backup_button")
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Import / Merge", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -804,6 +849,48 @@ fun SettingsScreen(
             ttsState = ttsState,
             onDismiss = { showTtsSheet = false }
         )
+    }
+}
+
+/**
+ * One playback skip setting: a label, the current value, and -/+ in five-second steps.
+ * Clamped to the range PreferencesRepository already enforces, so the UI cannot ask for
+ * a value the repository would silently change.
+ */
+@Composable
+private fun SettingsStepperRow(
+    title: String,
+    seconds: Int,
+    testTag: String,
+    onChange: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "${seconds}s",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        IconButton(
+            onClick = { onChange((seconds - 5).coerceIn(5, 300)) },
+            enabled = seconds > 5,
+            modifier = Modifier.testTag("${testTag}_minus")
+        ) {
+            Icon(Icons.Default.Remove, contentDescription = "Less $title")
+        }
+        IconButton(
+            onClick = { onChange((seconds + 5).coerceIn(5, 300)) },
+            enabled = seconds < 300,
+            modifier = Modifier.testTag("${testTag}_plus")
+        ) {
+            Icon(Icons.Default.Add, contentDescription = "More $title")
+        }
     }
 }
 
