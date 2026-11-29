@@ -463,9 +463,16 @@ private fun LexiVoiceAppRoot(
                 composable(Routes.AUDIOBOOKS) {
                     AudiobooksScreen(
                         viewModel = audiobooksViewModel,
-                        onOpenDrawer = openMoreAction,
+                        books = studioBooks,
                         onOpenPlayer = { audiobookId ->
                             navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                        },
+                        onOpenQuickListen = { navigateTopLevel(Routes.PASTE_SPEAK) },
+                        onOpenStudio = { navigateTopLevel(Routes.STUDIO) },
+                        onOpenBookDetails = { bookId ->
+                            navController.navigate(Routes.bookRoute(bookId)) {
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }
@@ -524,7 +531,7 @@ private fun LexiVoiceAppRoot(
                 }
 
                 composable(Routes.PASTE_SPEAK) {
-                    PasteAndSpeakScreen(onOpenDrawer = openMoreAction)
+                    PasteAndSpeakScreen()
                 }
 
                 composable(Routes.FOLDERS) {

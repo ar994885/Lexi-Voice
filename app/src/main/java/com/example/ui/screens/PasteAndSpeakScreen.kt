@@ -23,7 +23,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,7 +69,6 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PasteAndSpeakScreen(
-    onOpenDrawer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -84,6 +84,9 @@ fun PasteAndSpeakScreen(
     var text by remember(savedText) { mutableStateOf(savedText) }
     var readAlongMode by remember { mutableStateOf(false) }
     var showTtsSheet by remember { mutableStateOf(false) }
+    // The title only matters for the exported file and the player's label, so it sits
+    // behind a collapsed row instead of above the text looking mandatory (8.10).
+    var showClipDetails by remember { mutableStateOf(false) }
 
     val parsedChapter = remember(title, text) {
         EpubParser.parsePlainTextToChapter(title.ifBlank { "Quick Read" }, text)
@@ -107,15 +110,7 @@ fun PasteAndSpeakScreen(
         topBar = {
             TopAppBar(
                 modifier = Modifier.statusBarsPadding(),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onOpenDrawer,
-                        modifier = Modifier.testTag("drawer_menu_button")
-                    ) {
-                        Icon(Icons.Default.Menu, contentDescription = "Open Navigation Menu")
-                    }
-                },
-                title = { Text("Paste & Speak") },
+                title = { Text("Quick Listen") },
                 actions = {
                     IconButton(
                         onClick = {
@@ -142,17 +137,6 @@ fun PasteAndSpeakScreen(
                         Icon(Icons.Default.DeleteOutline, contentDescription = "Clear Text")
                     }
 
-                    IconButton(
-                        onClick = {
-                            if (text.isNotBlank()) {
-                                ExportChaptersActivity.launchForScratchpad(context, title, text)
-                            }
-                        },
-                        enabled = text.isNotBlank(),
-                        modifier = Modifier.testTag("scratchpad_export_mp3_button")
-                    ) {
-                        Icon(Icons.Default.AudioFile, contentDescription = "Export Audio (MP3)")
-                    }
                 }
             )
         },
@@ -221,16 +205,50 @@ fun PasteAndSpeakScreen(
             Spacer(Modifier.height(10.dp))
 
             if (!readAlongMode) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = {
-                        title = it
-                        scope.launch { prefsRepo.saveScratchpad(it, text) }
-                    },
-                    label = { Text("Audio / Clip Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showClipDetails = !showClipDetails }
+                        .testTag("scratchpad_clip_details_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        if (showClipDetails) Icons.Default.Edit else Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Clip details",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = title.ifBlank { "Untitled clip" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (showClipDetails) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = {
+                            title = it
+                            scope.launch { prefsRepo.saveScratchpad(it, text) }
+                        },
+                        label = { Text("Title") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scratchpad_title_input")
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = text,
@@ -270,7 +288,7 @@ fun PasteAndSpeakScreen(
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Speak Aloud")
+                        Text("Read aloud")
                     }
                     OutlinedButton(
                         onClick = {
@@ -282,6 +300,7 @@ fun PasteAndSpeakScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
+                            .testTag("scratchpad_export_mp3_button")
                     ) {
                         Icon(Icons.Default.AudioFile, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
