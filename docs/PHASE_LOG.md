@@ -288,3 +288,18 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   spacing, theme, margins and the rest live in the reader's own display sheet
   (`ReaderSettingsHub`), and S17 asks for them here too. Duplicating them is a screen of
   work, not a line, so it waits.
+
+## Phase 8G — S17 search, and Reading stops looking empty
+
+- A search field at the top of Settings filters the nine groups: a group stays visible when
+  the query matches its name, its explanation, or any row inside it. "No setting matches"
+  appears when nothing does. Tags `settings_search`, `settings_search_clear`,
+  `settings_search_empty`.
+- The group bodies are wrapped in `if (show_<group>)` **without re-indenting them**, on
+  purpose: re-indenting nine groups would show the whole screen as changed and hide what
+  actually moved. Worth one cleanup pass when the file is next touched.
+- Reading gets a **Reading appearance** row instead of a second copy of the appearance
+  controls: font size, spacing, theme and margins stay in the reader's own sheet, where the
+  live preview is. Two editors for one preference is how the shelf, the mini bar and the
+  rules scope each went wrong; this keeps one source of truth and stops the group looking
+  empty.

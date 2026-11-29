@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.UploadFile
@@ -178,6 +180,7 @@ fun SettingsScreen(
         initialValue = ReaderSettings()
     )
 
+    var settingsQuery by remember { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
     var showTtsSheet by remember { mutableStateOf(false) }
     // Read on composition and after a removal; a directory check, so no I/O thread needed.
@@ -297,6 +300,55 @@ fun SettingsScreen(
             )
         }
     ) { paddingValues ->
+        // S17 search. One query, nine groups: a group stays visible when the query
+        // matches its own name, its explanation, or any row inside it. The wrappers below
+        // keep their blocks un-indented on purpose — the diff then shows which group each
+        // line belongs to instead of re-indenting the whole screen.
+        val query = settingsQuery.trim()
+        fun groupMatches(vararg words: String): Boolean =
+            query.isBlank() || words.any { it.contains(query, ignoreCase = true) }
+
+        val show_reading = groupMatches(
+            "Reading", "How the reader behaves while you are in a book",
+            "Reading appearance", "Volume keys turn pages"
+        )
+        val show_listening = groupMatches(
+            "Listening & voices", "Engine, language, voice, speed and pitch",
+            "Voice and engine", "Text & pronunciation rules", "Default Engine, Language & Voice"
+        )
+        val show_playback = groupMatches(
+            "Playback", "How far the skip buttons jump in the audiobook player",
+            "Rewind", "Forward", "skip"
+        )
+        val show_appearance = groupMatches(
+            "Appearance", "How LexiVoice looks, including the floating player",
+            "Show the floating player", "floating", "bubble", "overlay", "theme", "colour", "color"
+        )
+        val show_library = groupMatches(
+            "Library & folders", "What the Library screen shows",
+            "Show folder filters in the library", "folders"
+        )
+        val show_production = groupMatches(
+            "Production defaults", "Where exports are saved",
+            "export folder", "saved folders"
+        )
+        val show_storage = groupMatches(
+            "Storage & permissions", "Notifications, file access, the overlay and battery",
+            "Notifications", "Find books anywhere on the device", "Find audiobooks automatically",
+            "Keep running in the background", "Downloaded validator", "validator", "battery",
+            "permission", "storage"
+        )
+        val show_backup = groupMatches(
+            "Backup & restore", "Export your rules, bookmarks and progress, or import them back",
+            "backup", "restore", "import", "export"
+        )
+        val show_about = groupMatches(
+            "About & updates", "Version, update checks and credits",
+            "version", "update", "Check for updates", "About"
+        )
+        val nothingMatched = !(show_reading || show_listening || show_playback || show_appearance ||
+            show_library || show_production || show_storage || show_backup || show_about)
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -305,6 +357,40 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item {
+                OutlinedTextField(
+                    value = settingsQuery,
+                    onValueChange = { settingsQuery = it },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (settingsQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { settingsQuery = "" },
+                                modifier = Modifier.testTag("settings_search_clear")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    placeholder = { Text("Search settings") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_search")
+                )
+            }
+
+            if (nothingMatched) {
+                item {
+                    Text(
+                        text = "No setting matches \"${settingsQuery.trim()}\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("settings_search_empty")
+                    )
+                }
+            }
+            if (show_reading) {
             item {
                 SettingsGroupHeader(
                     title = "Reading",
@@ -321,6 +407,19 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Not a second set of appearance controls: font size, spacing,
+                        // theme and margins are edited in the reader's own sheet, with a
+                        // live preview. Two editors for one preference is how the shelf,
+                        // the mini bar and the rules scope each went wrong.
+                        Column(modifier = Modifier.testTag("settings_reading_appearance_row")) {
+                            Text("Reading appearance", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Font size, line spacing, theme and margins are changed from a book's display settings, so there is one place to set them.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        HorizontalDivider()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -349,6 +448,8 @@ fun SettingsScreen(
                 }
             }
 
+            }
+            if (show_listening) {
             item {
                 SettingsGroupHeader(
                     title = "Listening & voices",
@@ -431,6 +532,8 @@ fun SettingsScreen(
                 }
             }
 
+            }
+            if (show_playback) {
             item {
                 SettingsGroupHeader(
                     title = "Playback",
@@ -474,6 +577,8 @@ fun SettingsScreen(
                 }
             }
 
+            }
+            if (show_appearance) {
             item {
                 SettingsGroupHeader(
                     title = "Appearance",
@@ -494,6 +599,8 @@ fun SettingsScreen(
                 )
             }
 
+            }
+            if (show_library) {
             item {
                 SettingsGroupHeader(
                     title = "Library & folders",
@@ -538,6 +645,8 @@ fun SettingsScreen(
                 }
             }
 
+            }
+            if (show_production) {
             if (savedExportFolders.isNotEmpty()) {
                 item {
                     Spacer(Modifier.height(4.dp))
@@ -587,6 +696,8 @@ fun SettingsScreen(
                 }
             }
 
+            }
+            if (show_storage) {
             item {
                 SettingsGroupHeader(
                     title = "Storage & permissions",
@@ -708,6 +819,8 @@ fun SettingsScreen(
                 )
             }
 
+            }
+            if (show_backup) {
             item {
                 SettingsGroupHeader(
                     title = "Backup & restore",
@@ -765,6 +878,8 @@ fun SettingsScreen(
                 }
             }
 
+            }
+            if (show_about) {
             item {
                 SettingsGroupHeader(
                     title = "About & updates",
@@ -860,6 +975,7 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
