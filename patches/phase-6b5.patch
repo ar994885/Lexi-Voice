@@ -1,0 +1,542 @@
+diff --git a/app/src/main/java/com/example/export/AudioExportService.kt b/app/src/main/java/com/example/export/AudioExportService.kt
+index aee9ed4..76e143c 100644
+--- a/app/src/main/java/com/example/export/AudioExportService.kt
++++ b/app/src/main/java/com/example/export/AudioExportService.kt
+@@ -38,6 +38,8 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.cancel
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+ import kotlinx.coroutines.withTimeoutOrNull
+@@ -62,6 +64,11 @@ class AudioExportService : Service() {
+     @Volatile
+     private var isCancelledFlag = false
+ 
++    // Phase 5B. True while the user has paused. The pipeline suspends on this at the next
++    // chunk boundary; nothing is torn down, so a resume continues from the next
++    // unsynthesised chunk. A StateFlow rather than a flag so the gate does not poll.
++    private val pauseSignal = MutableStateFlow(false)
++
+     override fun onBind(intent: Intent?): IBinder? = null
+ 
+     override fun onCreate() {
+@@ -79,6 +86,8 @@ class AudioExportService : Service() {
+                     return START_NOT_STICKY
+                 }
+                 isCancelledFlag = false
++                // A fresh export starts unpaused, whatever the previous run left behind.
++                pauseSignal.value = false
+                 startForeground(
+                     NOTIFICATION_ID,
+                     buildDualProgressNotification(
+@@ -91,7 +100,27 @@ class AudioExportService : Service() {
+                 )
+                 startExportPipeline(config)
+             }
++            ACTION_PAUSE_EXPORT -> {
++                // Nothing is torn down: no tts.stop(), no tts.shutdown(). Only the wake
++                // lock is released, because the pipeline is idle until the resume.
++                pauseSignal.value = true
++                wakeLock?.let { if (it.isHeld) it.release() }
++                ExportStateHolder.update {
++                    it.copy(isPaused = true)
++                }
++                refreshProgressNotification()
++            }
++            ACTION_RESUME_EXPORT -> {
++                pauseSignal.value = false
++                ExportStateHolder.update { it.copy(isPaused = false) }
++                wakeLock?.let { if (!it.isHeld) it.acquire(4 * 60 * 60 * 1000L) }
++                refreshProgressNotification()
++            }
+             ACTION_CANCEL_EXPORT -> {
++                // A cancel while paused must still end. The gate is left alone on
++                // purpose: awaitUnpaused() is a cancellable suspension, so cancelling
++                // the job is what releases it — flipping the signal first would let the
++                // pipeline start one more chunk on its way out.
+                 isCancelledFlag = true
+                 pendingSyntheses.values.forEach { it.complete(false) }
+                 pendingSyntheses.clear()
+@@ -100,6 +129,7 @@ class AudioExportService : Service() {
+                     it.copy(
+                         isRunning = false,
+                         isCancelled = true,
++                        isPaused = false,
+                         currentChapterTitle = "Export cancelled"
+                     )
+                 }
+@@ -110,6 +140,18 @@ class AudioExportService : Service() {
+         return START_NOT_STICKY
+     }
+ 
++    /**
++     * Suspends the pipeline while paused, and returns immediately otherwise.
++     *
++     * Called at the chapter, chunk and M4B stages only — never inside a TTS utterance
++     * callback — so a pause always lands on a boundary and the engine stays alive.
++     * Cancellation still works while suspended: cancelling the job cancels this wait.
++     */
++    private suspend fun awaitUnpaused() {
++        if (!pauseSignal.value) return
++        pauseSignal.first { !it }
++    }
++
+     private fun startExportPipeline(config: ExportBatchConfig) {
+         exportJob?.cancel()
+         exportJob = serviceScope.launch {
+@@ -189,6 +231,7 @@ class AudioExportService : Service() {
+                 val total = config.chapters.size
+                 config.chapters.forEachIndexed { batchIdx, chapterReq ->
+                     if (isCancelledFlag) throw CancellationException("Cancelled by user")
++                    awaitUnpaused()
+ 
+                     val displayNum = batchIdx + 1
+                     val fileOrderNum = (chapterReq.index + 1).coerceAtLeast(1)
+@@ -233,6 +276,7 @@ class AudioExportService : Service() {
+                             val sentStartMs = chapterCursorMs
+ 
+                             subChunks.forEachIndexed { subIdx, subText ->
++                                awaitUnpaused()
+                                 val cleanRaw = subText.trim()
+                                 val cleanSpeech = PronunciationProcessor.applyAudioRules(
+                                     rawText = cleanRaw,
+@@ -360,6 +404,7 @@ class AudioExportService : Service() {
+                         var chapterDurationMs = 0L
+                         chunks.forEachIndexed { chunkIdx, chunkText ->
+                             if (isCancelledFlag) throw CancellationException("Cancelled by user")
++                            awaitUnpaused()
+                             val spokenChunk = PronunciationProcessor.applyAudioRules(
+                                 rawText = chunkText,
+                                 rules = activeRules,
+@@ -442,6 +487,7 @@ class AudioExportService : Service() {
+                 }
+ 
+                 var m4bOutputName: String? = null
++                awaitUnpaused()
+                 if (buildM4b && m4bChapterGroups.isNotEmpty() && !isCancelledFlag) {
+                     val m4bTitle = sanitizeFileName(bookTitle)
+                     val m4bFileName = "$m4bTitle.m4b"
+@@ -504,6 +550,7 @@ class AudioExportService : Service() {
+                         isRunning = false,
+                         isCompleted = true,
+                         isCancelled = false,
++                        isPaused = false,
+                         currentChapterTitle = "Export complete",
+                         currentChapterProgressPercent = 100,
+                         batchProgressPercent = 100,
+@@ -519,13 +566,19 @@ class AudioExportService : Service() {
+                 completedCleanly = true
+             } catch (_: CancellationException) {
+                 ExportStateHolder.update {
+-                    it.copy(isRunning = false, isCancelled = true, currentChapterTitle = "Export cancelled")
++                    it.copy(
++                        isRunning = false,
++                        isCancelled = true,
++                        isPaused = false,
++                        currentChapterTitle = "Export cancelled"
++                    )
+                 }
+             } catch (e: Exception) {
+                 ExportStateHolder.update {
+                     it.copy(
+                         isRunning = false,
+                         isCompleted = false,
++                        isPaused = false,
+                         errorMessage = e.message ?: "Export failed"
+                     )
+                 }
+@@ -785,6 +838,27 @@ class AudioExportService : Service() {
+             .ifBlank { "Chapter" }
+     }
+ 
++    /**
++     * Re-posts the progress notification from the last published state, so pausing or
++     * resuming flips the button immediately instead of waiting for the next chunk.
++     */
++    private fun refreshProgressNotification() {
++        val state = ExportStateHolder.state.value
++        if (!state.isRunning) return
++        val manager = getSystemService(NotificationManager::class.java) ?: return
++        manager.notify(
++            NOTIFICATION_ID,
++            buildDualProgressNotification(
++                chapterTitle = state.currentChapterTitle,
++                chapterPercent = state.currentChapterProgressPercent,
++                currentChapterNum = state.currentChapterNumber,
++                totalChapters = state.totalChapters,
++                batchPercent = state.batchProgressPercent,
++                paused = state.isPaused
++            )
++        )
++    }
++
+     private fun updateDualNotification(
+         chapterTitle: String,
+         chapterPercent: Int,
+@@ -811,7 +885,8 @@ class AudioExportService : Service() {
+                 chapterPercent = chapterPercent,
+                 currentChapterNum = currentChapterNum,
+                 totalChapters = totalChapters,
+-                batchPercent = batchPercent
++                batchPercent = batchPercent,
++                paused = pauseSignal.value
+             )
+         )
+     }
+@@ -821,7 +896,8 @@ class AudioExportService : Service() {
+         chapterPercent: Int,
+         currentChapterNum: Int,
+         totalChapters: Int,
+-        batchPercent: Int
++        batchPercent: Int,
++        paused: Boolean = false
+     ): Notification {
+         val cancelIntent = PendingIntent.getService(
+             this,
+@@ -830,6 +906,15 @@ class AudioExportService : Service() {
+             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+         )
+ 
++        // One button, two actions: it offers whatever the export is not currently doing.
++        val pauseOrResumeIntent = PendingIntent.getService(
++            this,
++            98,
++            Intent(this, AudioExportService::class.java)
++                .setAction(if (paused) ACTION_RESUME_EXPORT else ACTION_PAUSE_EXPORT),
++            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
++        )
++
+         val openAppIntent = PendingIntent.getActivity(
+             this,
+             100,
+@@ -843,6 +928,11 @@ class AudioExportService : Service() {
+             setProgressBar(R.id.pb_chapter_progress, 100, chapterPercent.coerceIn(0, 100), false)
+             setTextViewText(R.id.tv_batch_status, "Chapter $currentChapterNum of $totalChapters")
+             setProgressBar(R.id.pb_batch_progress, 100, batchPercent.coerceIn(0, 100), false)
++            setOnClickPendingIntent(R.id.btn_pause_export, pauseOrResumeIntent)
++            setTextViewText(
++                R.id.btn_pause_export,
++                getString(if (paused) R.string.resume else R.string.pause)
++            )
+             setOnClickPendingIntent(R.id.btn_cancel_export, cancelIntent)
+         }
+ 
+@@ -894,6 +984,7 @@ class AudioExportService : Service() {
+             it.copy(
+                 isRunning = false,
+                 isCancelled = true,
++                isPaused = false,
+                 errorMessage = "Export stopped: Android's background time limit was reached. " +
+                     "Re-run the export, or keep LexiVoice in the foreground."
+             )
+@@ -909,6 +1000,8 @@ class AudioExportService : Service() {
+ 
+         const val ACTION_START_EXPORT = "com.example.export.START"
+         const val ACTION_CANCEL_EXPORT = "com.example.export.CANCEL"
++        const val ACTION_PAUSE_EXPORT = "com.example.export.PAUSE"
++        const val ACTION_RESUME_EXPORT = "com.example.export.RESUME"
+ 
+         fun startExport(context: Context, config: ExportBatchConfig) {
+             ExportStateHolder.pendingBatchConfig = config
+@@ -920,5 +1013,20 @@ class AudioExportService : Service() {
+             val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_CANCEL_EXPORT)
+             context.startService(intent)
+         }
++
++        /**
++         * Phase 5B. Pauses at the next chunk boundary. The TTS engine stays initialised
++         * and the chapters already written stay on disk, so resuming continues from the
++         * next unsynthesised chunk instead of starting the book again.
++         */
++        fun pauseExport(context: Context) {
++            val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_PAUSE_EXPORT)
++            context.startService(intent)
++        }
++
++        fun resumeExport(context: Context) {
++            val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_RESUME_EXPORT)
++            context.startService(intent)
++        }
+     }
+ }
+diff --git a/app/src/main/java/com/example/export/ExportChaptersActivity.kt b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+index 5db5a3e..70148e1 100644
+--- a/app/src/main/java/com/example/export/ExportChaptersActivity.kt
++++ b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+@@ -41,10 +41,11 @@ import androidx.compose.material.icons.filled.CreateNewFolder
+ import androidx.compose.material.icons.filled.Deselect
+ import androidx.compose.material.icons.filled.FolderOpen
+ import androidx.compose.material.icons.filled.LibraryMusic
++import androidx.compose.material.icons.filled.Pause
++import androidx.compose.material.icons.filled.PlayArrow
+ import androidx.compose.material.icons.filled.SelectAll
+ import androidx.compose.material.icons.filled.SwapVert
+ import androidx.compose.material.icons.filled.WarningAmber
+-import androidx.compose.material3.AlertDialog
+ import androidx.compose.material3.Button
+ import androidx.compose.material3.Card
+ import androidx.compose.material3.CardDefaults
+@@ -193,7 +194,9 @@ private fun ExportChaptersScreen(
+     var rangeAnchorPos by remember { mutableIntStateOf(-1) }
+     var selectionVersion by remember { mutableIntStateOf(0) }
+     var editingChapterPos by remember { mutableIntStateOf(-1) }
+-    var editChapterDraft by remember { mutableStateOf("") }
++    // The title the rename dialog opens with. The dialog owns the draft while it is
++    // open, so nothing writes this during editing.
++    var editChapterInitialTitle by remember { mutableStateOf("") }
+     // S12 is a numbered workflow, so the state is the step, not a sheet flag.
+     // 2 = chapters, 4 = output & details, 5 = review. 1 and 3 arrive in 5C.
+     var step by remember { mutableIntStateOf(1) }
+@@ -320,7 +323,7 @@ private fun ExportChaptersScreen(
+             onEditChapterName = { pos ->
+                 if (pos in chapters.indices) {
+                     editingChapterPos = pos
+-                    editChapterDraft = chapters[pos].exportTitle
++                    editChapterInitialTitle = chapters[pos].exportTitle
+                 }
+             }
+         )
+@@ -425,11 +428,35 @@ private fun ExportChaptersScreen(
+                                     overflow = TextOverflow.Ellipsis
+                                 )
+                                 Text(
+-                                    text = "Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)",
++                                    text = buildString {
++                                        if (exportProgress.isPaused) append("Paused · ")
++                                        append("Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)")
++                                    },
+                                     style = MaterialTheme.typography.bodySmall,
+                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                 )
+                             }
++                            TextButton(
++                                onClick = {
++                                    if (exportProgress.isPaused) {
++                                        AudioExportService.resumeExport(context)
++                                    } else {
++                                        AudioExportService.pauseExport(context)
++                                    }
++                                },
++                                modifier = Modifier.testTag("export_pause_button")
++                            ) {
++                                Icon(
++                                    if (exportProgress.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
++                                    contentDescription = if (exportProgress.isPaused) {
++                                        "Resume export"
++                                    } else {
++                                        "Pause export"
++                                    }
++                                )
++                                Spacer(Modifier.width(4.dp))
++                                Text(if (exportProgress.isPaused) "Resume" else "Pause")
++                            }
+                             TextButton(
+                                 onClick = { AudioExportService.cancelExport(context) },
+                                 modifier = Modifier.testTag("export_cancel_button")
+@@ -677,7 +704,7 @@ private fun ExportChaptersScreen(
+         // so both use the same dialog. Wording, blank-title rule and Save/Cancel are
+         // unchanged from the inline copy this replaced.
+         ChapterTitleDialog(
+-            initialValue = editChapterDraft,
++            initialValue = editChapterInitialTitle,
+             onDismiss = { editingChapterPos = -1 },
+             onSave = { trimmed ->
+                 chapters[editingChapterPos] = chapters[editingChapterPos].copy(exportTitle = trimmed)
+diff --git a/app/src/main/java/com/example/export/ExportModels.kt b/app/src/main/java/com/example/export/ExportModels.kt
+index 39f4b52..73860f5 100644
+--- a/app/src/main/java/com/example/export/ExportModels.kt
++++ b/app/src/main/java/com/example/export/ExportModels.kt
+@@ -49,6 +49,9 @@ data class ExportProgressState(
+     val isRunning: Boolean = false,
+     val isCompleted: Boolean = false,
+     val isCancelled: Boolean = false,
++    // Paused on purpose, still resumable: isRunning stays true, because the pipeline is
++    // suspended between chunks rather than stopped. Phase 5B.
++    val isPaused: Boolean = false,
+     val errorMessage: String? = null,
+     val currentChapterTitle: String = "",
+     val currentChapterProgressPercent: Int = 0,
+diff --git a/app/src/main/java/com/example/export/M4bCompileService.kt b/app/src/main/java/com/example/export/M4bCompileService.kt
+index cc3ab98..ec4a8b1 100644
+--- a/app/src/main/java/com/example/export/M4bCompileService.kt
++++ b/app/src/main/java/com/example/export/M4bCompileService.kt
+@@ -61,6 +61,9 @@ data class M4bCompileRequest(
+ data class M4bCompileProgressState(
+     val isRunning: Boolean = false,
+     val isCompleted: Boolean = false,
++    // Cancelled on purpose, so the UI can offer an exit ramp instead of showing the
++    // red "Build Error" card for a stop the user asked for.
++    val isCancelled: Boolean = false,
+     val errorMessage: String? = null,
+     val progressPercent: Int = 0,
+     val statusText: String = "",
+@@ -115,7 +118,11 @@ class M4bCompileService : Service() {
+             ACTION_CANCEL_COMPILE -> {
+                 compileJob?.cancel()
+                 M4bCompileStateHolder.update {
+-                    it.copy(isRunning = false, errorMessage = "Compilation cancelled")
++                    it.copy(
++                        isRunning = false,
++                        isCancelled = true,
++                        errorMessage = "Compilation cancelled"
++                    )
+                 }
+                 stopForeground(STOP_FOREGROUND_REMOVE)
+                 stopSelf()
+@@ -524,5 +531,15 @@ class M4bCompileService : Service() {
+             val intent = Intent(context, M4bCompileService::class.java).setAction(ACTION_START_COMPILE)
+             ContextCompat.startForegroundService(context, intent)
+         }
++
++        /**
++         * Stops a running compile and leaves the chapter selection untouched, so the
++         * caller can start again without re-picking files. The action and the handler
++         * already existed; this is only the call site the UI was missing.
++         */
++        fun cancelCompile(context: Context) {
++            val intent = Intent(context, M4bCompileService::class.java).setAction(ACTION_CANCEL_COMPILE)
++            context.startService(intent)
++        }
+     }
+ }
+diff --git a/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt b/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
+index 84e0139..487ea29 100644
+--- a/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/M4bBuilderScreen.kt
+@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
+ import androidx.compose.material.icons.filled.ArrowUpward
+ import androidx.compose.material.icons.filled.AudioFile
+ import androidx.compose.material.icons.filled.Build
++import androidx.compose.material.icons.filled.Close
+ import androidx.compose.material.icons.filled.Edit
+ import androidx.compose.material.icons.filled.FolderOpen
+ import androidx.compose.material.icons.filled.LibraryMusic
+@@ -327,10 +328,13 @@ fun M4bBuilderScreen(
+             Spacer(Modifier.height(8.dp))
+ 
+             // Ungated: a running build reports here whichever step is showing.
+-            if (compileState.isRunning || compileState.isCompleted || compileState.errorMessage != null) {
++            if (compileState.isRunning || compileState.isCompleted ||
++                compileState.isCancelled || compileState.errorMessage != null
++            ) {
+                 M4bCompileStatusCard(
+                     state = compileState,
+-                    onOpenPlayer = onOpenPlayer
++                    onOpenPlayer = onOpenPlayer,
++                    onCancel = { M4bCompileService.cancelCompile(context) }
+                 )
+                 Spacer(Modifier.height(12.dp))
+             }
+@@ -710,18 +714,26 @@ fun M4bBuilderScreen(
+     }
+ }
+ 
+-/** The build card, shown above the step content on every step. */
++/**
++ * The build card, shown above the step content on every step.
++ *
++ * While a build runs it carries Cancel: a 448-chapter merge is long, and until now the
++ * only way out of a mis-started build was to force-stop the app. Cancelling keeps the
++ * chapter selection, so step 4 is immediately ready to start again.
++ */
+ @Composable
+ private fun M4bCompileStatusCard(
+     state: M4bCompileProgressState,
+-    onOpenPlayer: (Long) -> Unit
++    onOpenPlayer: (Long) -> Unit,
++    onCancel: () -> Unit
+ ) {
+     Card(
+         colors = CardDefaults.cardColors(
+-            containerColor = if (state.errorMessage != null) {
+-                MaterialTheme.colorScheme.errorContainer
+-            } else {
+-                MaterialTheme.colorScheme.primaryContainer
++            // A deliberate stop is not a failure: no red, no "Build Error".
++            containerColor = when {
++                state.isCancelled -> MaterialTheme.colorScheme.surfaceContainer
++                state.errorMessage != null -> MaterialTheme.colorScheme.errorContainer
++                else -> MaterialTheme.colorScheme.primaryContainer
+             }
+         ),
+         shape = RoundedCornerShape(16.dp),
+@@ -732,6 +744,7 @@ private fun M4bCompileStatusCard(
+         Column(modifier = Modifier.padding(14.dp)) {
+             Text(
+                 text = when {
++                    state.isCancelled -> "Build cancelled"
+                     state.isRunning -> "Building M4B Audiobook..."
+                     state.isCompleted -> "M4B Ready: ${state.createdFileName}"
+                     else -> "Build Error"
+@@ -744,12 +757,31 @@ private fun M4bCompileStatusCard(
+                 text = state.errorMessage ?: state.statusText,
+                 style = MaterialTheme.typography.bodySmall
+             )
+-            if (state.isRunning) {
++            if (state.isCancelled) {
++                Spacer(Modifier.height(10.dp))
++                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                    TextButton(
++                        onClick = { M4bCompileStateHolder.reset() },
++                        modifier = Modifier.testTag("m4b_cancel_dismiss_button")
++                    ) {
++                        Text("Dismiss")
++                    }
++                }
++            } else if (state.isRunning) {
+                 Spacer(Modifier.height(8.dp))
+                 LinearProgressIndicator(
+                     progress = { state.progressPercent / 100f },
+                     modifier = Modifier.fillMaxWidth()
+                 )
++                Spacer(Modifier.height(8.dp))
++                TextButton(
++                    onClick = onCancel,
++                    modifier = Modifier.testTag("m4b_cancel_build_button")
++                ) {
++                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
++                    Spacer(Modifier.width(4.dp))
++                    Text("Cancel build")
++                }
+             } else if (state.isCompleted && state.createdAudiobookId > 0L) {
+                 Spacer(Modifier.height(10.dp))
+                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+diff --git a/app/src/main/res/layout/notification_export_progress.xml b/app/src/main/res/layout/notification_export_progress.xml
+index 640627e..81f0121 100644
+--- a/app/src/main/res/layout/notification_export_progress.xml
++++ b/app/src/main/res/layout/notification_export_progress.xml
+@@ -38,6 +38,18 @@
+                 android:textStyle="bold" />
+         </LinearLayout>
+ 
++        <Button
++            android:id="@+id/btn_pause_export"
++            style="@android:style/Widget.Material.Button.Borderless"
++            android:layout_width="wrap_content"
++            android:layout_height="36dp"
++            android:minWidth="64dp"
++            android:paddingHorizontal="10dp"
++            android:text="@string/pause"
++            android:textColor="#2A6F68"
++            android:textSize="12sp"
++            android:textStyle="bold" />
++
+         <Button
+             android:id="@+id/btn_cancel_export"
+             style="@android:style/Widget.Material.Button.Borderless"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index e32e75f..327e43c 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -12,6 +12,8 @@
+     <string name="notification_channel_m4b">Audiobook Playback</string>
+     <string name="notification_channel_overlay">Floating overlay</string>
+     <string name="cancel">Cancel</string>
++    <string name="pause">Pause</string>
++    <string name="resume">Resume</string>
+     <string name="select_all">Select All</string>
+     <string name="deselect_all">Deselect All</string>
+     <string name="range_select">Range Select</string>
