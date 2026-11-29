@@ -48,3 +48,19 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   `builder_output_folder` ×2 (1101, 1115), `reader_progress_slider` ×2 (210, 232),
   `library_book_card_${book.id}` ×2 (588, 616). All in `M4bBuilderScreen.kt`,
   `ReaderAppearanceComponents.kt` and `LibraryScreen.kt`; all mutually exclusive on screen.
+
+## Phase 7C1 — Appendix B restored, first sweep batch
+
+- Appendix B's 86-row table is gone from the plan document (heading and one line remain).
+  It now lives in `docs/APPENDIX_B_wording_sweep.md`, supplied by the owner, so it is
+  diffable and greppable and cannot vanish in the next regeneration.
+- Swept in this batch: 20 of the 46 "present" rows — `strings.xml` ×4, Settings ×10,
+  ReaderSettingsHub ×1, Listen ×2, Build from audio files ×2, Quick Listen app bar ×1.
+- Row "Enable Floating Playback Overlay" read as present but 7B2 had already renamed it to
+  "Floating playback overlay"; the appendix's target ("Show the floating player") applied
+  on top, so the switch and the S17 vocabulary now agree.
+- Skipped, with reason: Listen's "Dismiss" → "Remove from list" (that button clears the
+  compile status strip; "Remove from list" is already the row's overflow action, so the
+  rename would mislabel a dismiss). "Paste & Speak" → "Quick Listen" is done as a screen
+  title, but the remaining occurrences are export and notification default titles, and
+  changing those would alter exported metadata.

@@ -325,7 +325,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Show Folder Categories in Library", style = MaterialTheme.typography.titleSmall)
+                                Text("Show folder filters in the library", style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     "Display indexed folder filter pills in the Library screen",
                                     style = MaterialTheme.typography.bodySmall,
@@ -349,7 +349,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Volume Keys Turn Pages", style = MaterialTheme.typography.titleSmall)
+                                Text("Volume keys turn pages", style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     "Use Volume Down / Up to turn pages or scroll while reading",
                                     style = MaterialTheme.typography.bodySmall,
@@ -395,7 +395,7 @@ fun SettingsScreen(
                         Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Default Engine, Language & Voice", style = MaterialTheme.typography.titleSmall)
+                            Text("Voice and engine", style = MaterialTheme.typography.titleSmall)
                             val summary = buildString {
                                 append(ttsState.availableEngines.firstOrNull { it.packageName == ttsState.selectedEnginePackage }?.label ?: "System Default")
                                 if (ttsState.selectedLocaleTag.isNotBlank()) append(" • ${ttsState.selectedLocaleTag}")
@@ -438,7 +438,7 @@ fun SettingsScreen(
                         Icon(Icons.Default.Spellcheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Speaking Text Process", style = MaterialTheme.typography.titleSmall)
+                            Text("Text & pronunciation rules", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 text = "Custom pronunciation & word replacement rules for TTS and audio export",
                                 style = MaterialTheme.typography.bodySmall,
@@ -483,7 +483,7 @@ fun SettingsScreen(
 
             item {
                 SettingsPermissionCard(
-                    title = "Notifications (Media & Batch Export)",
+                    title = "Notifications",
                     subtitle = if (hasNotificationPerm) "Granted — lock-screen media controls & dual-progress export notifications active"
                     else "Needed for Android 13+ background playback & export progress notifications",
                     isGranted = hasNotificationPerm,
@@ -499,7 +499,7 @@ fun SettingsScreen(
             if (hasAllFilesScanCapability) {
                 item {
                     SettingsPermissionCard(
-                        title = "Full-Device Book Scanning",
+                        title = "Find books anywhere on the device",
                         subtitle = if (hasAllFilesAccess)
                             "Granted — EPUBs anywhere on this device are found automatically"
                         else "Allow LexiVoice Pro to scan all folders for EPUBs automatically",
@@ -523,7 +523,7 @@ fun SettingsScreen(
 
             item {
                 SettingsPermissionCard(
-                    title = "Audiobook Auto-Discovery",
+                    title = "Find audiobooks automatically",
                     subtitle = if (hasAudioMediaAccess) "Granted — .m4b and .mp3 audiobooks are found automatically"
                     else "Allow LexiVoice to find audiobooks on this device automatically",
                     isGranted = hasAudioMediaAccess,
@@ -559,7 +559,7 @@ fun SettingsScreen(
 
             item {
                 SettingsPermissionCard(
-                    title = "Battery Optimization (Unrestricted Background)",
+                    title = "Keep running in the background",
                     subtitle = if (isIgnoringBatteryOptimizations) {
                         "Unrestricted — TTS playback and batch MP3/M4B export stay alive in background"
                     } else {
@@ -678,7 +678,7 @@ fun SettingsScreen(
                                 .fillMaxWidth()
                                 .testTag("settings_check_updates_button")
                         ) {
-                            Text(if (updateBusy) "Working\u2026" else "Check for Updates")
+                            Text(if (updateBusy) "Working\u2026" else "Check for updates")
                         }
                         if (updateMessage.isNotBlank()) {
                             Text(
@@ -851,7 +851,7 @@ private fun FloatingOverlayControlsCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Floating playback overlay", style = MaterialTheme.typography.titleSmall)
+                    Text("Show the floating player", style = MaterialTheme.typography.titleSmall)
                     // The label carries the scope (S18): this switch is about the surfaces
                     // that float — the bubble over other apps and the floating popup. The
                     // bar docked at the bottom of LexiVoice is part of the screen, not an

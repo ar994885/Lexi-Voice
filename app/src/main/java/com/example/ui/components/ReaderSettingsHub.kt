@@ -140,7 +140,7 @@ fun ReaderControlSheet(
         ) {
             Text("Control", style = MaterialTheme.typography.titleLarge)
             ReaderSwitchRow(
-                title = "Volume Keys Turn Pages",
+                title = "Volume keys turn pages",
                 subtitle = "Use Volume Down / Up to turn pages or scroll while reading",
                 checked = readerSettings.volumeKeysTurnPages,
                 testTag = "reader_control_volume_keys",

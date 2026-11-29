@@ -199,7 +199,7 @@ fun SpeakingTextProcessScreen(
                 },
                 title = {
                     Column {
-                        Text("Speaking Text Process", style = MaterialTheme.typography.titleLarge)
+                        Text("Text & pronunciation rules", style = MaterialTheme.typography.titleLarge)
                         Text(
                             text = selectedBook?.title?.let { "Book: $it" } ?: "Global & Book Text/Pronunciation Rules",
                             style = MaterialTheme.typography.bodySmall,

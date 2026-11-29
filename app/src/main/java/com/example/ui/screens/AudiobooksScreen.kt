@@ -529,7 +529,7 @@ private fun AudiobookRow(
                                     modifier = Modifier.size(15.dp)
                                 )
                             },
-                            label = { Text("Compile to M4B", style = MaterialTheme.typography.labelSmall) },
+                            label = { Text("Build audiobook", style = MaterialTheme.typography.labelSmall) },
                             modifier = Modifier.testTag("compile_mp3_folder_m4b_${audiobook.id}")
                         )
                     }
@@ -560,7 +560,7 @@ private fun AudiobookRow(
                     }
                     if (onCompileToM4b != null) {
                         DropdownMenuItem(
-                            text = { Text("Compile to M4B") },
+                            text = { Text("Build audiobook") },
                             leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
                             onClick = {
                                 menuOpen = false

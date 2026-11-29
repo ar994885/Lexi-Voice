@@ -968,7 +968,7 @@ internal fun BuilderDeleteSourcesRow(
         )
         Column {
             Text(
-                text = "Delete source MP3 files after M4B creation",
+                text = "Delete the source files after building",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium
             )
@@ -1353,7 +1353,7 @@ fun CompileMp3sToM4bDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Compile MP3s to M4B") },
+        title = { Text("Build audiobook") },
         text = {
             Column(
                 modifier = Modifier
