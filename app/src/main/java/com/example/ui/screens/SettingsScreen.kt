@@ -124,7 +124,6 @@ private val OVERLAY_BORDER_SWATCHES = listOf(
     0xFF1F2937.toInt()
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 /**
  * One settings group: the S17 name and the one-line explanation under it (8.17). Rows
  * still carry no explanation of their own; that is the next pass.
@@ -155,6 +154,7 @@ private fun SettingsGroupHeader(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     onOpenPronunciationRules: () -> Unit = {},
