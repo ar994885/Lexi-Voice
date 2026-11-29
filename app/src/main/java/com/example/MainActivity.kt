@@ -162,19 +162,26 @@ private val BAR_ITEMS = listOf(
 
 /**
  * Screens that are not top level, so the bar hides on them: the reader, the player, the
- * text-rules screen and the Book detail screen (5.3).
+ * text-rules screen, the Book detail screen (5.3), and the two Studio wizards.
+ *
+ * The wizards are here because they own their back handling and their own state: a tab
+ * tapped mid-flow would silently abandon a half-configured build or export, losing the
+ * chapter selection with no warning. The EPUB export route also has no bar item to light
+ * up, so keeping the bar would draw it with nothing selected.
  */
 private val BAR_HIDDEN_ROUTES = setOf(
     Routes.READER,
     Routes.M4B_PLAYER,
     Routes.PRONUNCIATION_RULES,
-    Routes.BOOK
+    Routes.BOOK,
+    Routes.M4B_BUILDER,
+    Routes.EXPORT_EPUB
 )
 
 /**
  * Which bar item is selected for a route. The sub-screens that keep the bar (folders,
- * Quick Listen, Build from audio) light up the destination they will move under in a
- * later phase, so the bar never looks like nothing is selected.
+ * Quick Listen) light up the destination they will move under in a later phase, so the
+ * bar never looks like nothing is selected.
  */
 private fun selectedTabFor(route: String?): String? = when (route) {
     Routes.LIBRARY, Routes.FOLDERS -> Routes.LIBRARY

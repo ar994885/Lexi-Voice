@@ -94,6 +94,7 @@ import com.example.data.prefs.SavedExportFolder
 import com.example.epub.EpubParser
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
+import com.example.ui.components.ChapterTitleDialog
 import com.example.ui.theme.LexiVoiceTheme
 import java.io.File
 import java.util.Locale
@@ -672,34 +673,15 @@ private fun ExportChaptersScreen(
     }
 
     if (editingChapterPos in chapters.indices) {
-        AlertDialog(
-            onDismissRequest = { editingChapterPos = -1 },
-            title = { Text("Edit Chapter Export Title") },
-            text = {
-                OutlinedTextField(
-                    value = editChapterDraft,
-                    onValueChange = { editChapterDraft = it },
-                    label = { Text("Chapter Title (MP3 & M4B TOC)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val trimmed = editChapterDraft.trim()
-                    if (trimmed.isNotEmpty() && editingChapterPos in chapters.indices) {
-                        chapters[editingChapterPos] = chapters[editingChapterPos].copy(exportTitle = trimmed)
-                        selectionVersion++
-                    }
-                    editingChapterPos = -1
-                }) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingChapterPos = -1 }) {
-                    Text("Cancel")
-                }
+        // Shared with Build from audio files (S14 step 2): both rename the same field,
+        // so both use the same dialog. Wording, blank-title rule and Save/Cancel are
+        // unchanged from the inline copy this replaced.
+        ChapterTitleDialog(
+            initialValue = editChapterDraft,
+            onDismiss = { editingChapterPos = -1 },
+            onSave = { trimmed ->
+                chapters[editingChapterPos] = chapters[editingChapterPos].copy(exportTitle = trimmed)
+                selectionVersion++
             }
         )
     }

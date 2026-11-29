@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
@@ -78,6 +79,7 @@ import com.example.export.M4bCompileRequest
 import com.example.export.M4bCompileService
 import com.example.export.M4bCompileStateHolder
 import com.example.ui.AudiobooksViewModel
+import com.example.ui.components.ChapterTitleDialog
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiPrimaryButton
 import com.example.ui.components.LexiScreenScaffold
@@ -555,6 +557,11 @@ fun M4bBuilderScreen(
                                 chapters.add(to, moved)
                             }
                         },
+                        onRename = { idx, title ->
+                            if (idx in chapters.indices) {
+                                chapters[idx] = chapters[idx].copy(title = title)
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("builder_chapters_list")
@@ -669,33 +676,26 @@ fun M4bBuilderScreen(
                             if (chosen.isEmpty() || destFolderUri.isBlank()) return@LexiPrimaryButton
                             M4bCompileService.startCompile(
                                 context,
-                                M4bCompileRequest(
+                                buildCompileRequest(
+                                    chapters = chosen,
+                                    title = bookTitle,
+                                    author = author,
+                                    narrator = narrator,
+                                    year = year,
+                                    includeCover = includeCover,
+                                    coverOverrideUri = customCoverUri,
+                                    coverPath = sourceCoverPath,
+                                    deleteSourceMp3s = deleteSourceMp3s,
                                     sourceAudiobook = sourceAudiobook,
                                     targetFolderUri = destFolderUri,
-                                    isDirectFolder = destIsDirect,
-                                    chapters = chosen,
-                                    metadata = M4aMetadataConfig(
-                                        enabled = true,
-                                        keepMp3Files = !deleteSourceMp3s,
-                                        syncWithEpub = true,
-                                        title = bookTitle.trim().ifBlank { "Audiobook" },
-                                        author = author.trim().ifBlank { "Unknown Author" },
-                                        album = bookTitle.trim(),
-                                        narrator = narrator.trim().ifBlank { "LexiVoice" },
-                                        year = year.trim(),
-                                        genre = "Audiobook",
-                                        includeCover = includeCover,
-                                        coverOverrideUri = customCoverUri
-                                    ),
-                                    coverPath = sourceCoverPath,
-                                    deleteSourceMp3s = deleteSourceMp3s
+                                    isDirectFolder = destIsDirect
                                 )
                             )
                         },
                         enabled = canBuild,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("confirm_compile_m4b_button")
+                            .testTag("builder_build_m4b_button")
                     )
 
                     Spacer(Modifier.height(8.dp))
@@ -807,20 +807,28 @@ private fun BuilderBlockedMessage(text: String, testTag: String) {
 }
 
 /**
- * Chapter list: selection, order and per-file duration.
+ * Chapter list: selection, order, rename and per-file duration.
  *
  * Takes the [SnapshotStateList] itself, not a `List`, so the dialog and the step screen
  * mutate one list and neither has to copy it back. Order changes go through [onMove],
- * selection through [onToggle] — a move that lands out of range is ignored by the
- * caller, so the up button on the first row and the down button on the last are inert.
+ * selection through [onToggle], a rename through [onRename] — a move that lands out of
+ * range is ignored by the caller, so the up button on the first row and the down button
+ * on the last are inert.
+ *
+ * The rename dialog is owned here rather than by each caller, because both callers
+ * (S14 step 2 and Listen's compile dialog) need the same pencil on the same row. The
+ * dialog itself is [ChapterTitleDialog], shared with the chapter export wizard, so the
+ * M4B TOC and the exported MP3 file names are renamed by one control.
  */
 @Composable
 internal fun BuilderChaptersStep(
     chapters: SnapshotStateList<M4bCompileChapterItem>,
     onToggle: (Int) -> Unit,
     onMove: (Int, Int) -> Unit,
+    onRename: (Int, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var editingIndex by remember { mutableIntStateOf(-1) }
     val selectedCount = chapters.count { it.isSelected }
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
@@ -857,6 +865,18 @@ internal fun BuilderChaptersStep(
                     }
                 }
                 IconButton(
+                    onClick = { editingIndex = idx },
+                    modifier = Modifier
+                        .size(32.dp)
+                        .testTag("builder_chapter_rename_$idx")
+                ) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = "Rename chapter",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(
                     onClick = { onMove(idx, idx - 1) },
                     enabled = idx > 0,
                     modifier = Modifier.size(32.dp)
@@ -880,6 +900,20 @@ internal fun BuilderChaptersStep(
                 }
             }
         }
+    }
+
+    if (editingIndex in chapters.indices) {
+        ChapterTitleDialog(
+            initialValue = chapters[editingIndex].title,
+            dialogTitle = "Rename chapter",
+            onDismiss = { editingIndex = -1 },
+            onSave = { title ->
+                // Read the index before onDismiss clears it; ChapterTitleDialog saves
+                // first and dismisses second.
+                val idx = editingIndex
+                if (idx in chapters.indices) onRename(idx, title)
+            }
+        )
     }
 }
 
@@ -1069,6 +1103,49 @@ internal fun BuilderDetailsStep(
         }
     }
 }
+
+/**
+ * The one place a compile request is assembled.
+ *
+ * Both entry points call it: the step-4 button in this screen and the confirm button of
+ * [CompileMp3sToM4bDialog], which Listen still opens from an audiobook card. They differ
+ * only in where their values come from, so the request itself — the metadata defaults,
+ * the keepMp3Files inversion, the album/title pairing — cannot drift between them.
+ */
+private fun buildCompileRequest(
+    chapters: List<M4bCompileChapterItem>,
+    title: String,
+    author: String,
+    narrator: String,
+    year: String,
+    includeCover: Boolean,
+    coverOverrideUri: String?,
+    coverPath: String?,
+    deleteSourceMp3s: Boolean,
+    sourceAudiobook: AudiobookEntity?,
+    targetFolderUri: String,
+    isDirectFolder: Boolean
+): M4bCompileRequest = M4bCompileRequest(
+    sourceAudiobook = sourceAudiobook,
+    targetFolderUri = targetFolderUri,
+    isDirectFolder = isDirectFolder,
+    chapters = chapters,
+    metadata = M4aMetadataConfig(
+        enabled = true,
+        keepMp3Files = !deleteSourceMp3s,
+        syncWithEpub = true,
+        title = title.trim().ifBlank { "Audiobook" },
+        author = author.trim().ifBlank { "Unknown Author" },
+        album = title.trim(),
+        narrator = narrator.trim().ifBlank { "LexiVoice" },
+        year = year.trim(),
+        genre = "Audiobook",
+        includeCover = includeCover,
+        coverOverrideUri = coverOverrideUri
+    ),
+    coverPath = coverPath,
+    deleteSourceMp3s = deleteSourceMp3s
+)
 
 data class CompileDialogSeed(
     val sourceAudiobook: AudiobookEntity?,
@@ -1292,6 +1369,11 @@ fun CompileMp3sToM4bDialog(
                             chapters.add(to, moved)
                         }
                     },
+                    onRename = { idx, title ->
+                        if (idx in chapters.indices) {
+                            chapters[idx] = chapters[idx].copy(title = title)
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 200.dp)
@@ -1312,26 +1394,19 @@ fun CompileMp3sToM4bDialog(
                     val chosen = chapters.filter { it.isSelected }
                     if (chosen.isEmpty() || destFolderUri.isBlank()) return@Button
                     onConfirmCompile(
-                        M4bCompileRequest(
+                        buildCompileRequest(
+                            chapters = chosen,
+                            title = bookTitle,
+                            author = author,
+                            narrator = narrator,
+                            year = year,
+                            includeCover = includeCover,
+                            coverOverrideUri = customCoverUri,
+                            coverPath = seed.coverPath,
+                            deleteSourceMp3s = deleteSourceMp3s,
                             sourceAudiobook = seed.sourceAudiobook,
                             targetFolderUri = destFolderUri,
-                            isDirectFolder = destIsDirect,
-                            chapters = chosen,
-                            metadata = M4aMetadataConfig(
-                                enabled = true,
-                                keepMp3Files = !deleteSourceMp3s,
-                                syncWithEpub = true,
-                                title = bookTitle.trim().ifBlank { "Audiobook" },
-                                author = author.trim().ifBlank { "Unknown Author" },
-                                album = bookTitle.trim(),
-                                narrator = narrator.trim().ifBlank { "LexiVoice" },
-                                year = year.trim(),
-                                genre = "Audiobook",
-                                includeCover = includeCover,
-                                coverOverrideUri = customCoverUri
-                            ),
-                            coverPath = seed.coverPath,
-                            deleteSourceMp3s = deleteSourceMp3s
+                            isDirectFolder = destIsDirect
                         )
                     )
                 },
