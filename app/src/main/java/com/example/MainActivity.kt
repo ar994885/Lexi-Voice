@@ -75,6 +75,7 @@ import com.example.ui.AudiobooksViewModel
 import com.example.ui.LibraryViewModel
 import com.example.ui.ReaderViewModel
 import com.example.ui.components.InAppFloatingTtsPopup
+import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.SessionExportRecorder
 import com.example.ui.screens.AudiobooksScreen
 import com.example.ui.screens.BookScreen
@@ -179,6 +180,20 @@ private val BAR_HIDDEN_ROUTES = setOf(
     Routes.BOOK,
     Routes.M4B_BUILDER,
     Routes.EXPORT_EPUB
+)
+
+/**
+ * Screens that host the in-app mini bar (S18). These are the destinations with the bottom
+ * navigation, minus Quick Listen, which already draws its own docked TTS bar — two player
+ * surfaces on one screen is the thing S18 forbids.
+ */
+private val MINI_BAR_ROUTES = setOf(
+    Routes.LIBRARY,
+    Routes.AUDIOBOOKS,
+    Routes.STUDIO,
+    Routes.FOLDERS,
+    Routes.SETTINGS,
+    Routes.RECENT_EXPORTS
 )
 
 /**
@@ -382,6 +397,7 @@ private fun LexiVoiceAppRoot(
         FloatingOverlayController.setReaderActive(readerIsFront)
     }
     val showBottomBar = currentRoute == null || currentRoute !in BAR_HIDDEN_ROUTES
+    val showMiniBar = currentRoute == null || currentRoute in MINI_BAR_ROUTES
 
     fun navigateTopLevel(route: String) {
         navController.navigate(route) {
@@ -406,11 +422,23 @@ private fun LexiVoiceAppRoot(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (showBottomBar) {
-                LexiBottomBar(
-                    currentRoute = currentRoute,
-                    onSelect = { route -> navigateTopLevel(route) }
-                )
+            Column {
+                if (showMiniBar) {
+                    MiniPlayerBar(
+                        onOpenAudiobook = { audiobookId ->
+                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                        },
+                        onOpenReader = { bookId ->
+                            navController.navigate(Routes.readerRoute(bookId))
+                        }
+                    )
+                }
+                if (showBottomBar) {
+                    LexiBottomBar(
+                        currentRoute = currentRoute,
+                        onSelect = { route -> navigateTopLevel(route) }
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -683,9 +711,11 @@ private fun LexiVoiceAppRoot(
                 }
             }
 
-            // The reader draws its own docked player, so nothing floats over the
-            // page while reading (8.5, F5). Every other screen keeps the popup.
-            if (currentRoute != Routes.READER) {
+            // One player surface at a time (S18). The mini bar owns the screens it is
+            // mounted on; the reader and Quick Listen draw their own docked bars. What is
+            // left — Book, the wizards, the rules screen — keeps the floating popup, which
+            // no longer depends on the overlay permission.
+            if (!showMiniBar && currentRoute != Routes.READER && currentRoute != Routes.PASTE_SPEAK) {
                 InAppFloatingTtsPopup(
                     overlayState = overlayState,
                     onTapSentence = { state ->

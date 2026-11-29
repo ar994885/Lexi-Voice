@@ -770,7 +770,9 @@ fun InAppFloatingTtsPopup(
 ) {
     if (!overlayState.isVisible) return
     val context = LocalContext.current
-    if (Settings.canDrawOverlays(context)) return
+    // No permission check: whether the system bubble may draw is the bubble's business.
+    // Inside the app this popup is the player surface on the screens the mini bar does not
+    // cover (S18), so the overlay permission must not decide whether the user sees it.
 
     val resolvedColors = remember(overlayState.appearanceSettings) {
         OverlayStyleHelper.resolveColors(overlayState.appearanceSettings)
