@@ -386,6 +386,12 @@ fun SpeakingTextProcessScreen(
                             onToggleEnabled = { enabled ->
                                 scope.launch { repo.setRuleEnabled(rule.id, enabled) }
                             },
+                            onToggleSpoken = { spoken ->
+                                scope.launch { repo.saveRuleFrom(rule.copy(applyToAudio = spoken)) }
+                            },
+                            onToggleShown = { shown ->
+                                scope.launch { repo.saveRuleFrom(rule.copy(applyToReaderText = shown)) }
+                            },
                             onTestSpeak = {
                                 val targetText = rule.replaceWith.ifBlank { rule.findText }
                                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEST_SPEAK) {
@@ -431,12 +437,39 @@ fun SpeakingTextProcessScreen(
 }
 
 @OptIn(ExperimentalLayoutApi::class)
+/**
+ * "Spoken" and "Shown" for one rule (8.15). Two compact switches rather than chips:
+ * a rule's two jobs are the thing the row exists to show, and today they were read-only.
+ */
+@Composable
+private fun RuleFlagSwitch(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
 @Composable
 private fun PronunciationRuleCard(
     rule: PronunciationRuleEntity,
     bookTitle: String?,
     onEdit: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleSpoken: (Boolean) -> Unit,
+    onToggleShown: (Boolean) -> Unit,
     onTestSpeak: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -481,6 +514,25 @@ private fun PronunciationRuleCard(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        RuleFlagSwitch(
+                            label = "Spoken",
+                            checked = rule.applyToAudio,
+                            onCheckedChange = onToggleSpoken,
+                            testTag = "rule_spoken_switch_${rule.id}"
+                        )
+                        RuleFlagSwitch(
+                            label = "Shown",
+                            checked = rule.applyToReaderText,
+                            onCheckedChange = onToggleShown,
+                            testTag = "rule_shown_switch_${rule.id}"
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -512,32 +564,6 @@ private fun PronunciationRuleCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        if (rule.applyToAudio) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "TTS/Audio",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        if (rule.applyToReaderText) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "Reader Text",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                 )
                             }
                         }

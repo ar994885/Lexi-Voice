@@ -119,3 +119,15 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   Renaming them would change exported metadata, so they stay until that is a decision.
 - "Range" and "Dismiss" are not swept as literals: 7C4 already moved the chip to "Select a
   range", and Listen's "Dismiss" clears the compile strip rather than removing a row.
+
+## Phase 7D1 — S15, the rule row's two switches
+
+- The rule row's read-only "TTS/Audio" and "Reader Text" chips are gone; each rule now
+  carries **Spoken** and **Shown** switches bound to `applyToAudio` and `applyToReaderText`.
+  New tags `rule_spoken_switch_<id>` / `rule_shown_switch_<id>`; the card, test, enable and
+  delete affordances are untouched.
+- The switches write through a new `PronunciationRepository.saveRuleFrom(entity)`, which
+  updates one rule in place. Without it the only way to flip a flag was the editor dialog.
+- Deferred to 7D2/7D3: the "Book Filter / Target" field becomes the scope control, the two
+  remaining Appendix B labels ("Showing", "Replacement"), the row overflow, and duplicate
+  detection.
