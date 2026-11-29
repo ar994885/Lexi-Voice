@@ -571,7 +571,6 @@ private fun LexiVoiceAppRoot(
 
                 composable(Routes.SETTINGS) {
                     SettingsScreen(
-                        onOpenDrawer = openMoreAction,
                         onOpenPronunciationRules = {
                             navController.navigate(Routes.pronunciationRulesRoute()) {
                                 launchSingleTop = true

@@ -45,7 +45,6 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -126,9 +125,38 @@ private val OVERLAY_BORDER_SWATCHES = listOf(
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/**
+ * One settings group: the S17 name and the one-line explanation under it (8.17). Rows
+ * still carry no explanation of their own; that is the next pass.
+ */
+@Composable
+private fun SettingsGroupHeader(
+    title: String,
+    explanation: String,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = explanation,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 @Composable
 fun SettingsScreen(
-    onOpenDrawer: () -> Unit,
     onOpenPronunciationRules: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -254,16 +282,10 @@ fun SettingsScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
+            // Settings is a top-level destination with its own tab, so it has no drawer
+            // button (8.17).
             TopAppBar(
                 modifier = Modifier.statusBarsPadding(),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onOpenDrawer,
-                        modifier = Modifier.testTag("drawer_menu_button")
-                    ) {
-                        Icon(Icons.Default.Menu, contentDescription = "Open Navigation Menu")
-                    }
-                },
                 title = { Text("Settings") }
             )
         }
@@ -277,10 +299,10 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Text(
-                    text = "Text-to-Speech & Pronunciation",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "Listening & voices",
+                    explanation = "Engine, language, voice, speed and pitch, plus the rules that change how words are spoken.",
+                    testTag = "settings_group_listening"
                 )
             }
 
@@ -359,11 +381,10 @@ fun SettingsScreen(
             }
 
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Floating Overlay Controls",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "Appearance",
+                    explanation = "The app theme and how the floating player looks.",
+                    testTag = "settings_group_appearance"
                 )
             }
 
@@ -380,11 +401,10 @@ fun SettingsScreen(
             }
 
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Reader & Library Behavior",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "Reading & library folders",
+                    explanation = "Fonts and page layout, and which folders the library shows.",
+                    testTag = "settings_group_reading"
                 )
             }
 
@@ -449,11 +469,10 @@ fun SettingsScreen(
             }
 
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Permissions & Background Access",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "Storage & permissions",
+                    explanation = "Notifications, file access, the overlay and battery, each with its status.",
+                    testTag = "settings_group_storage"
                 )
             }
 
@@ -561,11 +580,10 @@ fun SettingsScreen(
             }
 
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "App Updates",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "About & updates",
+                    explanation = "Version, update checks and credits.",
+                    testTag = "settings_group_about"
                 )
             }
 
@@ -659,11 +677,10 @@ fun SettingsScreen(
             }
 
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Backup & Sync (Rules, Highlights & Progress)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "Backup & restore",
+                    explanation = "Export your rules, bookmarks and progress, or import them back.",
+                    testTag = "settings_group_backup"
                 )
             }
 
@@ -720,9 +737,14 @@ fun SettingsScreen(
                 item {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Saved Audio Export Folders (${savedExportFolders.size})",
+                        text = "Production defaults",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Where exports are saved. ${savedExportFolders.size} folder(s) saved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
