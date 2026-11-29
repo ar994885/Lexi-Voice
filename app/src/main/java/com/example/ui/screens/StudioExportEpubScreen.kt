@@ -159,7 +159,11 @@ fun StudioExportEpubScreen(
         exporting = true
         result = null
         report = null
-        val job = scope.launch {
+        // Application scope, not the screen's: leaving this screen mid-export used to
+        // cancel the write and leave a partial file with nothing recorded (8.13). The
+        // application context is held instead of the activity so the job cannot pin it.
+        val jobContext = context.applicationContext
+        val job = app.appScope.launch {
             // getRulesForExport, not the reader-display variant: the reader applies
             // WORD-scoped ("this word") terms itself by range, so that accessor strips
             // them. The exporter applies them by range and needs them present.
@@ -189,7 +193,7 @@ fun StudioExportEpubScreen(
                 coverMimeType = coverMime
             )
             val exportResult = EpubExporter.exportEditedEpubToUri(
-                context = context,
+                context = jobContext,
                 sourceFileKey = book.fileKey,
                 isDirectPath = book.isDirectPath,
                 bookId = book.id,
@@ -220,10 +224,10 @@ fun StudioExportEpubScreen(
                 checkTimedOut = false
                 checkCancelled = false
                 report = when {
-                    checkMode == "builtin" -> EpubValidator.validate(context, destination)
-                    checkMode == "official" && EpubCheckRunner.isAvailable(context) -> {
+                    checkMode == "builtin" -> EpubValidator.validate(jobContext, destination)
+                    checkMode == "official" && EpubCheckRunner.isAvailable(jobContext) -> {
                         // null means the 4-minute guard in EpubCheckRunner fired.
-                        val official = EpubCheckRunner.validate(context, destination)
+                        val official = EpubCheckRunner.validate(jobContext, destination)
                         if (official == null) checkTimedOut = true
                         official?.asReport()
                     }

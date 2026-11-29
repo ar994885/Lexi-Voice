@@ -231,3 +231,17 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   the record does not know, so **it offers no Delete** — deleting by pattern would risk
   another book's export in the same folder. Say the word if you want it, and it needs the
   export to record its file names first (a service change).
+
+## Phase 8C — the edited-book export outlives its screen
+
+- `startExport` now launches into `LexiVoiceApplication.appScope` instead of the screen's
+  `rememberCoroutineScope`. Walking away mid-export used to cancel the write: a partial
+  file on disk, no record in S19, and nothing said. Now the export finishes, the record is
+  written, and the check still runs.
+- The job holds `context.applicationContext` rather than the activity, so a long export
+  cannot pin a destroyed screen; progress and result writes land on Main.immediate.
+- The S19 note that said an edited book is only recorded when the export finishes with the
+  screen open is now obsolete — the screen no longer has to be open at all.
+- Not done: a second export started while the first is still running is not blocked. The
+  wizard's own `exporting` flag is per-composition, so re-entering the screen resets it.
+  Worth a guard if it ever bites; the window is a few seconds on a normal book.

@@ -19,8 +19,21 @@ import com.example.data.repo.LibraryRepository
 import com.example.data.repo.PronunciationRepository
 import com.example.library.FolderSyncWorker
 import com.example.overlay.FloatingOverlayController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderFactory {
+
+    /**
+     * Work that must outlive the screen that started it. Today that is the edited-book
+     * export: it used to run in the screen's own `rememberCoroutineScope`, so navigating
+     * away cancelled it mid-write — a partial file, no record, and nothing said.
+     *
+     * Main.immediate because the jobs write Compose state as they progress; the actual
+     * file work inside them switches to IO itself.
+     */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val database: LexiDatabase by lazy { LexiDatabase.getInstance(this) }
     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }
