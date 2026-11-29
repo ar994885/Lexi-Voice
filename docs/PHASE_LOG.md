@@ -37,3 +37,14 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   file, and exposing it would need an exception.
 - Appendix B of the plan is empty: heading, one explanatory line, no table. The Phase 7
   wording sweep has no list to work from until that table exists.
+
+## Phase 7B2 — what the floating-overlay setting covers
+
+- The in-app mini bar does **not** follow the floating-overlay setting; the floating popup
+  and the bubble do. That is deliberate, not a disagreement: the bar is docked chrome.
+  The setting's label now says which surfaces it turns off.
+- Duplicate test tags, counted from the source: **five names, eleven occurrences** —
+  `builder_next_step` ×3 (546, 587, 623), `builder_blocked_no_chapters` ×2 (577, 656),
+  `builder_output_folder` ×2 (1101, 1115), `reader_progress_slider` ×2 (210, 232),
+  `library_book_card_${book.id}` ×2 (588, 616). All in `M4bBuilderScreen.kt`,
+  `ReaderAppearanceComponents.kt` and `LibraryScreen.kt`; all mutually exclusive on screen.

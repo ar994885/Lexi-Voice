@@ -851,9 +851,17 @@ private fun FloatingOverlayControlsCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Enable Floating Playback Overlay", style = MaterialTheme.typography.titleSmall)
+                    Text("Floating playback overlay", style = MaterialTheme.typography.titleSmall)
+                    // The label carries the scope (S18): this switch is about the surfaces
+                    // that float — the bubble over other apps and the floating popup. The
+                    // bar docked at the bottom of LexiVoice is part of the screen, not an
+                    // overlay, so it is not what this turns off.
                     Text(
-                        text = if (settings.masterEnabled) "Enabled — popup bar & 48dp bubble active" else "Disabled globally",
+                        text = if (settings.masterEnabled) {
+                            "On: the bubble over other apps and the floating popup. The docked player inside LexiVoice always shows."
+                        } else {
+                            "Off: no bubble over other apps and no floating popup. The docked player inside LexiVoice still shows."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

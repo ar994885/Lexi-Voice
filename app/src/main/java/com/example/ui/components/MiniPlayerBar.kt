@@ -61,6 +61,9 @@ fun MiniPlayerBar(
     val context = LocalContext.current
     val overlay by FloatingOverlayController.state.collectAsStateWithLifecycle()
 
+    // Deliberately not gated on the floating-overlay setting: this bar is docked chrome,
+    // part of the screen like the navigation bar, not a floating surface. That setting
+    // governs the bubble over other apps and the floating popup, and its label says so.
     if (overlay.activeSource == UnifiedOverlaySource.NONE) return
 
     val isAudiobook = overlay.activeSource == UnifiedOverlaySource.AUDIOBOOK
