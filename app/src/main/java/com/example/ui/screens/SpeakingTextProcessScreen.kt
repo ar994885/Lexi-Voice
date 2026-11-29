@@ -54,6 +54,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -241,6 +244,34 @@ fun SpeakingTextProcessScreen(
                 }
             }
 
+            // 8.15: the scope selector belongs at the top, not buried in a field that
+            // reads like a setting. Only shown when a book is actually in context.
+            if (initialBookId > 0L) {
+                val thisBookOnly = selectedBookId == initialBookId
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    SegmentedButton(
+                        selected = !thisBookOnly,
+                        onClick = { selectedBookId = null },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        modifier = Modifier.testTag("rule_scope_all")
+                    ) {
+                        Text("All rules")
+                    }
+                    SegmentedButton(
+                        selected = thisBookOnly,
+                        onClick = { selectedBookId = initialBookId },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        modifier = Modifier.testTag("rule_scope_this_book")
+                    ) {
+                        Text("This book only")
+                    }
+                }
+            }
+
             if (allBooks.isNotEmpty() && (initialBookId <= 0L || activeTab == RuleFilterTab.BOOK)) {
                 Box(
                     modifier = Modifier
@@ -255,7 +286,7 @@ fun SpeakingTextProcessScreen(
                             value = selectedBook?.title ?: "All Books (No Single-Book Filter)",
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Book Filter / Target") },
+                            label = { Text("Showing") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = bookDropdownExpanded) },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -689,7 +720,7 @@ fun PronunciationRuleEditorDialog(
                 OutlinedTextField(
                     value = replaceWith,
                     onValueChange = { replaceWith = it },
-                    label = { Text("Replacement Text (Speak / Display As)") },
+                    label = { Text("Replacement") },
                     placeholder = { Text("e.g., maartial arts") },
                     singleLine = true,
                     modifier = Modifier

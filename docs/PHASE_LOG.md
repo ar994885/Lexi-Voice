@@ -136,3 +136,14 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   `FlowRow` without it. Same shape as the 7A failure; the annotation is back on the card.
   The pre-report checks now include "every function that uses an experimental API has its
   own @OptIn", proven against a re-created broken copy before shipping.
+
+## Phase 7D2 — S15's scope control, and the last two labels
+
+- "Book Filter / Target" is relabelled "Showing" and "Replacement Text (Speak / Display
+  As)" is "Replacement" — the two rows still open in Appendix B.
+- A segmented **All rules / This book only** control sits above the list, shown only when a
+  book is in context (8.15). It moves `selectedBookId`, so the existing filtering and the
+  book dropdown keep working; the dropdown stays because picking an arbitrary book from
+  Settings is a capability, and the segmented control only covers the book in context.
+- Not done: duplicate-rule detection (7D3), and the row overflow (Edit / Test / Delete) —
+  the inline test, enable and delete controls still do the job.
