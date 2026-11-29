@@ -673,7 +673,12 @@ private fun LexiVoiceAppRoot(
                     M4bPlayerScreen(
                         audiobookId = audiobookId,
                         forceReadAlongTrigger = forceReadAlongTrigger,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onOpenBookDetails = { bookId ->
+                            navController.navigate(Routes.bookRoute(bookId)) {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
             }
