@@ -75,12 +75,14 @@ import com.example.ui.AudiobooksViewModel
 import com.example.ui.LibraryViewModel
 import com.example.ui.ReaderViewModel
 import com.example.ui.components.InAppFloatingTtsPopup
+import com.example.ui.components.SessionExportRecorder
 import com.example.ui.screens.AudiobooksScreen
 import com.example.ui.screens.BookScreen
 import com.example.ui.screens.FoldersAndPermissionsScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.M4bBuilderScreen
 import com.example.ui.screens.M4bPlayerScreen
+import com.example.ui.screens.RecentExportsScreen
 import com.example.ui.screens.PasteAndSpeakScreen
 import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.SettingsScreen
@@ -98,6 +100,7 @@ object Routes {
     const val FOLDERS = "folders"
     const val SETTINGS = "settings"
     const val STUDIO = "studio"
+    const val RECENT_EXPORTS = "recent_exports"
     const val BOOK = "book/{bookId}"
     const val EXPORT_EPUB = "export_epub/{bookId}"
     const val READER = "reader/{bookId}"
@@ -186,7 +189,7 @@ private val BAR_HIDDEN_ROUTES = setOf(
 private fun selectedTabFor(route: String?): String? = when (route) {
     Routes.LIBRARY, Routes.FOLDERS -> Routes.LIBRARY
     Routes.AUDIOBOOKS, Routes.PASTE_SPEAK -> Routes.AUDIOBOOKS
-    Routes.STUDIO, Routes.M4B_BUILDER -> Routes.STUDIO
+    Routes.STUDIO, Routes.M4B_BUILDER, Routes.RECENT_EXPORTS -> Routes.STUDIO
     Routes.SETTINGS -> Routes.SETTINGS
     else -> null
 }
@@ -394,6 +397,10 @@ private fun LexiVoiceAppRoot(
     // restyles its top bar, that callback opens the temporary More sheet.
     val openMoreAction: () -> Unit = { showMoreSheet = true }
 
+    // Records finished exports for S19. Mounted at the root rather than in a screen,
+    // because the export outlives whatever screen started it.
+    SessionExportRecorder()
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -473,7 +480,28 @@ private fun LexiVoiceAppRoot(
                             }
                         },
                         onBuildFromAudio = { navigateTopLevel(Routes.M4B_BUILDER) },
-                        onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) }
+                        onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
+                        onOpenRecentExports = {
+                            navController.navigate(Routes.RECENT_EXPORTS) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenPlayer = { audiobookId ->
+                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                        }
+                    )
+                }
+
+                composable(Routes.RECENT_EXPORTS) {
+                    RecentExportsScreen(
+                        onBack = {
+                            if (!navController.popBackStack()) {
+                                navigateTopLevel(Routes.STUDIO)
+                            }
+                        },
+                        onOpenPlayer = { audiobookId ->
+                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                        }
                     )
                 }
 

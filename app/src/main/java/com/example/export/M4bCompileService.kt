@@ -538,6 +538,10 @@ class M4bCompileService : Service() {
          * already existed; this is only the call site the UI was missing.
          */
         fun cancelCompile(context: Context) {
+            // Only cancel a build that is actually running. startService on a stopped
+            // service would spin it up just to cancel nothing, and report a cancellation
+            // for a build that had already finished.
+            if (!M4bCompileStateHolder.state.value.isRunning) return
             val intent = Intent(context, M4bCompileService::class.java).setAction(ACTION_CANCEL_COMPILE)
             context.startService(intent)
         }

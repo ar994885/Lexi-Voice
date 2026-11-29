@@ -58,6 +58,9 @@ import com.example.export.EpubExporter
 import com.example.export.EpubMetadataOverride
 import com.example.export.EpubValidationReport
 import com.example.export.EpubValidator
+import com.example.export.ExportKind
+import com.example.export.ExportOutcome
+import com.example.export.SessionExportHistory
 import com.example.ui.LibraryViewModel
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiPrimaryButton
@@ -197,6 +200,19 @@ fun StudioExportEpubScreen(
             )
             result = exportResult
             if (exportResult.success) {
+                // S19. Recorded here because the edited book is the one export with no
+                // service behind it — nothing else would ever see it finish.
+                SessionExportHistory.record(
+                    kind = ExportKind.EDITED_BOOK,
+                    name = destinationName.ifBlank { "${book.title} (edited)" },
+                    detail = "${exportResult.processedChapters} chapters",
+                    destinationLabel = destinationName,
+                    destinationUri = destination.toString(),
+                    audiobookId = null,
+                    outcome = ExportOutcome.DONE,
+                    errorMessage = null,
+                    onRetry = null
+                )
                 // EPUBCheck on a big book runs for seconds after the bar reads 100%,
                 // so the screen says what it is doing instead of freezing.
                 checking = checkMode != "skip"

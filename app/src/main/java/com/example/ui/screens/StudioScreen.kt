@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,8 +42,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.db.BookEntity
+import com.example.export.SessionExportHistory
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSectionHeader
@@ -62,8 +65,12 @@ fun StudioScreen(
     books: List<BookEntity>,
     onOpenBook: (Long, String) -> Unit,
     onBuildFromAudio: () -> Unit,
-    onOpenLibrary: () -> Unit
+    onOpenLibrary: () -> Unit,
+    onOpenRecentExports: () -> Unit = {},
+    onOpenPlayer: (Long) -> Unit = {}
 ) {
+    // Session-only, like S19: the strip must not imply a history the app does not keep.
+    val recentExports by SessionExportHistory.entries.collectAsStateWithLifecycle()
     var pickerOpen by remember { mutableStateOf(false) }
     // Which tile opened the picker. Carried into the Book screen so the two tiles stop
     // doing the same thing (8.11, Phase 5 replaces this with S12 step 1).
@@ -115,15 +122,39 @@ fun StudioScreen(
                 Spacer(Modifier.height(8.dp))
                 LexiSectionHeader(
                     title = stringResource(R.string.studio_recent_title),
-                    modifier = Modifier.testTag("studio_recent_section")
+                    modifier = Modifier.testTag("studio_recent_section"),
+                    trailing = {
+                        TextButton(
+                            onClick = onOpenRecentExports,
+                            modifier = Modifier.testTag("studio_recent_see_all")
+                        ) {
+                            Text("See all")
+                        }
+                    }
+                )
+                Text(
+                    text = "This session",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("studio_recent_scope")
                 )
             }
-            item {
-                Text(
-                    text = stringResource(R.string.studio_recent_empty),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (recentExports.isEmpty()) {
+                item {
+                    Text(
+                        text = stringResource(R.string.studio_recent_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                items(recentExports.take(3), key = { "recent_${it.id}" }) { record ->
+                    ExportRecordCard(
+                        record = record,
+                        onOpenPlayer = onOpenPlayer,
+                        modifier = Modifier.testTag("studio_recent_row_${record.id}")
+                    )
+                }
             }
         }
     }
