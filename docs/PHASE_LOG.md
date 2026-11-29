@@ -273,3 +273,18 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   (the prerequisite for S17's search), so no row copy was invented in this patch.
 - Still open: Reading and Library & folders are one card — the split is the last structural
   gap before the search can filter by group.
+
+## Phase 8F — Reading and Library & folders are separate groups
+
+- The combined card split in two: **Reading** (volume keys turn pages) and **Library &
+  folders** (show folder filters in the library), placed where §8.17 puts them — Library &
+  folders after Appearance, before Production defaults. Both switches keep their tags;
+  `settings_group_reading` stays on the Reading group and `settings_group_library` is new.
+- Settings now carries all nine §8.17 groups in order: Reading, Listening & voices,
+  Playback, Appearance, Library & folders, Production defaults, Storage & permissions,
+  Backup & restore, About & updates. Production defaults is still conditional on having
+  saved folders, which is why it is a plain header rather than a `SettingsGroupHeader`.
+- Still thin, and the honest gap in group 1: **Reading holds one row.** Font size, line
+  spacing, theme, margins and the rest live in the reader's own display sheet
+  (`ReaderSettingsHub`), and S17 asks for them here too. Duplicating them is a screen of
+  work, not a line, so it waits.

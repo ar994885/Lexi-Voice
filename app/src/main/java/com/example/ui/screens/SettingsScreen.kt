@@ -307,8 +307,8 @@ fun SettingsScreen(
         ) {
             item {
                 SettingsGroupHeader(
-                    title = "Reading & library folders",
-                    explanation = "Fonts and page layout, and which folders the library shows.",
+                    title = "Reading",
+                    explanation = "How the reader behaves while you are in a book.",
                     testTag = "settings_group_reading"
                 )
             }
@@ -321,30 +321,6 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Show folder filters in the library", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Display indexed folder filter pills in the Library screen",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = readerSettings.showLibraryFolders,
-                                onCheckedChange = { checked ->
-                                    scope.launch {
-                                        prefsRepo.updateReaderSettings { it.copy(showLibraryFolders = checked) }
-                                    }
-                                },
-                                modifier = Modifier.testTag("settings_show_library_folders_switch")
-                            )
-                        }
-                        HorizontalDivider()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -516,6 +492,50 @@ fun SettingsScreen(
                         scope.launch { prefsRepo.updateFloatingOverlaySettings(transform) }
                     }
                 )
+            }
+
+            item {
+                SettingsGroupHeader(
+                    title = "Library & folders",
+                    explanation = "What the Library screen shows.",
+                    testTag = "settings_group_library"
+                )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Show folder filters in the library", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Display indexed folder filter pills in the Library screen",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = readerSettings.showLibraryFolders,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        prefsRepo.updateReaderSettings { it.copy(showLibraryFolders = checked) }
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_show_library_folders_switch")
+                            )
+                        }
+                        HorizontalDivider()
+                    }
+                }
             }
 
             if (savedExportFolders.isNotEmpty()) {
