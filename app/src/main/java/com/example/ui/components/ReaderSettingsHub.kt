@@ -6,19 +6,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Edit
@@ -32,16 +27,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -227,167 +217,6 @@ private fun ReaderSwitchRow(
             modifier = Modifier.testTag(testTag)
         )
     }
-}
-
-/** Everything the metadata editor can set. Only non-blank values reach the OPF. */
-data class ReaderMetadataDraft(
-    val title: String = "",
-    val subtitle: String = "",
-    val author: String = "",
-    val series: String = "",
-    val seriesIndex: String = "",
-    val publisher: String = "",
-    val language: String = "",
-    val date: String = "",
-    val identifier: String = "",
-    val rights: String = "",
-    val subjects: String = "",
-    val synopsis: String = ""
-)
-
-/**
- * Metadata for the exported copy only. The EPUB in your library is never
- * rewritten: these values are written into the OPF of the file produced by
- * "Export Edited EPUB", so the original stays exactly as downloaded.
- */
-@Composable
-fun ReaderMetadataDialog(
-    initial: ReaderMetadataDraft,
-    coverPreviewModel: Any?,
-    hasPickedCover: Boolean,
-    onPickCover: () -> Unit,
-    onClearCover: () -> Unit,
-    onDismiss: () -> Unit,
-    onConfirm: (ReaderMetadataDraft) -> Unit
-) {
-    var draft by remember { mutableStateOf(initial) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
-        title = { Text("Export Metadata") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 430.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Written into the exported EPUB only. The file in your library is not changed.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (coverPreviewModel != null) {
-                        coil.compose.AsyncImage(
-                            model = coverPreviewModel,
-                            contentDescription = "Cover",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                        )
-                        Spacer(Modifier.width(12.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Cover Artwork", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                onClick = onPickCover,
-                                modifier = Modifier.testTag("reader_metadata_pick_cover")
-                            ) { Text(if (coverPreviewModel != null) "Change" else "Choose") }
-                            if (hasPickedCover) {
-                                TextButton(
-                                    onClick = onClearCover,
-                                    modifier = Modifier.testTag("reader_metadata_clear_cover")
-                                ) { Text("Undo") }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider()
-
-                ReaderMetadataField("Title", draft.title, "reader_metadata_title") {
-                    draft = draft.copy(title = it)
-                }
-                ReaderMetadataField("Subtitle", draft.subtitle, "reader_metadata_subtitle") {
-                    draft = draft.copy(subtitle = it)
-                }
-                ReaderMetadataField("Author", draft.author, "reader_metadata_author") {
-                    draft = draft.copy(author = it)
-                }
-                ReaderMetadataField("Series", draft.series, "reader_metadata_series") {
-                    draft = draft.copy(series = it)
-                }
-                ReaderMetadataField("Series Number", draft.seriesIndex, "reader_metadata_series_index") {
-                    draft = draft.copy(seriesIndex = it)
-                }
-                ReaderMetadataField("Publisher", draft.publisher, "reader_metadata_publisher") {
-                    draft = draft.copy(publisher = it)
-                }
-                ReaderMetadataField("Language", draft.language, "reader_metadata_language") {
-                    draft = draft.copy(language = it)
-                }
-                ReaderMetadataField("Published Date", draft.date, "reader_metadata_date") {
-                    draft = draft.copy(date = it)
-                }
-                ReaderMetadataField("Identifier (ISBN / UUID)", draft.identifier, "reader_metadata_identifier") {
-                    draft = draft.copy(identifier = it)
-                }
-                ReaderMetadataField("Rights", draft.rights, "reader_metadata_rights") {
-                    draft = draft.copy(rights = it)
-                }
-                ReaderMetadataField("Subjects (comma separated)", draft.subjects, "reader_metadata_subjects") {
-                    draft = draft.copy(subjects = it)
-                }
-                OutlinedTextField(
-                    value = draft.synopsis,
-                    onValueChange = { draft = draft.copy(synopsis = it) },
-                    label = { Text("Synopsis") },
-                    minLines = 3,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("reader_metadata_synopsis")
-                )
-                Text(
-                    text = "Blank fields leave the original value untouched.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(draft) },
-                modifier = Modifier.testTag("reader_metadata_export")
-            ) { Text("Export") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@Composable
-private fun ReaderMetadataField(
-    label: String,
-    value: String,
-    tag: String,
-    onChange: (String) -> Unit
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(label) },
-        singleLine = true,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(tag)
-    )
 }
 
 /**

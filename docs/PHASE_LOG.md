@@ -64,3 +64,17 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   rename would mislabel a dismiss). "Paste & Speak" → "Quick Listen" is done as a screen
   title, but the remaining occurrences are export and notification default titles, and
   changing those would alter exported metadata.
+
+## Phase 7C2 — dead code out, instead of sweeping it
+
+- The four `tab_*` strings renamed in 7C1 (`tab_audiobooks`, `tab_m4b_builder`,
+  `tab_paste_speak`, `tab_folders`) have zero `R.string.` references — the bottom nav uses
+  `tab_library` / `tab_listen` / `tab_studio` / `tab_settings`. Deleted rather than left
+  renamed, which also removes the two resources that both read "Listen".
+- `ReaderMetadataDialog` (and its private `ReaderMetadataField`) had no callers: the
+  reader's export route replaced it in 6A. Deleted with `ReaderMetadataDraft`, its
+  parameter type, and the imports only they used. `ReaderSettingsHub.kt` drops from 522 to
+  351 lines, and the four Appendix B rows that lived inside it are gone with it.
+- Still dead in the same file, not deleted here: `ReaderValidationDialog` and
+  `ReaderEpubCheckPromptDialog` have no references either. Next patch, so this one stays
+  one concern.
