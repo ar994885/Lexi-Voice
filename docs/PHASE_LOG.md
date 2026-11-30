@@ -539,3 +539,37 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   `BUBBLE=` value, so a start (which flips `isVisible` without changing the source) and a
   background/foreground cycle both print. Still temporary and still under the `LexiOverlay`
   tag: delete the block and `lastLoggedKey` when this closes.
+
+## Phase 12 — the overlay service stops itself while the app is in front
+
+- **Bug 1, cause and fix.** `isVisible` used to mean "the user enabled the overlay"; it now
+  means "may draw", which is false whenever LexiVoice is in front. The service's collector
+  still read `!isVisible` as "turned off" and called `removeSystemOverlay()` +
+  `STOP_FOREGROUND_REMOVE` + `stopSelf()`, so it died the moment the app came forward and
+  there was nothing left to draw on the way out. The collector now has three branches:
+  **off** (`!userEnabled` or no permission) ends the service; **suppressed** (`!isVisible`)
+  removes the view and detaches the notification with `STOP_FOREGROUND_DETACH`, staying
+  alive; **visible** rebuilds the view if needed, re-attaches the notification if it was
+  detached, and updates the content. Section 11.1 file: one conditional restructured inside
+  an existing collector, no new behaviour elsewhere.
+- Also fixed with it: `createCompactSystemOverlayView()` reset `savedBubbleX/Y` to the
+  default corner on every rebuild, which is why a returning bubble came back at the default
+  offset. The defaults are applied once, so it returns where the user left it.
+- **Bug 2, cause and fix.** `onPlaybackStarted` was called from the per-sentence path as well
+  as the start path, so every sentence started the overlay service; with bug 1 unfixed that
+  was a create/destroy cycle per sentence — the reader flicker. It now fires only on the
+  transition into playing (`wasPlaying` guard), and `setVisibleInternal` returns early when
+  the overlay is already visible, so a repeat call cannot restart the service.
+- **Bug 3, cause and fix.** The popup mounted on every route that was not the reader or
+  Quick Listen, the audiobook player included, and its offset landed on the player's own
+  transport row. `Routes.M4B_PLAYER` is excluded, and the ownership table is recorded in the
+  mount site's comment: mini bar on Library/Listen/Studio/Folders/Settings/Recent exports;
+  docked bars in the reader and Quick Listen; the full player on the audiobook screen; the
+  popup on Book, Export edited book, Build from audio files and Rules; its own surface in
+  the Create audiobook Activity.
+- **Recorded, not fixed — reader chapter-change flash.** On a light reading theme, changing
+  chapter shows a black frame before the new chapter paints. The colour plumbing is right
+  (`EpubWebView` sets the WebView background; the reader paints `effectiveBgColor` behind
+  it), so it is the frame between `scrollTo(0, 0)` and the new page's first paint. Two
+  candidates, in order: move the scroll reset into the load-finished callback, and hold a
+  scrim in `effectiveBgColor` over the WebView until the page reports loaded.

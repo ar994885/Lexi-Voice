@@ -280,6 +280,10 @@ object FloatingOverlayController {
     }
 
     private fun setVisibleInternal(context: Context, visible: Boolean) {
+        // Already started: repeating ACTION_SHOW makes the service tear the overlay down and
+        // rebuild it, which is how a per-sentence call turned into a flicker (Phase 12,
+        // bug 2). Cheap guard, and it makes the call safe to make often.
+        if (visible && config.value.isVisible) return
         config.update {
             it.copy(
                 isVisible = visible,

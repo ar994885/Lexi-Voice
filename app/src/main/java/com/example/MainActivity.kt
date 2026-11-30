@@ -738,7 +738,17 @@ private fun LexiVoiceAppRoot(
             // mounted on; the reader and Quick Listen draw their own docked bars. What is
             // left — Book, the wizards, the rules screen — keeps the floating popup, which
             // no longer depends on the overlay permission.
-            if (!showMiniBar && currentRoute != Routes.READER && currentRoute != Routes.PASTE_SPEAK) {
+            // Ownership table, so the next screen added has an obvious home:
+            //   Library, Listen, Studio, Folders, Settings, Recent exports -> mini bar
+            //   Reader, Quick Listen                                         -> their docked bars
+            //   Audiobook player                                             -> its own full player
+            //   Book, Export edited book, Build from audio files, Rules      -> this popup
+            //   Create audiobook (separate Activity)                         -> its own surface (11A)
+            if (!showMiniBar &&
+                currentRoute != Routes.READER &&
+                currentRoute != Routes.PASTE_SPEAK &&
+                currentRoute != Routes.M4B_PLAYER
+            ) {
                 InAppFloatingTtsPopup(
                     // Bottom-end, not a fixed offset: a hard-coded y could clear a header on
                     // one screen size and sit on the transport row on another (11A, bug 4).

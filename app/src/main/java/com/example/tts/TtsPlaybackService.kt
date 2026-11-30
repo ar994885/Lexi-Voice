@@ -596,7 +596,11 @@ class TtsPlaybackService : Service() {
         val sentence = session.sentences.getOrNull(st.sentenceIndex) ?: return
         val paragraphText = session.paragraphs.getOrNull(sentence.paragraphIndex)?.text ?: sentence.text
 
-        FloatingOverlayController.onPlaybackStarted(this)
+        // Only on the transition into playing: this path runs once per sentence, and
+        // calling the controller each time started the overlay service over and over,
+        // which is what flickered a surface in the reader once a sentence (Phase 12,
+        // bug 2). Resume-after-stop still counts as a transition, so it still fires.
+        val wasPlaying = TtsStateHolder.state.value.isPlaying
         TtsStateHolder.updateState {
             it.copy(
                 isPlaying = true,
@@ -606,6 +610,7 @@ class TtsPlaybackService : Service() {
                 currentSentenceText = sentence.text
             )
         }
+        if (!wasPlaying) FloatingOverlayController.onPlaybackStarted(this)
 
         persistBookProgress(st.bookId, session.currentChapterIndex, st.sentenceIndex, session.chapters.size)
 
