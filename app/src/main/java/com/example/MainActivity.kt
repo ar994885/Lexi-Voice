@@ -740,6 +740,11 @@ private fun LexiVoiceAppRoot(
             // no longer depends on the overlay permission.
             if (!showMiniBar && currentRoute != Routes.READER && currentRoute != Routes.PASTE_SPEAK) {
                 InAppFloatingTtsPopup(
+                    // Bottom-end, not a fixed offset: a hard-coded y could clear a header on
+                    // one screen size and sit on the transport row on another (11A, bug 4).
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 96.dp),
                     overlayState = overlayState,
                     onTapSentence = { state ->
                         executeJump(

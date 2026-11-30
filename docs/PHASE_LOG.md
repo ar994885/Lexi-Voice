@@ -495,3 +495,32 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   while reading; (b) the user was on the Book screen, which has no mini bar by design
   (`BAR_HIDDEN_ROUTES` contains it). Tell me which screen it was and whether audio was
   audible at the time, and the fix follows from that answer.
+
+# Phase 11 — the player, rebuilt as one persistent surface
+
+## 11A — making the existing surfaces work
+
+- **Bug 1, cause and fix.** `bubbleVisible` needs `cfg.isVisible`, which defaults false and
+  which only two UI toggles ever set; and `setVisibleInternal` starts the overlay service
+  only when `canDrawOverlays` is granted, doing nothing otherwise. Playback now starts the
+  bubble from the service (`onPlaybackStarted` for TTS, the same call in the audiobook's
+  `onIsPlayingChanged`), and the popup shows a "Allow the bubble over other apps" button
+  whenever the permission is missing, so the failure is no longer silent.
+- **Bug 2, instrumented, not guessed.** `FloatingOverlayController` logs `resolvedSource`
+  and the four inputs that decide it — `tts.isPlaying`, `tts.isActive`, `tts.sourceType`,
+  `m4b.isPlaying`, `m4b.isActive` — once per change, under the tag `LexiOverlay`. Read it
+  with `adb logcat -s LexiOverlay` for ten seconds of TTS. What reading the code says so
+  far: the resolver's first branch is `tts.isPlaying -> TTS`, the reader's start path goes
+  through `ACTION_PLAY_BOOK` -> `playFromSentence`, which writes `isActive`, `isPlaying` and
+  `sourceType`, and nothing writes `isPlaying = false` during healthy playback. If the log
+  says `resolvedSource=NONE` with `tts.isPlaying=false` while audio is audible, the service
+  is not the one speaking and that is the fix; if it says `TTS`, the surface is being
+  suppressed downstream and the popup's guards are where to look.
+- **Bug 3, fixed.** `ExportChaptersActivity` is a separate Activity, so nothing mounted in
+  the main NavHost could draw over it. It now hosts the same popup component over its own
+  Scaffold, reading the same controller state — the wizard is no longer the one screen with
+  no way to pause playback.
+- **Bug 4, fixed by construction.** The popup's offsets were a fixed (24, 720), which
+  clears a header on one screen height and lands on the transport row on another. Callers
+  now anchor it `BottomEnd` with 16 dp / 96 dp insets and the component's own offsets start
+  at zero, so it clears the nav bar and every step header on any size.

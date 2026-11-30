@@ -814,10 +814,10 @@ fun InAppFloatingTtsPopup(
     // Bottom-right by default: top-left put the card over the app bar and the step
     // header on every wizard (Phase 10, bug 2). The card is dragged from here, so this is
     // only the starting point.
-    var offsetX by remember { mutableFloatStateOf(24f) }
-    var offsetY by remember { mutableFloatStateOf(720f) }
-    var bubbleOffsetX by remember { mutableFloatStateOf(24f) }
-    var bubbleOffsetY by remember { mutableFloatStateOf(720f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var bubbleOffsetX by remember { mutableFloatStateOf(0f) }
+    var bubbleOffsetY by remember { mutableFloatStateOf(0f) }
 
     if (overlayState.isTemporarilyHidden) {
         Box(
@@ -924,6 +924,30 @@ fun InAppFloatingTtsPopup(
                                 contentDescription = "Close overlay",
                                 tint = secondaryIconColor,
                                 modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    // The overlay permission is what lets the bubble leave the app. Without
+                    // it setVisibleInternal used to do nothing at all, so the feature failed
+                    // silently (Phase 11A, bug 1). One prompt, where the player is.
+                    if (!Settings.canDrawOverlays(context)) {
+                        TextButton(
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                runCatching { context.startActivity(intent) }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("floating_popup_allow_overlay_button")
+                        ) {
+                            Text(
+                                text = "Allow the bubble over other apps",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = secondaryIconColor
                             )
                         }
                     }

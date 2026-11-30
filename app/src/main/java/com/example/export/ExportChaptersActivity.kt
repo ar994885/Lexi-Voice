@@ -13,6 +13,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import com.example.ui.components.InAppFloatingTtsPopup
+import com.example.overlay.FloatingOverlayController
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -122,15 +124,27 @@ class ExportChaptersActivity : ComponentActivity() {
 
         setContent {
             LexiVoiceTheme {
-                ExportChaptersScreen(
-                    sourceTitle = bookTitle,
-                    sourceAuthor = bookAuthor,
-                    fileKey = fileKey,
-                    isDirectPath = isDirectPath,
-                    coverPath = coverPath,
-                    scratchpadText = scratchpadText,
-                    onBack = { finish() }
-                )
+                // This is a separate Activity, so nothing mounted in the main NavHost can
+                // draw here — which used to make this the one screen with no way to pause
+                // playback (Phase 11A, bug 3). It hosts the same popup component, reading
+                // the same controller state, so there is still exactly one player.
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ExportChaptersScreen(
+                        sourceTitle = bookTitle,
+                        sourceAuthor = bookAuthor,
+                        fileKey = fileKey,
+                        isDirectPath = isDirectPath,
+                        coverPath = coverPath,
+                        scratchpadText = scratchpadText,
+                        onBack = { finish() }
+                    )
+                    val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
+                    InAppFloatingTtsPopup(
+                        overlayState = overlayState,
+                        onTapSentence = { /* the reader is the jump target; this wizard is not */ },
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                }
             }
         }
     }

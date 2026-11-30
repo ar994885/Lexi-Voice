@@ -118,6 +118,9 @@ object FloatingOverlayController {
     private val appearanceFlow = MutableStateFlow(FloatingOverlaySettings())
     private var prefsCollectorJob: Job? = null
     private var prefsRepoRef: PreferencesRepository? = null
+    /** Last value logged by the bug-2 instrumentation; only changes are logged. */
+    @Volatile
+    private var lastLoggedSource: UnifiedOverlaySource? = null
 
     val state: StateFlow<FloatingOverlayState> = combine(
         TtsStateHolder.state,
@@ -142,6 +145,21 @@ object FloatingOverlayController {
         // The system bubble additionally needs its service running (cfg.isVisible, started
         // on playback) and the app out of the foreground, where the docked bar takes over.
         val bubbleVisible = userEnabled && cfg.isVisible && !cfg.appInForeground
+
+        // Phase 11A, bug 2: TTS reports no surface anywhere while the audiobook reports
+        // both. These two lines are the measurement, not the fix — read them with
+        // `adb logcat -s LexiOverlay` while TTS is speaking and report what they say.
+        if (resolvedSource != lastLoggedSource) {
+            lastLoggedSource = resolvedSource
+            android.util.Log.d(
+                "LexiOverlay",
+                "resolvedSource=$resolvedSource tts.isPlaying=${tts.isPlaying} " +
+                    "tts.isActive=${tts.isActive} tts.sourceType=${tts.sourceType} " +
+                    "m4b.isPlaying=${m4b.isPlaying} m4b.isActive=${m4b.isActive} " +
+                    "userEnabled=$userEnabled isVisible=${cfg.isVisible} " +
+                    "appInForeground=${cfg.appInForeground}"
+            )
+        }
 
         when (resolvedSource) {
             UnifiedOverlaySource.AUDIOBOOK -> {

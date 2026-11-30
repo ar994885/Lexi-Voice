@@ -147,6 +147,9 @@ class M4bPlaybackService : Service() {
                         M4bPlayerStateHolder.updateState { it.copy(isPlaying = isPlaying) }
                         if (isPlaying) {
                             FloatingOverlayController.markActiveSource(UnifiedOverlaySource.AUDIOBOOK)
+                            // Same call as the TTS start: the bubble is started by playback,
+                            // not by a toggle hidden inside the reader's sheet (11A, bug 1).
+                            FloatingOverlayController.onPlaybackStarted(this@M4bPlaybackService)
                             acquireWakeLock()
                             startPositionPoller()
                         } else {
