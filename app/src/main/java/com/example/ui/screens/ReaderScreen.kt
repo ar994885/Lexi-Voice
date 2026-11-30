@@ -237,6 +237,31 @@ fun ReaderScreen(
     // used to start the new composition at 0 and save that over the real position (9.3,
     // bug 5).
     var latestScrollY by rememberSaveable { mutableIntStateOf(0) }
+    // ---- temporary instrumentation, Phase 14B — delete when the jump closes ----
+    // The reader reportedly scrolls further down every time it is entered again after
+    // Export edited book. These lines record the entry target and every offset the
+    // composition sees, so the cause is read off logcat instead of guessed.
+    //   adb logcat -s LexiReaderScroll
+    DisposableEffect(Unit) {
+        android.util.Log.d("LexiReaderScroll", "compose enter book=$bookId")
+        onDispose { android.util.Log.d("LexiReaderScroll", "compose exit book=$bookId") }
+    }
+    LaunchedEffect(uiState.currentChapterIndex, uiState.webChapterPayload) {
+        android.util.Log.d(
+            "LexiReaderScroll",
+            "chapter load idx=${uiState.currentChapterIndex} " +
+                "jumpSentence=${uiState.jumpHighlightSentenceIndex} " +
+                "initialScrollY=$latestScrollY"
+        )
+    }
+    LaunchedEffect(uiState.jumpHighlightSentenceIndex, uiState.currentChapterIndex) {
+        android.util.Log.d(
+            "LexiReaderScroll",
+            "entry highlight target=${uiState.jumpHighlightSentenceIndex} " +
+                "chapter=${uiState.currentChapterIndex} scrollY=$latestScrollY"
+        )
+    }
+    // ---------------------------------------------------------------------------
     var showAudiobookAvailablePrompt by remember(bookId) { mutableStateOf(false) }
     var promptedAudiobookForSession by remember(bookId) { mutableStateOf(false) }
     var pendingTtsActionDuringExport by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -553,7 +578,15 @@ fun ReaderScreen(
                             // Handed back to the WebView once, on the first page load after a
                             // configuration change; the WebView ignores it for later loads.
                             initialScrollY = latestScrollY,
-                            onScrollChanged = { y -> latestScrollY = y },
+                            onScrollChanged = { y ->
+                                latestScrollY = y
+                                // Phase 14B instrumentation: every offset the reader sees,
+                                // including the ones fired during a page load.
+                                android.util.Log.d(
+                                    "LexiReaderScroll",
+                                    "onScroll y=$y chapter=${uiState.currentChapterIndex}"
+                                )
+                            },
                             onTextSelectedWithSentence = { selected, sentIdx ->
                                 selectedWordForRule = selected.trim()
                                 selectedSentenceForAction = sentIdx

@@ -618,3 +618,37 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   including the ordering of its branches. This patch removes a logger, not a decision. No
   surface, no start/stop call, no config field touched. The §6.2 device gates and the new
   reader-jump report are not addressed here.
+
+## Phase 14B — instrumenting the reader's entry scroll (temporary, no behaviour change)
+
+- **Cause, as reported.** After a long scroll, opening a book's reader and leaving it for
+  **Export edited book** and coming back scrolls the text further down; doing it again moves
+  it down again. Nothing is playing. Opening the themes sheet alone does not do it. Rotation
+  was reported with it and is not covered by this patch.
+- **Cause, as far as reading the code goes.** `openBook()` restores a position by
+  **sentence**, not by offset: it sets `jumpHighlightSentenceIndex = book.currentSentenceIndex`.
+  The reader hands that to the WebView as `activeSentenceIndex` whenever TTS is not speaking
+  (`ReaderScreen.kt`, the non-TTS branch), and `EpubWebView` answers an active index with
+  `lexiHighlightSentence(idx, true)`, whose scroll branch is
+  `scrollIntoView({ behavior: 'smooth', block: 'center' })`. So a re-entry centres the stored
+  sentence with nothing playing. That is the §4 pattern again — one name, two meanings:
+  `activeSentenceIndex` is "the sentence to paint" on entry and "the sentence to follow"
+  during playback, and the effect does the playback thing for both.
+  `book.scrollOffset` is written on every save and **never read back** (`openBook` passes
+  `book.scrollOffset` straight through to `updateReadingProgress`), so the pixel restore the
+  reader performs comes only from `latestScrollY`, which is `rememberSaveable`.
+- **What is not explained yet.** Why the jump compounds: nothing found writes
+  `currentSentenceIndex` from the scroll position, so the same sentence should centre at the
+  same place every visit. That is what this instrumentation is for, and why no fix ships here.
+- **Fix.** None. Temporary logging only, all under the tag `LexiReaderScroll`, in
+  `ReaderScreen.kt`: compose enter/exit with the book id; every chapter load with the chapter
+  index, `jumpSentence` and the `initialScrollY` being handed over; every
+  `jumpHighlightSentenceIndex` change; and every offset `onScrollChanged` reports, including
+  the ones a page load fires before any touch. Read with
+  `adb logcat -s LexiReaderScroll`.
+- **Deliberately not done.** No behaviour change of any kind — the scroll still jumps, that is
+  the point. `EpubWebView.kt` is frozen (§11.1) and is untouched: if the log cannot separate
+  "the WebView restored the offset" from "the WebView centred the sentence", the next step is
+  one named log line at the restore call inside it. The rotation case, the chapter-change
+  flash and the never-read `book.scrollOffset` are all left open. Delete every
+  `LexiReaderScroll` line once the cause is proven, in the same patch that fixes it.
