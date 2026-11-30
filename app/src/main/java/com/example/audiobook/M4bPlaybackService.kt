@@ -291,6 +291,9 @@ class M4bPlaybackService : Service() {
                 app.audiobookRepository.getAudiobookById(bookId)
             }
             if (entity == null) {
+                // Same clear on the degraded path: a start that finds no audiobook still
+                // must not leave the overlay flagged visible.
+                FloatingOverlayController.setVisible(this@M4bPlaybackService, false)
                 stopSelf()
                 return@launch
             }
@@ -871,6 +874,10 @@ class M4bPlaybackService : Service() {
         // idle audiobook player claiming PLAYING and taking the headset button from
         // the TTS reader.
         runCatching { mediaSession.isActive = false }
+        // TtsPlaybackService has always cleared this on stop; the audiobook did not, so a
+        // stopped audiobook left cfg.isVisible true and the bubble service flagged visible
+        // with nothing playing (11C, bug 1).
+        FloatingOverlayController.setVisible(this, false)
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

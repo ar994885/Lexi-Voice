@@ -524,3 +524,18 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   clears a header on one screen height and lands on the transport row on another. Callers
   now anchor it `BottomEnd` with 16 dp / 96 dp insets and the component's own offsets start
   at zero, so it clears the nav bar and every step header on any size.
+
+## 11C — the audiobook stop clears the overlay, and the log shows transitions
+
+- **Bug 1, cause and fix.** `M4bPlaybackService` had no `setVisible(context, false)` on any
+  stop path, so after an audiobook stopped the log read `resolvedSource=NONE isVisible=true`
+  and the bubble service stayed flagged visible. `stopAndDismiss()` — which the notification
+  stop action, the media-button stop and `onStop()` all reach — now clears it in the same
+  place TTS does, and the degraded "start with no audiobook" path clears it before its
+  `stopSelf()` too. Section 11.1 file: one added call in existing stop paths, no start,
+  query or session behaviour touched.
+- **Bug 2, fix.** The instrumentation now keys on
+  `resolvedSource|isVisible|appInForeground|userEnabled` and prints the computed
+  `BUBBLE=` value, so a start (which flips `isVisible` without changing the source) and a
+  background/foreground cycle both print. Still temporary and still under the `LexiOverlay`
+  tag: delete the block and `lastLoggedKey` when this closes.

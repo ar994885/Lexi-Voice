@@ -118,9 +118,9 @@ object FloatingOverlayController {
     private val appearanceFlow = MutableStateFlow(FloatingOverlaySettings())
     private var prefsCollectorJob: Job? = null
     private var prefsRepoRef: PreferencesRepository? = null
-    /** Last value logged by the bug-2 instrumentation; only changes are logged. */
+    /** Last key logged by the temporary instrumentation; only changes are logged. */
     @Volatile
-    private var lastLoggedSource: UnifiedOverlaySource? = null
+    private var lastLoggedKey: String? = null
 
     val state: StateFlow<FloatingOverlayState> = combine(
         TtsStateHolder.state,
@@ -146,18 +146,20 @@ object FloatingOverlayController {
         // on playback) and the app out of the foreground, where the docked bar takes over.
         val bubbleVisible = userEnabled && cfg.isVisible && !cfg.appInForeground
 
-        // Phase 11A, bug 2: TTS reports no surface anywhere while the audiobook reports
-        // both. These two lines are the measurement, not the fix — read them with
-        // `adb logcat -s LexiOverlay` while TTS is speaking and report what they say.
-        if (resolvedSource != lastLoggedSource) {
-            lastLoggedSource = resolvedSource
+        // Temporary instrumentation (11A bug 2, widened in 11C bug 2). Keyed on the whole
+        // picture, not just the source, so a start, a background, and a stop each print;
+        // and it prints the computed bubble visibility rather than one of its inputs.
+        val debugKey = "$resolvedSource|${cfg.isVisible}|${cfg.appInForeground}|$userEnabled"
+        if (debugKey != lastLoggedKey) {
+            lastLoggedKey = debugKey
             android.util.Log.d(
                 "LexiOverlay",
-                "resolvedSource=$resolvedSource tts.isPlaying=${tts.isPlaying} " +
-                    "tts.isActive=${tts.isActive} tts.sourceType=${tts.sourceType} " +
-                    "m4b.isPlaying=${m4b.isPlaying} m4b.isActive=${m4b.isActive} " +
-                    "userEnabled=$userEnabled isVisible=${cfg.isVisible} " +
-                    "appInForeground=${cfg.appInForeground}"
+                "resolved=$resolvedSource cfg.isVisible=${cfg.isVisible} " +
+                    "appInForeground=${cfg.appInForeground} userEnabled=$userEnabled " +
+                    "BUBBLE=${userEnabled && cfg.isVisible && !cfg.appInForeground} " +
+                    "tts.isPlaying=${tts.isPlaying} tts.isActive=${tts.isActive} " +
+                    "tts.sourceType=${tts.sourceType} " +
+                    "m4b.isPlaying=${m4b.isPlaying} m4b.isActive=${m4b.isActive}"
             )
         }
 
