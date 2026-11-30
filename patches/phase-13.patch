@@ -1,0 +1,305 @@
+diff --git a/app/src/main/java/com/example/LexiVoiceApplication.kt b/app/src/main/java/com/example/LexiVoiceApplication.kt
+index 1fbb633..2963c23 100644
+--- a/app/src/main/java/com/example/LexiVoiceApplication.kt
++++ b/app/src/main/java/com/example/LexiVoiceApplication.kt
+@@ -36,6 +36,30 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
+      */
+     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+ 
++    /**
++     * How many of this app's Activities are started right now.
++     *
++     * The overlay's "am I in front?" flag used to be driven by MainActivity's own lifecycle.
++     * ExportChaptersActivity is a second Activity: when it comes forward MainActivity gets
++     * ON_STOP, the flag went false while the user was still inside LexiVoice, and the system
++     * bubble was drawn over the wizard (Phase 13, bug 2). Counting here makes it a process
++     * fact, and any Activity added later inherits it as long as it calls [activityStarted]
++     * and [activityStopped].
++     */
++    private var startedActivities: Int = 0
++
++    @Synchronized
++    fun activityStarted() {
++        startedActivities++
++        FloatingOverlayController.setAppActive(true)
++    }
++
++    @Synchronized
++    fun activityStopped() {
++        startedActivities = (startedActivities - 1).coerceAtLeast(0)
++        if (startedActivities == 0) FloatingOverlayController.setAppActive(false)
++    }
++
+     /**
+      * The edited-book export in flight, if any. Held here rather than in the wizard
+      * because the wizard's own flag dies with its composition: without this, leaving the
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index 6eb812d..504c3fc 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -404,19 +404,33 @@ private fun LexiVoiceAppRoot(
+     }
+     // The system bubble belongs outside the app (S18). The activity's own lifecycle is
+     // the honest signal for that: started = the app is in front, stopped = it is not.
++    // The overlay's "in front" flag is a process fact (Phase 13, bug 2): this Activity and
++    // ExportChaptersActivity both count, and the flag only clears when the last one stops.
++    val app = LocalContext.current.applicationContext as LexiVoiceApplication
+     val activityLifecycleOwner = LocalLifecycleOwner.current
+     DisposableEffect(activityLifecycleOwner) {
++        var counted = false
+         val observer = LifecycleEventObserver { _, event ->
+             when (event) {
+-                Lifecycle.Event.ON_START -> FloatingOverlayController.setAppActive(true)
+-                Lifecycle.Event.ON_STOP -> FloatingOverlayController.setAppActive(false)
++                Lifecycle.Event.ON_START -> if (!counted) {
++                    counted = true
++                    app.activityStarted()
++                }
++                Lifecycle.Event.ON_STOP -> if (counted) {
++                    counted = false
++                    app.activityStopped()
++                }
+                 else -> Unit
+             }
+         }
+         activityLifecycleOwner.lifecycle.addObserver(observer)
+         onDispose {
+             activityLifecycleOwner.lifecycle.removeObserver(observer)
+-            FloatingOverlayController.setAppActive(false)
++            // Leaving composition while started must not leave the counter raised.
++            if (counted) {
++                counted = false
++                app.activityStopped()
++            }
+         }
+     }
+ 
+diff --git a/app/src/main/java/com/example/export/ExportChaptersActivity.kt b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+index 6eeb42d..d7179d2 100644
+--- a/app/src/main/java/com/example/export/ExportChaptersActivity.kt
++++ b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+@@ -111,6 +111,27 @@ import kotlinx.coroutines.withContext
+ 
+ class ExportChaptersActivity : ComponentActivity() {
+ 
++    // Counted with MainActivity so the overlay knows LexiVoice is still in front while this
++    // wizard is open; without it MainActivity's ON_STOP made the flag false and the system
++    // bubble drew over this screen (Phase 13, bug 2).
++    private var foregroundCounted = false
++
++    override fun onStart() {
++        super.onStart()
++        if (!foregroundCounted) {
++            foregroundCounted = true
++            (application as LexiVoiceApplication).activityStarted()
++        }
++    }
++
++    override fun onStop() {
++        if (foregroundCounted) {
++            foregroundCounted = false
++            (application as LexiVoiceApplication).activityStopped()
++        }
++        super.onStop()
++    }
++
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+         enableEdgeToEdge()
+diff --git a/app/src/main/java/com/example/overlay/FloatingOverlayState.kt b/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
+index 5036e88..4712b89 100644
+--- a/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
++++ b/app/src/main/java/com/example/overlay/FloatingOverlayState.kt
+@@ -87,7 +87,18 @@ data class FloatingOverlayConfig(
+      * user chose for themselves.
+      */
+     val appInForeground: Boolean = false,
+-    val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE
++    val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE,
++    /**
++     * Where the in-app popup was left, in px from its anchor. Held here rather than in the
++     * composition so it survives leaving the screen, rotation and process death — the popup
++     * used to remount at the default offset, which is the corner the docked mini bar
++     * occupies, so it read as the same player jumping about (Phase 13, bug 3).
++     */
++    val popupOffsetX: Float = 0f,
++    val popupOffsetY: Float = 0f,
++    val popupMinimised: Boolean = false,
++    val popupBubbleOffsetX: Float = 0f,
++    val popupBubbleOffsetY: Float = 0f
+ )
+ 
+ data class FloatingOverlayState(
+@@ -173,7 +184,12 @@ object FloatingOverlayController {
+                     userEnabled = userEnabled,
+                     isVisible = bubbleVisible,
+                     masterEnabled = appearance.masterEnabled,
+-                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
++                    // The reader's claim is only valid while the app is in front: leaving
++                    // the app from the reader does not change the route, so readerActive
++                    // stayed true and forced the overlay to stay collapsed outside the app
++                    // with no way to expand it (Phase 13, bug 1).
++                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
++                        (cfg.readerActive && cfg.appInForeground),
+                     activeSource = UnifiedOverlaySource.AUDIOBOOK,
+                     isPlaying = m4b.isPlaying,
+                     displayText = text,
+@@ -194,7 +210,12 @@ object FloatingOverlayController {
+                     userEnabled = userEnabled,
+                     isVisible = bubbleVisible,
+                     masterEnabled = appearance.masterEnabled,
+-                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
++                    // The reader's claim is only valid while the app is in front: leaving
++                    // the app from the reader does not change the route, so readerActive
++                    // stayed true and forced the overlay to stay collapsed outside the app
++                    // with no way to expand it (Phase 13, bug 1).
++                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
++                        (cfg.readerActive && cfg.appInForeground),
+                     activeSource = UnifiedOverlaySource.TTS,
+                     isPlaying = tts.isPlaying,
+                     displayText = text,
+@@ -210,7 +231,12 @@ object FloatingOverlayController {
+                     userEnabled = userEnabled,
+                     isVisible = bubbleVisible,
+                     masterEnabled = appearance.masterEnabled,
+-                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
++                    // The reader's claim is only valid while the app is in front: leaving
++                    // the app from the reader does not change the route, so readerActive
++                    // stayed true and forced the overlay to stay collapsed outside the app
++                    // with no way to expand it (Phase 13, bug 1).
++                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
++                        (cfg.readerActive && cfg.appInForeground),
+                     activeSource = UnifiedOverlaySource.NONE,
+                     isPlaying = false,
+                     displayText = "Open an EPUB or Audiobook to play",
+@@ -262,6 +288,19 @@ object FloatingOverlayController {
+     fun needsOverlayPermission(context: Context): Boolean =
+         appearanceFlow.value.masterEnabled && !Settings.canDrawOverlays(context)
+ 
++    /** Persists where the user dragged the in-app popup (or its minimised bubble). */
++    fun setPopupOffset(x: Float, y: Float, minimised: Boolean) {
++        config.update {
++            if (minimised) it.copy(popupBubbleOffsetX = x, popupBubbleOffsetY = y)
++            else it.copy(popupOffsetX = x, popupOffsetY = y)
++        }
++    }
++
++    /** Where the popup should start this time: the last position, not the default. */
++    fun popupOffset(minimised: Boolean): Pair<Float, Float> = with(config.value) {
++        if (minimised) popupBubbleOffsetX to popupBubbleOffsetY else popupOffsetX to popupOffsetY
++    }
++
+     fun markActiveSource(source: UnifiedOverlaySource) {
+         if (source == UnifiedOverlaySource.NONE) return
+         config.update { it.copy(lastActiveSource = source) }
+diff --git a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+index 82dd58f..5696764 100644
+--- a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
++++ b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+@@ -83,6 +83,8 @@ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalConfiguration
++import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.platform.testTag
+ import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.text.input.KeyboardType
+@@ -811,20 +813,41 @@ fun InAppFloatingTtsPopup(
+     val primaryTextColor = Color(resolvedColors.primaryTextArgb)
+     val secondaryIconColor = Color(resolvedColors.secondaryIconArgb)
+ 
+-    // Bottom-right by default: top-left put the card over the app bar and the step
+-    // header on every wizard (Phase 10, bug 2). The card is dragged from here, so this is
+-    // only the starting point.
+-    var offsetX by remember { mutableFloatStateOf(0f) }
+-    var offsetY by remember { mutableFloatStateOf(0f) }
+-    var bubbleOffsetX by remember { mutableFloatStateOf(0f) }
+-    var bubbleOffsetY by remember { mutableFloatStateOf(0f) }
++    // Seeded from the controller, not from a constant: the position outlives this
++    // composition, so leaving the screen and coming back puts the popup where it was left
++    // (Phase 13, bug 3). The default is a small inset above the bottom bar, deliberately
++    // not the corner the docked mini bar occupies.
++    // A position saved in landscape can be off-screen in portrait, so it is clamped to the
++    // current bounds on the way in (Phase 13, bug 3).
++    val screenCfg = LocalConfiguration.current
++    val screenDensity = LocalDensity.current
++    val maxOffsetX = with(screenDensity) { (screenCfg.screenWidthDp * 0.5f).dp.toPx() }
++    val maxOffsetY = with(screenDensity) { (screenCfg.screenHeightDp * 0.6f).dp.toPx() }
++    fun clampX(value: Float) = value.coerceIn(-maxOffsetX, 0f)
++    fun clampY(value: Float) = value.coerceIn(-maxOffsetY, 0f)
++    var offsetX by remember {
++        mutableFloatStateOf(clampX(FloatingOverlayController.popupOffset(false).first))
++    }
++    var offsetY by remember {
++        mutableFloatStateOf(clampY(FloatingOverlayController.popupOffset(false).second))
++    }
++    var bubbleOffsetX by remember {
++        mutableFloatStateOf(clampX(FloatingOverlayController.popupOffset(true).first))
++    }
++    var bubbleOffsetY by remember {
++        mutableFloatStateOf(clampY(FloatingOverlayController.popupOffset(true).second))
++    }
+ 
+     if (overlayState.isTemporarilyHidden) {
+         Box(
+             modifier = modifier
+                 .offset { IntOffset(bubbleOffsetX.roundToInt(), bubbleOffsetY.roundToInt()) }
+                 .pointerInput(Unit) {
+-                    detectDragGestures { change, dragAmount ->
++                    detectDragGestures(
++                        onDragEnd = {
++                            FloatingOverlayController.setPopupOffset(bubbleOffsetX, bubbleOffsetY, true)
++                        }
++                    ) { change, dragAmount ->
+                         change.consume()
+                         bubbleOffsetX += dragAmount.x
+                         bubbleOffsetY += dragAmount.y
+@@ -858,7 +881,11 @@ fun InAppFloatingTtsPopup(
+             modifier = modifier
+                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                 .pointerInput(Unit) {
+-                    detectDragGestures { change, dragAmount ->
++                    detectDragGestures(
++                        onDragEnd = {
++                            FloatingOverlayController.setPopupOffset(offsetX, offsetY, false)
++                        }
++                    ) { change, dragAmount ->
+                         change.consume()
+                         offsetX += dragAmount.x
+                         offsetY += dragAmount.y
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index c00c166..7771a52 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -573,3 +573,30 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+   it), so it is the frame between `scrollTo(0, 0)` and the new page's first paint. Two
+   candidates, in order: move the scroll reset into the load-finished callback, and hold a
+   scrim in `effectiveBgColor` over the WebView until the page reports loaded.
++
++## Phase 13 — three player-surface edge cases
++
++- **Bug 1, cause and fix.** `isTemporarilyHidden` ORed in `cfg.readerActive`, which stays true
++  when the app is backgrounded from the reader — the route does not change, the app does. So
++  the overlay was forced collapsed outside the app and tapping the bubble only cleared
++  `cfg.isTemporarilyHidden`, leaving the reader's claim in place. All three branches now read
++  `cfg.readerActive && cfg.appInForeground`: backgrounding from the reader gives the expanded
++  player, and returning to the reader collapses it again. Section 11.1 file, one expression
++  in three existing branches.
++- **Bug 2, cause and fix.** `setAppActive` was driven by MainActivity's own lifecycle, and
++  ExportChaptersActivity is a second Activity — opening it gave MainActivity ON_STOP, the
++  flag went false while the user was still inside LexiVoice, and the system bubble drew over
++  the wizard. Foreground is now a process fact: `LexiVoiceApplication` counts started
++  Activities (`activityStarted`/`activityStopped`) and clears the flag only when the last one
++  stops. Both Activities call it from `onStart`/`onStop` with a per-Activity guard against
++  double counting, so a future screen inherits the behaviour by doing the same.
++- **Bug 3, cause and fix.** The popup's four offsets were plain `remember`, so every remount
++  reset them to the default — which is the corner the docked mini bar occupies. The offset
++  now lives in `FloatingOverlayConfig` (`popupOffsetX/Y`, `popupBubbleOffsetX/Y`), written on
++  drag end and seeded on mount, so it survives leaving the screen, rotation and process death.
++  It is clamped to the current screen bounds on restore, so a landscape position cannot land
++  off-screen in portrait.
++- **Recorded, not fixed — reader chapter-change flash.** Unchanged from Phase 12: the frame
++  between `scrollTo(0, 0)` and the new page's first paint, on light themes. Candidates in
++  order: move the scroll reset into the load-finished callback; hold a scrim in
++  `effectiveBgColor` until the page reports loaded.
