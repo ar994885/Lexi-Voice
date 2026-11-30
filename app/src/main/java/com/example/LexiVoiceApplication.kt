@@ -37,6 +37,30 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /**
+     * How many of this app's Activities are started right now.
+     *
+     * The overlay's "am I in front?" flag used to be driven by MainActivity's own lifecycle.
+     * ExportChaptersActivity is a second Activity: when it comes forward MainActivity gets
+     * ON_STOP, the flag went false while the user was still inside LexiVoice, and the system
+     * bubble was drawn over the wizard (Phase 13, bug 2). Counting here makes it a process
+     * fact, and any Activity added later inherits it as long as it calls [activityStarted]
+     * and [activityStopped].
+     */
+    private var startedActivities: Int = 0
+
+    @Synchronized
+    fun activityStarted() {
+        startedActivities++
+        FloatingOverlayController.setAppActive(true)
+    }
+
+    @Synchronized
+    fun activityStopped() {
+        startedActivities = (startedActivities - 1).coerceAtLeast(0)
+        if (startedActivities == 0) FloatingOverlayController.setAppActive(false)
+    }
+
+    /**
      * The edited-book export in flight, if any. Held here rather than in the wizard
      * because the wizard's own flag dies with its composition: without this, leaving the
      * screen mid-export and coming back let a second export start into the same

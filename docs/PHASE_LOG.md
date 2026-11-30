@@ -573,3 +573,30 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   it), so it is the frame between `scrollTo(0, 0)` and the new page's first paint. Two
   candidates, in order: move the scroll reset into the load-finished callback, and hold a
   scrim in `effectiveBgColor` over the WebView until the page reports loaded.
+
+## Phase 13 — three player-surface edge cases
+
+- **Bug 1, cause and fix.** `isTemporarilyHidden` ORed in `cfg.readerActive`, which stays true
+  when the app is backgrounded from the reader — the route does not change, the app does. So
+  the overlay was forced collapsed outside the app and tapping the bubble only cleared
+  `cfg.isTemporarilyHidden`, leaving the reader's claim in place. All three branches now read
+  `cfg.readerActive && cfg.appInForeground`: backgrounding from the reader gives the expanded
+  player, and returning to the reader collapses it again. Section 11.1 file, one expression
+  in three existing branches.
+- **Bug 2, cause and fix.** `setAppActive` was driven by MainActivity's own lifecycle, and
+  ExportChaptersActivity is a second Activity — opening it gave MainActivity ON_STOP, the
+  flag went false while the user was still inside LexiVoice, and the system bubble drew over
+  the wizard. Foreground is now a process fact: `LexiVoiceApplication` counts started
+  Activities (`activityStarted`/`activityStopped`) and clears the flag only when the last one
+  stops. Both Activities call it from `onStart`/`onStop` with a per-Activity guard against
+  double counting, so a future screen inherits the behaviour by doing the same.
+- **Bug 3, cause and fix.** The popup's four offsets were plain `remember`, so every remount
+  reset them to the default — which is the corner the docked mini bar occupies. The offset
+  now lives in `FloatingOverlayConfig` (`popupOffsetX/Y`, `popupBubbleOffsetX/Y`), written on
+  drag end and seeded on mount, so it survives leaving the screen, rotation and process death.
+  It is clamped to the current screen bounds on restore, so a landscape position cannot land
+  off-screen in portrait.
+- **Recorded, not fixed — reader chapter-change flash.** Unchanged from Phase 12: the frame
+  between `scrollTo(0, 0)` and the new page's first paint, on light themes. Candidates in
+  order: move the scroll reset into the load-finished callback; hold a scrim in
+  `effectiveBgColor` until the page reports loaded.

@@ -83,6 +83,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -811,20 +813,41 @@ fun InAppFloatingTtsPopup(
     val primaryTextColor = Color(resolvedColors.primaryTextArgb)
     val secondaryIconColor = Color(resolvedColors.secondaryIconArgb)
 
-    // Bottom-right by default: top-left put the card over the app bar and the step
-    // header on every wizard (Phase 10, bug 2). The card is dragged from here, so this is
-    // only the starting point.
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
-    var bubbleOffsetX by remember { mutableFloatStateOf(0f) }
-    var bubbleOffsetY by remember { mutableFloatStateOf(0f) }
+    // Seeded from the controller, not from a constant: the position outlives this
+    // composition, so leaving the screen and coming back puts the popup where it was left
+    // (Phase 13, bug 3). The default is a small inset above the bottom bar, deliberately
+    // not the corner the docked mini bar occupies.
+    // A position saved in landscape can be off-screen in portrait, so it is clamped to the
+    // current bounds on the way in (Phase 13, bug 3).
+    val screenCfg = LocalConfiguration.current
+    val screenDensity = LocalDensity.current
+    val maxOffsetX = with(screenDensity) { (screenCfg.screenWidthDp * 0.5f).dp.toPx() }
+    val maxOffsetY = with(screenDensity) { (screenCfg.screenHeightDp * 0.6f).dp.toPx() }
+    fun clampX(value: Float) = value.coerceIn(-maxOffsetX, 0f)
+    fun clampY(value: Float) = value.coerceIn(-maxOffsetY, 0f)
+    var offsetX by remember {
+        mutableFloatStateOf(clampX(FloatingOverlayController.popupOffset(false).first))
+    }
+    var offsetY by remember {
+        mutableFloatStateOf(clampY(FloatingOverlayController.popupOffset(false).second))
+    }
+    var bubbleOffsetX by remember {
+        mutableFloatStateOf(clampX(FloatingOverlayController.popupOffset(true).first))
+    }
+    var bubbleOffsetY by remember {
+        mutableFloatStateOf(clampY(FloatingOverlayController.popupOffset(true).second))
+    }
 
     if (overlayState.isTemporarilyHidden) {
         Box(
             modifier = modifier
                 .offset { IntOffset(bubbleOffsetX.roundToInt(), bubbleOffsetY.roundToInt()) }
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragEnd = {
+                            FloatingOverlayController.setPopupOffset(bubbleOffsetX, bubbleOffsetY, true)
+                        }
+                    ) { change, dragAmount ->
                         change.consume()
                         bubbleOffsetX += dragAmount.x
                         bubbleOffsetY += dragAmount.y
@@ -858,7 +881,11 @@ fun InAppFloatingTtsPopup(
             modifier = modifier
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragEnd = {
+                            FloatingOverlayController.setPopupOffset(offsetX, offsetY, false)
+                        }
+                    ) { change, dragAmount ->
                         change.consume()
                         offsetX += dragAmount.x
                         offsetY += dragAmount.y

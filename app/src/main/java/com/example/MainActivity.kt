@@ -404,19 +404,33 @@ private fun LexiVoiceAppRoot(
     }
     // The system bubble belongs outside the app (S18). The activity's own lifecycle is
     // the honest signal for that: started = the app is in front, stopped = it is not.
+    // The overlay's "in front" flag is a process fact (Phase 13, bug 2): this Activity and
+    // ExportChaptersActivity both count, and the flag only clears when the last one stops.
+    val app = LocalContext.current.applicationContext as LexiVoiceApplication
     val activityLifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(activityLifecycleOwner) {
+        var counted = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> FloatingOverlayController.setAppActive(true)
-                Lifecycle.Event.ON_STOP -> FloatingOverlayController.setAppActive(false)
+                Lifecycle.Event.ON_START -> if (!counted) {
+                    counted = true
+                    app.activityStarted()
+                }
+                Lifecycle.Event.ON_STOP -> if (counted) {
+                    counted = false
+                    app.activityStopped()
+                }
                 else -> Unit
             }
         }
         activityLifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             activityLifecycleOwner.lifecycle.removeObserver(observer)
-            FloatingOverlayController.setAppActive(false)
+            // Leaving composition while started must not leave the counter raised.
+            if (counted) {
+                counted = false
+                app.activityStopped()
+            }
         }
     }
 

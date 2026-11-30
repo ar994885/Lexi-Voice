@@ -111,6 +111,27 @@ import kotlinx.coroutines.withContext
 
 class ExportChaptersActivity : ComponentActivity() {
 
+    // Counted with MainActivity so the overlay knows LexiVoice is still in front while this
+    // wizard is open; without it MainActivity's ON_STOP made the flag false and the system
+    // bubble drew over this screen (Phase 13, bug 2).
+    private var foregroundCounted = false
+
+    override fun onStart() {
+        super.onStart()
+        if (!foregroundCounted) {
+            foregroundCounted = true
+            (application as LexiVoiceApplication).activityStarted()
+        }
+    }
+
+    override fun onStop() {
+        if (foregroundCounted) {
+            foregroundCounted = false
+            (application as LexiVoiceApplication).activityStopped()
+        }
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

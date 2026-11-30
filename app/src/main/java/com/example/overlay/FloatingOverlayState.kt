@@ -87,7 +87,18 @@ data class FloatingOverlayConfig(
      * user chose for themselves.
      */
     val appInForeground: Boolean = false,
-    val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE
+    val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE,
+    /**
+     * Where the in-app popup was left, in px from its anchor. Held here rather than in the
+     * composition so it survives leaving the screen, rotation and process death — the popup
+     * used to remount at the default offset, which is the corner the docked mini bar
+     * occupies, so it read as the same player jumping about (Phase 13, bug 3).
+     */
+    val popupOffsetX: Float = 0f,
+    val popupOffsetY: Float = 0f,
+    val popupMinimised: Boolean = false,
+    val popupBubbleOffsetX: Float = 0f,
+    val popupBubbleOffsetY: Float = 0f
 )
 
 data class FloatingOverlayState(
@@ -173,7 +184,12 @@ object FloatingOverlayController {
                     userEnabled = userEnabled,
                     isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
-                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+                    // The reader's claim is only valid while the app is in front: leaving
+                    // the app from the reader does not change the route, so readerActive
+                    // stayed true and forced the overlay to stay collapsed outside the app
+                    // with no way to expand it (Phase 13, bug 1).
+                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
+                        (cfg.readerActive && cfg.appInForeground),
                     activeSource = UnifiedOverlaySource.AUDIOBOOK,
                     isPlaying = m4b.isPlaying,
                     displayText = text,
@@ -194,7 +210,12 @@ object FloatingOverlayController {
                     userEnabled = userEnabled,
                     isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
-                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+                    // The reader's claim is only valid while the app is in front: leaving
+                    // the app from the reader does not change the route, so readerActive
+                    // stayed true and forced the overlay to stay collapsed outside the app
+                    // with no way to expand it (Phase 13, bug 1).
+                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
+                        (cfg.readerActive && cfg.appInForeground),
                     activeSource = UnifiedOverlaySource.TTS,
                     isPlaying = tts.isPlaying,
                     displayText = text,
@@ -210,7 +231,12 @@ object FloatingOverlayController {
                     userEnabled = userEnabled,
                     isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
-                    isTemporarilyHidden = cfg.isTemporarilyHidden || cfg.readerActive,
+                    // The reader's claim is only valid while the app is in front: leaving
+                    // the app from the reader does not change the route, so readerActive
+                    // stayed true and forced the overlay to stay collapsed outside the app
+                    // with no way to expand it (Phase 13, bug 1).
+                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
+                        (cfg.readerActive && cfg.appInForeground),
                     activeSource = UnifiedOverlaySource.NONE,
                     isPlaying = false,
                     displayText = "Open an EPUB or Audiobook to play",
@@ -261,6 +287,19 @@ object FloatingOverlayController {
     /** True when the user's switch is on but Android has not granted the overlay. */
     fun needsOverlayPermission(context: Context): Boolean =
         appearanceFlow.value.masterEnabled && !Settings.canDrawOverlays(context)
+
+    /** Persists where the user dragged the in-app popup (or its minimised bubble). */
+    fun setPopupOffset(x: Float, y: Float, minimised: Boolean) {
+        config.update {
+            if (minimised) it.copy(popupBubbleOffsetX = x, popupBubbleOffsetY = y)
+            else it.copy(popupOffsetX = x, popupOffsetY = y)
+        }
+    }
+
+    /** Where the popup should start this time: the last position, not the default. */
+    fun popupOffset(minimised: Boolean): Pair<Float, Float> = with(config.value) {
+        if (minimised) popupBubbleOffsetX to popupBubbleOffsetY else popupOffsetX to popupOffsetY
+    }
 
     fun markActiveSource(source: UnifiedOverlaySource) {
         if (source == UnifiedOverlaySource.NONE) return
