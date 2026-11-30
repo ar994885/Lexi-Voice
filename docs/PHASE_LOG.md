@@ -451,3 +451,47 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   new symbol from Phase 9 is now checked against its import — `consumeWindowInsets`,
   `windowInsetsPadding`, `WindowInsetsSides`, `rememberSaveable`, `statusBars` — with the
   check written as a scan over the whole tree rather than a look at the file I edited.
+
+# Phase 10 — the two failed gates from the acceptance run, plus one label
+
+## Bug 1 — the nav-label clamp multiplied instead of dividing
+
+- `fontSize = (12f * density.fontScale.coerceAtMost(1.3f)).sp` capped the *multiplier*, not
+  the result: a TextUnit in sp is multiplied by fontScale again at layout, so at 2.0 the
+  label rendered at 12 x 1.3 x 2.0 = 31.2 sp — bigger than the 24 sp it meant to cap, which
+  is why it truncated harder than before the clamp existed.
+- Now `12f * minOf(1f, 1.3f / density.fontScale)`: the division cancels the layout
+  multiplication, giving 15.6 sp at any scale above 1.3 and leaving smaller scales alone.
+  Grepped the tree for `* fontScale` and `fontScale.coerceAtMost` — this was the only site.
+
+## Bug 2 — the in-app popup was a placeholder, not a player surface
+
+- `InAppFloatingTtsPopup`'s only guard was `!userEnabled`, so with the setting on and
+  nothing playing it mounted a card reading "Open an EPUB or Audiobook to play" on every
+  route without a mini bar — Book, all three wizards, the rules screen.
+- It now also returns when `activeSource == NONE`, which covers both branches: a paused TTS
+  or audiobook still resolves to a source, so pausing keeps the popup and only a stop takes
+  it away. The default offset moved from (24, 140) / (24, 220) to (24, 720), bottom-right,
+  so it cannot land on an app bar or a step header; it is still draggable.
+
+## Bug 3 — step 1's button named the wrong destination
+
+- "Next: output & details" opened Step 2 · Choose a voice. Now "Next: Choose a voice".
+- Audited the other two wizards: every `Next: X` there already names the header of the step
+  it opens (builder Order / Details / Build; EPUB Text changes / Details & cover / Choose a
+  check / Export), and the export wizard's step 2 and 3 buttons are correct — step 1 was the
+  only mismatch.
+
+## Bug 4 (Phase 9) — the mini bar while TTS reads: still open
+
+- Re-checked the whole path on this tree: the resolver's first branch is `tts.isPlaying ->
+  TTS`; `playFromSentence` writes `isActive`/`isPlaying`/`sourceType` at start; nothing sets
+  `isPlaying = false` during healthy playback (the four writes are engine-init failure, TTS
+  failure, pause, and stop); `MiniPlayerBar` is gated only on `activeSource != NONE`;
+  `MINI_BAR_ROUTES` contains Library; the reader has no stop-on-dispose. So the bar should
+  appear on Library while reading, and I could not find the break by reading.
+- Not fixed by guesswork. Two candidates remain and each has a one-step test: (a) the
+  controller's state is not what the service writes — check `TtsStateHolder.state.value`
+  while reading; (b) the user was on the Book screen, which has no mini bar by design
+  (`BAR_HIDDEN_ROUTES` contains it). Tell me which screen it was and whether audio was
+  audible at the time, and the fix follows from that answer.

@@ -543,7 +543,7 @@ private fun ExportChaptersScreen(
                             ) {
                                 Icon(Icons.Default.AudioFile, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Next: output & details", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("Next: Choose a voice", maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

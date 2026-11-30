@@ -800,7 +800,11 @@ private fun LexiBottomBar(
                     val density = LocalDensity.current
                     Text(
                         text = stringResource(item.labelRes),
-                        fontSize = (12f * density.fontScale.coerceAtMost(1.3f)).sp,
+                        // sp is multiplied by fontScale at layout, so multiplying by 1.3
+                        // made the label BIGGER at 2.0 (12 x 1.3 x 2.0 = 31.2 sp). Dividing
+                        // by the actual scale cancels it: 12 x 1.3 = 15.6 sp at any scale
+                        // above 1.3, and untouched below it (Phase 10, bug 1).
+                        fontSize = (12f * minOf(1f, 1.3f / density.fontScale)).sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

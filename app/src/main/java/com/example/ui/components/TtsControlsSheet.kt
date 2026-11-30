@@ -788,7 +788,14 @@ fun InAppFloatingTtsPopup(
 ) {
     // userEnabled, not isVisible: the popup is an in-app surface, so the app being in
     // front must not hide it (only the system bubble cares about that).
+    //
+    // And nothing to play means nothing to show: without this the popup mounted a
+    // placeholder card ("Open an EPUB or Audiobook to play") on every screen the mini bar
+    // does not cover — Book, all three wizards, the rules screen — and sat on top of their
+    // headers (Phase 10, bug 2). A paused session still resolves to a source, so pausing
+    // keeps the popup; only a stop takes it away.
     if (!overlayState.userEnabled) return
+    if (overlayState.activeSource == UnifiedOverlaySource.NONE) return
     val context = LocalContext.current
     // No permission check: whether the system bubble may draw is the bubble's business.
     // Inside the app this popup is the player surface on the screens the mini bar does not
@@ -804,10 +811,13 @@ fun InAppFloatingTtsPopup(
     val primaryTextColor = Color(resolvedColors.primaryTextArgb)
     val secondaryIconColor = Color(resolvedColors.secondaryIconArgb)
 
+    // Bottom-right by default: top-left put the card over the app bar and the step
+    // header on every wizard (Phase 10, bug 2). The card is dragged from here, so this is
+    // only the starting point.
     var offsetX by remember { mutableFloatStateOf(24f) }
-    var offsetY by remember { mutableFloatStateOf(140f) }
+    var offsetY by remember { mutableFloatStateOf(720f) }
     var bubbleOffsetX by remember { mutableFloatStateOf(24f) }
-    var bubbleOffsetY by remember { mutableFloatStateOf(220f) }
+    var bubbleOffsetY by remember { mutableFloatStateOf(720f) }
 
     if (overlayState.isTemporarilyHidden) {
         Box(
