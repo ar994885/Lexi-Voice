@@ -129,10 +129,6 @@ object FloatingOverlayController {
     private val appearanceFlow = MutableStateFlow(FloatingOverlaySettings())
     private var prefsCollectorJob: Job? = null
     private var prefsRepoRef: PreferencesRepository? = null
-    /** Last key logged by the temporary instrumentation; only changes are logged. */
-    @Volatile
-    private var lastLoggedKey: String? = null
-
     val state: StateFlow<FloatingOverlayState> = combine(
         TtsStateHolder.state,
         M4bPlayerStateHolder.state,
@@ -156,23 +152,6 @@ object FloatingOverlayController {
         // The system bubble additionally needs its service running (cfg.isVisible, started
         // on playback) and the app out of the foreground, where the docked bar takes over.
         val bubbleVisible = userEnabled && cfg.isVisible && !cfg.appInForeground
-
-        // Temporary instrumentation (11A bug 2, widened in 11C bug 2). Keyed on the whole
-        // picture, not just the source, so a start, a background, and a stop each print;
-        // and it prints the computed bubble visibility rather than one of its inputs.
-        val debugKey = "$resolvedSource|${cfg.isVisible}|${cfg.appInForeground}|$userEnabled"
-        if (debugKey != lastLoggedKey) {
-            lastLoggedKey = debugKey
-            android.util.Log.d(
-                "LexiOverlay",
-                "resolved=$resolvedSource cfg.isVisible=${cfg.isVisible} " +
-                    "appInForeground=${cfg.appInForeground} userEnabled=$userEnabled " +
-                    "BUBBLE=${userEnabled && cfg.isVisible && !cfg.appInForeground} " +
-                    "tts.isPlaying=${tts.isPlaying} tts.isActive=${tts.isActive} " +
-                    "tts.sourceType=${tts.sourceType} " +
-                    "m4b.isPlaying=${m4b.isPlaying} m4b.isActive=${m4b.isActive}"
-            )
-        }
 
         when (resolvedSource) {
             UnifiedOverlaySource.AUDIOBOOK -> {

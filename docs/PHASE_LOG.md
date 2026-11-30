@@ -600,3 +600,21 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   between `scrollTo(0, 0)` and the new page's first paint, on light themes. Candidates in
   order: move the scroll reset into the load-finished callback; hold a scrim in
   `effectiveBgColor` until the page reports loaded.
+
+## Phase 14A — the temporary overlay instrumentation is removed
+
+- **Cause.** The `LexiOverlay` block in `FloatingOverlayController.state` was diagnostic, added
+  in 11A (bug 2) to prove what the resolver computed and widened in 11C (bug 2) so a start and
+  a background/foreground cycle would also print. Both entries said to delete it once the
+  resolver question closed. It stayed in the tree through phases 12 and 13, where it ran on
+  every state emission — a `String` build plus a `Log.d` on the main dispatcher, in the one
+  flow every player surface collects.
+- **Fix.** Deleted the `debugKey` / `if (debugKey != lastLoggedKey)` block and the
+  `lastLoggedKey` field with its KDoc. Nothing else in the file changed: `resolvedSource`,
+  `userEnabled` and `bubbleVisible` are untouched, and `bubbleVisible` is still read by every
+  branch that builds `FloatingOverlayState`. `android.util.Log` was fully qualified, so no
+  import was orphaned.
+- **Deliberately not done.** The resolver expression is left exactly as phases 11C–13 left it,
+  including the ordering of its branches. This patch removes a logger, not a decision. No
+  surface, no start/stop call, no config field touched. The §6.2 device gates and the new
+  reader-jump report are not addressed here.
