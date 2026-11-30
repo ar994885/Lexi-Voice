@@ -1037,7 +1037,11 @@ if (initialScrollApplied.compareAndSet(false, true)) {
     val restoreY = latestInitialScrollY
     if (restoreY > 0) {
         view?.evaluateJavascript(
-            "setTimeout(function(){ window.scrollTo(0, $restoreY); }, 80);",
+            // $restoreY is a View offset in device pixels (it comes from onScrollChanged);
+            // window.scrollTo() takes CSS pixels. Restoring one as the other multiplied the
+            // position by the density (2.8125 on the test device) and then clamped at the
+            // chapter end, so every re-entry landed further down (Phase 14C).
+            "setTimeout(function(){ window.scrollTo(0, $restoreY / (window.devicePixelRatio || 1)); }, 80);",
             null
         )
     }
