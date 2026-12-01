@@ -576,8 +576,6 @@ private class LexiWebJsBridge(
         onInternalLinkClickedCallback(url)
     }
 }
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
 /**
  * This WebView is a scroll renderer, and only that.
  *
@@ -590,6 +588,8 @@ private class LexiWebJsBridge(
  */
 private const val IN_WEBVIEW_PAGING_ENABLED = false
 
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
 fun EpubWebView(
     fileKey: String,
     isDirectPath: Boolean,
