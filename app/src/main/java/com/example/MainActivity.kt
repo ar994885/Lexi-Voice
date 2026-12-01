@@ -415,7 +415,10 @@ private fun LexiVoiceAppRoot(
                     }
                     // The user may have granted the overlay permission in system settings
                     // while we were away; pick it up now rather than on the next play.
-                    FloatingOverlayController.refreshOverlayPermission(activity)
+                    // `context` is this composable's handle (LocalContext.current); there is
+                    // no `activity` in scope here, which is what broke the 15.x build
+                    // (Phase 15.5). refreshOverlayPermission takes a Context.
+                    FloatingOverlayController.refreshOverlayPermission(context)
                 }
                 Lifecycle.Event.ON_STOP -> if (counted) {
                     counted = false
