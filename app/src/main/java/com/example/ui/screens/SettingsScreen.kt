@@ -106,6 +106,7 @@ import com.example.data.repo.BackupSyncRepository
 import com.example.export.EpubCheckRunner
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.OverlayStyleHelper
+import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
 import com.example.ui.components.ReadingModeSection
 import com.example.ui.components.TtsControlsModalSheet
