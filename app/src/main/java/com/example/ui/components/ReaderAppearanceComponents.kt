@@ -372,6 +372,11 @@ fun ReaderTypographySheet(
                     Text("Done")
                 }
             }
+            // Mode and page-turn live at the top of the panel the reader opens most often.
+            // Switching does not reload the chapter: both surfaces restore from the same
+            // chapter-ratio, so the place survives the switch.
+            ReadingModeSection(readerSettings = readerSettings, onUpdateSettings = onUpdateSettings)
+            HorizontalDivider()
 
             // Follow Original Book Styling toggle
             Surface(

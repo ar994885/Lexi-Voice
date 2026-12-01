@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +19,9 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -27,8 +32,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.prefs.PageTurnStyle
+import com.example.data.prefs.ReaderMode
 import com.example.data.prefs.ReaderSettings
+import kotlin.math.roundToInt
 
 /** The four panels the reader's own settings hub opens. */
 enum class ReaderSettingsPanel(val title: String, val subtitle: String) {
@@ -103,6 +112,85 @@ fun ReaderSettingsHubSheet(
     }
 }
 
+/**
+ * Reading mode and, when Paged is chosen, how a page turns.
+ *
+ * One composable, mounted in three places: the reader's control sheet, the reader's
+ * settings hub, and the app-wide Settings screen. A mode is a preference, not a
+ * per-session choice, so it has to be reachable without opening a book.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun ReadingModeSection(
+    readerSettings: ReaderSettings,
+    onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Reading Mode", style = MaterialTheme.typography.titleSmall)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ReaderMode.entries.forEach { mode ->
+                val selected = readerSettings.readingMode == mode
+                FilterChip(
+                    selected = selected,
+                    onClick = { onUpdateSettings { it.copy(readingMode = mode) } },
+                    label = { Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("reading_mode_${mode.name.lowercase()}")
+                )
+            }
+        }
+        Text(
+            text = if (readerSettings.readingMode == ReaderMode.PAGED) {
+                "Pages turn with a gesture, the edge scrubber or the controls."
+            } else {
+                "One continuous column; chapters follow each other as you scroll."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (readerSettings.readingMode == ReaderMode.PAGED) {
+            Text("Page Turn", style = MaterialTheme.typography.labelLarge)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PageTurnStyle.entries.forEach { style ->
+                    FilterChip(
+                        selected = readerSettings.pageTurnStyle == style,
+                        onClick = { onUpdateSettings { it.copy(pageTurnStyle = style) } },
+                        label = { Text(style.label) },
+                        modifier = Modifier.testTag("page_turn_style_${style.name.lowercase()}")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Speed ${readerSettings.pageTurnSpeedMs} ms",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Slider(
+                value = readerSettings.pageTurnSpeedMs.toFloat(),
+                onValueChange = { ms ->
+                    onUpdateSettings { it.copy(pageTurnSpeedMs = ms.roundToInt().coerceIn(150, 600)) }
+                },
+                valueRange = 150f..600f,
+                modifier = Modifier.testTag("page_turn_speed_slider")
+            )
+        }
+    }
+}
+
 /** Screen-behaviour switches: everything that is not typography. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,6 +209,8 @@ fun ReaderControlSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("Control", style = MaterialTheme.typography.titleLarge)
+            ReadingModeSection(readerSettings = readerSettings, onUpdateSettings = onUpdateSettings)
+            HorizontalDivider()
             ReaderSwitchRow(
                 title = "Volume keys turn pages",
                 subtitle = "Use Volume Down / Up to turn pages or scroll while reading",

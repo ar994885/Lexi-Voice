@@ -33,8 +33,18 @@ enum class ReaderTextAlign(val label: String) {
 }
 
 enum class ReaderMode(val label: String) {
-    SCROLL("Scroll"),
+    SCROLL("Continuous Flow"),
     PAGED("Paged")
+}
+
+/** How a page turns in Paged mode. The engine implements each one; this is the choice. */
+enum class PageTurnStyle(val label: String) {
+    CURL_SHADOW("Paper Curl"),
+    SLIDE("Slide"),
+    COVER("Cover"),
+    SHIFT("Shift"),
+    FADE("Fade"),
+    NONE("Instant")
 }
 
 data class ReaderSettings(
@@ -60,7 +70,9 @@ data class ReaderSettings(
     val customFontName: String = "",
     val showSystemStatusBar: Boolean = true,
     val keepScreenAwake: Boolean = false,
-    val pageTurnSound: Boolean = false
+    val pageTurnSound: Boolean = false,
+    val pageTurnStyle: PageTurnStyle = PageTurnStyle.CURL_SHADOW,
+    val pageTurnSpeedMs: Int = 300
 )
 
 data class TtsSettings(
@@ -114,6 +126,9 @@ class PreferencesRepository(private val context: Context) {
         val READER_SHOW_STATUS_BAR = booleanPreferencesKey("reader_show_status_bar")
         val READER_KEEP_AWAKE = booleanPreferencesKey("reader_keep_awake")
         val READER_PAGE_TURN_SOUND = booleanPreferencesKey("reader_page_turn_sound")
+        val READER_PAGED_MODE_INTRODUCED = booleanPreferencesKey("reader_paged_mode_introduced")
+        val READER_PAGE_TURN_STYLE = stringPreferencesKey("reader_page_turn_style")
+        val READER_PAGE_TURN_SPEED_MS = intPreferencesKey("reader_page_turn_speed_ms")
 
         val TTS_ENGINE = stringPreferencesKey("tts_engine")
         val TTS_VOICE = stringPreferencesKey("tts_voice")
@@ -146,10 +161,26 @@ class PreferencesRepository(private val context: Context) {
         val textAlign = prefs[Keys.READER_TEXT_ALIGN]?.let { raw ->
             runCatching { ReaderTextAlign.valueOf(raw) }.getOrNull()
         } ?: ReaderTextAlign.PUBLISHER
-        // Paged mode is retired. A stored PAGED value is read as SCROLL so an
-        // existing install cannot fall back into it; the enum stays because the
-        // column layout it drives is still compiled.
-        val readingMode = ReaderMode.SCROLL
+        // Paged mode is a real mode again: it has its own reader surface and its own
+        // engine, so a stored PAGED value is honoured. Continuous Flow stays the default
+        // for anything that never chose.
+        //
+        // One exception, and it matters: the version before this one forced every install
+        // to Continuous Flow, so a PAGED value left in DataStore is a leftover from a mode
+        // that was retired, not a choice. The first read after this build ships clears it
+        // once, and only after that is a stored PAGED value treated as the reader's choice.
+        val pagedModeIntroduced = prefs[Keys.READER_PAGED_MODE_INTRODUCED] ?: false
+        val storedMode = prefs[Keys.READER_MODE]?.let { raw ->
+            runCatching { ReaderMode.valueOf(raw) }.getOrNull()
+        }
+        val readingMode = when {
+            !pagedModeIntroduced && storedMode == ReaderMode.PAGED -> ReaderMode.SCROLL
+            storedMode != null -> storedMode
+            else -> ReaderMode.SCROLL
+        }
+        val pageTurnStyle = prefs[Keys.READER_PAGE_TURN_STYLE]?.let { raw ->
+            runCatching { PageTurnStyle.valueOf(raw) }.getOrNull()
+        } ?: PageTurnStyle.CURL_SHADOW
         val rawBrightness = prefs[Keys.READER_BRIGHTNESS] ?: -1f
         val brightness = if (rawBrightness < 0f) -1f else rawBrightness.coerceIn(0.05f, 1.0f)
 
@@ -176,7 +207,9 @@ class PreferencesRepository(private val context: Context) {
             customFontName = prefs[Keys.CUSTOM_FONT_NAME] ?: "",
             showSystemStatusBar = prefs[Keys.READER_SHOW_STATUS_BAR] ?: true,
             keepScreenAwake = prefs[Keys.READER_KEEP_AWAKE] ?: false,
-            pageTurnSound = prefs[Keys.READER_PAGE_TURN_SOUND] ?: false
+            pageTurnSound = prefs[Keys.READER_PAGE_TURN_SOUND] ?: false,
+            pageTurnStyle = pageTurnStyle,
+            pageTurnSpeedMs = (prefs[Keys.READER_PAGE_TURN_SPEED_MS] ?: 300).coerceIn(150, 600)
         )
     }
 
@@ -250,6 +283,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.READER_SHOW_STATUS_BAR] = updated.showSystemStatusBar
             prefs[Keys.READER_KEEP_AWAKE] = updated.keepScreenAwake
             prefs[Keys.READER_PAGE_TURN_SOUND] = updated.pageTurnSound
+            prefs[Keys.READER_PAGED_MODE_INTRODUCED] = true
+            prefs[Keys.READER_PAGE_TURN_STYLE] = updated.pageTurnStyle.name
+            prefs[Keys.READER_PAGE_TURN_SPEED_MS] = updated.pageTurnSpeedMs.coerceIn(150, 600)
         }
     }
 

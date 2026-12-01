@@ -107,6 +107,7 @@ import com.example.export.EpubCheckRunner
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.OverlayStyleHelper
 import com.example.tts.TtsStateHolder
+import com.example.ui.components.ReadingModeSection
 import com.example.ui.components.TtsControlsModalSheet
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -394,9 +395,31 @@ fun SettingsScreen(
             item {
                 SettingsGroupHeader(
                     title = "Reading",
-                    explanation = "Volume keys, and where reading appearance lives: font size, spacing, theme and margins are set in a book's display settings.",
+                    explanation = "How a book is laid out and turned. Font size, spacing and theme stay in the book's own display settings, where there is a live preview.",
                     testTag = "settings_group_reading"
                 )
+            }
+
+            // The default reading mode lives here as well as in the reader, because it is a
+            // preference rather than a per-session choice: choosing it should not require
+            // opening a book first.
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    ReadingModeSection(
+                        readerSettings = readerSettings,
+                        onUpdateSettings = { transform ->
+                            val next = transform(readerSettings)
+                            scope.launch { prefsRepo.updateReaderSettings { next } }
+                            readerSettings
+                        },
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
             }
 
             item {

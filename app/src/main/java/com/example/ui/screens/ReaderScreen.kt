@@ -119,6 +119,8 @@ import com.example.ui.components.ReaderAppearanceBottomBar
 import com.example.ui.components.ReaderAudioPlayerDockedBar
 import com.example.ui.components.ReaderControlSheet
 import com.example.ui.components.ReaderMiscSheet
+import com.example.data.prefs.ReaderMode
+import com.example.ui.components.PagedReader
 import com.example.ui.components.SeamlessChapterBannerHoldMs
 import com.example.ui.components.SeamlessChapterTransitionBanner
 import com.example.ui.components.ReaderPullRing
@@ -245,6 +247,11 @@ fun ReaderScreen(
     // used to start the new composition at 0 and save that over the real position (9.3,
     // bug 5).
     var latestScrollY by rememberSaveable { mutableIntStateOf(0) }
+    // Reading position as a 0..1 share of the chapter. This is the only unit both readers
+    // understand, so it is what carries the place across a mode switch. The pixel offset
+    // above stays authoritative for Continuous Flow and for anything already saved.
+    var chapterProgressRatio by rememberSaveable(uiState.currentChapterIndex) { mutableFloatStateOf(0f) }
+    var scrollFractionTrigger by remember { mutableStateOf<Pair<Float, Long>?>(null) }
     // Phase 15.2 — following the spoken sentence. One flag drives both the scroll and the
     // dimming, so the page can never be following in one sense and not the other.
     var followEnabled by remember(bookId) { mutableStateOf(false) }
@@ -279,6 +286,11 @@ fun ReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    // Neighbours for Paged mode's chapter peel. Empty until the preload lands, which is
+    // fine: the engine refuses a peel it has no page for.
+    val prevChapterNeighbor by viewModel.prevChapterNeighbor.collectAsStateWithLifecycle()
+    val nextChapterNeighbor by viewModel.nextChapterNeighbor.collectAsStateWithLifecycle()
 
     val chapterHighlights = remember(allBookmarksAndHighlights, uiState.currentChapterIndex) {
         allBookmarksAndHighlights.filter {
@@ -355,6 +367,15 @@ fun ReaderScreen(
         if (pullCommitting) {
             kotlinx.coroutines.delay(280)
             pullCommitting = false
+        }
+    }
+
+    // Entering Continuous Flow with a ratio in hand means Paged mode left off partway
+    // through the chapter: scroll there. Entering Paged does the same in reverse through
+    // initialProgressRatio, so both directions agree on one number.
+    LaunchedEffect(readerSettings.readingMode, uiState.currentChapterIndex) {
+        if (readerSettings.readingMode == ReaderMode.SCROLL && chapterProgressRatio > 0f) {
+            scrollFractionTrigger = chapterProgressRatio to System.nanoTime()
         }
     }
 
@@ -565,116 +586,215 @@ fun ReaderScreen(
                             uiState.jumpHighlightSentenceIndex
                         }
 
-                        EpubWebView(
-                            fileKey = book.fileKey,
-                            isDirectPath = book.isDirectPath,
-                            chapterPayload = payload,
-                            readerSettings = readerSettings,
-                            activeSentenceIndex = activeGlobalIdx,
-                            hasPrevChapter = uiState.currentChapterIndex > 0,
-                            hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
-                            chapterHighlights = chapterHighlights,
-                            enableSentenceTap = false,
-                            onSentenceTapped = { _ -> },
-                            onPullPrevChapter = {
-                                followEnabled = false
-                                if (uiState.currentChapterIndex > 0) {
-                                    // Pulling back has to land at the END of the previous
-                                    // chapter. This used to depend on paged mode, which is
-                                    // retired, so it always opened at the chapter's start.
-                                    viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
-                                }
-                            },
-                            onPullNextChapter = {
-                                followEnabled = false
-                                if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
-                                    val nextIdx = uiState.currentChapterIndex + 1
-                                    // Name the chapter we are about to land in, from the
-                                    // list we already hold, so the bubble is correct on
-                                    // the first frame instead of after the chapter loads.
-                                    seamlessBannerTitle = uiState.chapters.getOrNull(nextIdx)
-                                        ?.title
-                                        ?.takeIf { it.isNotBlank() }
-                                        ?: "Chapter ${nextIdx + 1}"
-                                    viewModel.selectChapter(nextIdx)
-                                } else if (!book.isFinished) {
-                                    showFinishBookDialog = true
-                                }
-                            },
-                            onEndOfBookReached = {
-                                if (uiState.currentChapterIndex >= uiState.chapters.lastIndex && !book.isFinished) {
-                                    showFinishBookDialog = true
-                                }
-                            },
-                            // Handed back to the WebView once, on the first page load after a
-                            // configuration change; the WebView ignores it for later loads.
-                            initialScrollY = latestScrollY,
-                            followTrigger = followTrigger,
-                            followAnchorFraction = 0.4f,
-                            focusMode = followEnabled && isTtsPlayingThisBook,
-                            onUserScrollStarted = { followEnabled = false },
-                            onScrollChanged = { y -> latestScrollY = y },
-                            onTextSelectedWithSentence = { selected, sentIdx ->
-                                selectedWordForRule = selected.trim()
-                                selectedSentenceForAction = sentIdx
-                            },
-                            onHighlightTapped = { id -> noteTargetId = id },
-                            onTextSelectedWithRect = { rectInfo ->
-                                selectionRectInfo = rectInfo
-                                if (rectInfo.text.isNotBlank()) {
-                                    selectedWordForRule = rectInfo.text.trim()
-                                } else {
-                                    selectedWordForRule = ""
-                                    selectedSentenceForAction = -1
-                                }
-                            },
-                            initialPageOnLoad = uiState.initialPageOnLoad,
-                            initialAnchorOnLoad = uiState.initialAnchorOnLoad,
-                            targetPageTrigger = targetPageTrigger,
-                            pageFlipTrigger = pageFlipTrigger,
-                            webActionTrigger = webActionTrigger,
-                            targetAnchorTrigger = targetAnchorTrigger,
-                            onPageStateChanged = { cur, tot ->
-                                currentPage = cur
-                                totalPages = tot
-                            },
-                            onCenterTapped = {
-                                if (selectedWordForRule.isNotBlank()) {
-                                    clearTextSelection()
-                                } else {
-                                    // A centre tap always leaves the page clear: with the
-                                    // chrome hidden it dismisses the docked player, and
-                                    // with the chrome showing it hides the chrome and the
-                                    // player together.
-                                    val hiding = showReaderChrome
-                                    if (!hiding && showAudioPlayerBar) {
-                                        showAudioPlayerBar = false
-                                    } else {
-                                        showReaderChrome = !showReaderChrome
-                                        if (hiding) showAudioPlayerBar = false
+                        if (readerSettings.readingMode == ReaderMode.PAGED) {
+                            // Paged mode is its own surface with its own engine. The scroll
+                            // reader is not mounted at all while this is up, so its physics
+                            // and its follow behaviour cannot be disturbed by pagination.
+                            PagedReader(
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                chapterPayload = payload,
+                                prevChapterPayload = prevChapterNeighbor,
+                                nextChapterPayload = nextChapterNeighbor,
+                                readerSettings = readerSettings,
+                                activeSentenceIndex = activeGlobalIdx,
+                                hasPrevChapter = uiState.currentChapterIndex > 0,
+                                hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
+                                chapterHighlights = chapterHighlights,
+                                anchoredTerms = editedTerms,
+                                enableSentenceTap = false,
+                                onSentenceTapped = { _ -> },
+                                onPrevChapterRequested = {
+                                    if (uiState.currentChapterIndex > 0) {
+                                        viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
                                     }
+                                },
+                                onNextChapterRequested = {
+                                    if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
+                                        val nextIdx = uiState.currentChapterIndex + 1
+                                        seamlessBannerTitle = uiState.chapters.getOrNull(nextIdx)
+                                            ?.title
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: "Chapter ${nextIdx + 1}"
+                                        viewModel.selectChapter(nextIdx)
+                                    } else if (!book.isFinished) {
+                                        showFinishBookDialog = true
+                                    }
+                                },
+                                onEndOfBookReached = {
+                                    if (uiState.currentChapterIndex >= uiState.chapters.lastIndex && !book.isFinished) {
+                                        showFinishBookDialog = true
+                                    }
+                                },
+                                onTextSelectedWithSentence = { selected, sentIdx ->
+                                    selectedWordForRule = selected.trim()
+                                    selectedSentenceForAction = sentIdx
+                                },
+                                onHighlightTapped = { id -> noteTargetId = id },
+                                onTextSelectedWithRect = { rectInfo ->
+                                    selectionRectInfo = rectInfo
+                                    if (rectInfo.text.isNotBlank()) {
+                                        selectedWordForRule = rectInfo.text.trim()
+                                    } else {
+                                        selectedWordForRule = ""
+                                        selectedSentenceForAction = -1
+                                    }
+                                },
+                                initialPageOnLoad = uiState.initialPageOnLoad,
+                                // Only when arriving from the other mode partway through the
+                                // chapter; a fresh open restores from its own saved position.
+                                initialProgressRatio = chapterProgressRatio
+                                    .takeIf { it > 0f && uiState.initialPageOnLoad == 0 },
+                                initialAnchorOnLoad = uiState.initialAnchorOnLoad,
+                                targetPageTrigger = targetPageTrigger,
+                                pageFlipTrigger = pageFlipTrigger,
+                                ratioJumpTrigger = scrollFractionTrigger,
+                                webActionTrigger = webActionTrigger,
+                                targetAnchorTrigger = targetAnchorTrigger,
+                                onPageStateChanged = { cur, tot ->
+                                    currentPage = cur
+                                    totalPages = tot
+                                },
+                                onProgressRatioChanged = { ratio ->
+                                    chapterProgressRatio = ratio
+                                },
+                                onCenterTapped = {
+                                    if (selectedWordForRule.isNotBlank()) {
+                                        clearTextSelection()
+                                    } else {
+                                        val hiding = showReaderChrome
+                                        if (!hiding && showAudioPlayerBar) {
+                                            showAudioPlayerBar = false
+                                        } else {
+                                            showReaderChrome = !showReaderChrome
+                                            if (hiding) showAudioPlayerBar = false
+                                        }
+                                    }
+                                },
+                                onExternalLinkClicked = { url -> pendingExternalUrl = url },
+                                onInternalLinkClicked = { rawHref ->
+                                    viewModel.navigateToInternalLink(rawHref) { anchor ->
+                                        targetAnchorTrigger = anchor to System.nanoTime()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            EpubWebView(
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                chapterPayload = payload,
+                                readerSettings = readerSettings,
+                                activeSentenceIndex = activeGlobalIdx,
+                                hasPrevChapter = uiState.currentChapterIndex > 0,
+                                hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
+                                chapterHighlights = chapterHighlights,
+                                enableSentenceTap = false,
+                                onSentenceTapped = { _ -> },
+                                onPullPrevChapter = {
+                                    followEnabled = false
+                                    if (uiState.currentChapterIndex > 0) {
+                                        // Pulling back has to land at the END of the previous
+                                        // chapter. This used to depend on paged mode, which is
+                                        // retired, so it always opened at the chapter's start.
+                                        viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
+                                    }
+                                },
+                                onPullNextChapter = {
+                                    followEnabled = false
+                                    if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
+                                        val nextIdx = uiState.currentChapterIndex + 1
+                                        // Name the chapter we are about to land in, from the
+                                        // list we already hold, so the bubble is correct on
+                                        // the first frame instead of after the chapter loads.
+                                        seamlessBannerTitle = uiState.chapters.getOrNull(nextIdx)
+                                            ?.title
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: "Chapter ${nextIdx + 1}"
+                                        viewModel.selectChapter(nextIdx)
+                                    } else if (!book.isFinished) {
+                                        showFinishBookDialog = true
+                                    }
+                                },
+                                onEndOfBookReached = {
+                                    if (uiState.currentChapterIndex >= uiState.chapters.lastIndex && !book.isFinished) {
+                                        showFinishBookDialog = true
+                                    }
+                                },
+                                // Handed back to the WebView once, on the first page load after a
+                                // configuration change; the WebView ignores it for later loads.
+                                initialScrollY = latestScrollY,
+                                scrollFractionTrigger = scrollFractionTrigger,
+                                onScrollFractionChanged = { fraction ->
+                                    chapterProgressRatio = fraction
+                                },
+                                followTrigger = followTrigger,
+                                followAnchorFraction = 0.4f,
+                                focusMode = followEnabled && isTtsPlayingThisBook,
+                                onUserScrollStarted = { followEnabled = false },
+                                onScrollChanged = { y -> latestScrollY = y },
+                                onTextSelectedWithSentence = { selected, sentIdx ->
+                                    selectedWordForRule = selected.trim()
+                                    selectedSentenceForAction = sentIdx
+                                },
+                                onHighlightTapped = { id -> noteTargetId = id },
+                                onTextSelectedWithRect = { rectInfo ->
+                                    selectionRectInfo = rectInfo
+                                    if (rectInfo.text.isNotBlank()) {
+                                        selectedWordForRule = rectInfo.text.trim()
+                                    } else {
+                                        selectedWordForRule = ""
+                                        selectedSentenceForAction = -1
+                                    }
+                                },
+                                initialPageOnLoad = uiState.initialPageOnLoad,
+                                initialAnchorOnLoad = uiState.initialAnchorOnLoad,
+                                targetPageTrigger = targetPageTrigger,
+                                pageFlipTrigger = pageFlipTrigger,
+                                webActionTrigger = webActionTrigger,
+                                targetAnchorTrigger = targetAnchorTrigger,
+                                onPageStateChanged = { cur, tot ->
+                                    currentPage = cur
+                                    totalPages = tot
+                                },
+                                onCenterTapped = {
+                                    if (selectedWordForRule.isNotBlank()) {
+                                        clearTextSelection()
+                                    } else {
+                                        // A centre tap always leaves the page clear: with the
+                                        // chrome hidden it dismisses the docked player, and
+                                        // with the chrome showing it hides the chrome and the
+                                        // player together.
+                                        val hiding = showReaderChrome
+                                        if (!hiding && showAudioPlayerBar) {
+                                            showAudioPlayerBar = false
+                                        } else {
+                                            showReaderChrome = !showReaderChrome
+                                            if (hiding) showAudioPlayerBar = false
+                                        }
+                                    }
+                                },
+                                onExternalLinkClicked = { url ->
+                                    pendingExternalUrl = url
+                                },
+                                onInternalLinkClicked = { rawHref ->
+                                    viewModel.navigateToInternalLink(rawHref) { anchor ->
+                                        targetAnchorTrigger = anchor to System.nanoTime()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                anchoredTerms = editedTerms,
+                                onPullProgress = { dir, progress ->
+                                    pullDirection = when (dir) {
+                                        ChapterPullDirection.NEXT -> 1
+                                        ChapterPullDirection.PREV -> -1
+                                        ChapterPullDirection.NONE -> 0
+                                    }
+                                    pullProgress = progress
+                                    if (progress >= 1f) pullCommitting = true
                                 }
-                            },
-                            onExternalLinkClicked = { url ->
-                                pendingExternalUrl = url
-                            },
-                            onInternalLinkClicked = { rawHref ->
-                                viewModel.navigateToInternalLink(rawHref) { anchor ->
-                                    targetAnchorTrigger = anchor to System.nanoTime()
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            anchoredTerms = editedTerms,
-                            onPullProgress = { dir, progress ->
-                                pullDirection = when (dir) {
-                                    ChapterPullDirection.NEXT -> 1
-                                    ChapterPullDirection.PREV -> -1
-                                    ChapterPullDirection.NONE -> 0
-                                }
-                                pullProgress = progress
-                                if (progress >= 1f) pullCommitting = true
-                            }
-                        )
+                            )
+                        }
                         SeamlessChapterTransitionBanner(
                             chapterTitle = seamlessBannerTitle,
                             modifier = Modifier

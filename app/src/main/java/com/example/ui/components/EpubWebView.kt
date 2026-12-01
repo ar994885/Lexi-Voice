@@ -144,6 +144,8 @@ private class LexiBookWebView(context: Context) : WebView(context) {
     var onPullStateChanged: ((ChapterPullDirection, Float) -> Unit)? = null
     var onPullTriggered: ((ChapterPullDirection) -> Unit)? = null
     var onScrollPositionChanged: ((Int) -> Unit)? = null
+    /** The same position as a 0..1 fraction of the chapter, for the mode switch. */
+    var onScrollFractionChanged: ((Float) -> Unit)? = null
     /** Fired once per gesture when the reader drags the page, so follow can yield (15.2). */
     var onUserScrollStarted: (() -> Unit)? = null
     private var userScrollReported = false
@@ -216,6 +218,12 @@ private class LexiBookWebView(context: Context) : WebView(context) {
         super.onScrollChanged(l, t, oldl, oldt)
         if (!isPagedMode && abs(t - oldt) > 24) {
             onScrollPositionChanged?.invoke(t)
+            // Same position, expressed as a share of what can actually scroll. Read from the
+            // view rather than from the page, so it needs no JS round trip.
+            val scrollable = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(0)
+            onScrollFractionChanged?.invoke(
+                if (scrollable > 0) (t.toFloat() / scrollable).coerceIn(0f, 1f) else 0f
+            )
         }
     }
 
@@ -423,6 +431,7 @@ private fun destroyWebViewSafely(wv: LexiBookWebView) {
     wv.onPullStateChanged = null
     wv.onPullTriggered = null
     wv.onScrollPositionChanged = null
+    wv.onScrollFractionChanged = null
     wv.onFlipPageRequested = null
     wv.onCenterTapped = null
     if (wv.isDestroyedOrDead) {
@@ -569,6 +578,18 @@ private class LexiWebJsBridge(
 }
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
+/**
+ * This WebView is a scroll renderer, and only that.
+ *
+ * Paged mode is a separate surface (PagedReader and paged-engine.js), so the legacy
+ * pagination that used to hang off `readingMode == PAGED` inside this file — horizontal
+ * page stepping in the touch handler, a recalc on size change, and the CSS block — is
+ * unreachable. It used to be unreachable because the preference layer forced every
+ * install to scroll; now it is unreachable by construction, so a caller that passes
+ * Paged settings here cannot wake it up and fight the real engine.
+ */
+private const val IN_WEBVIEW_PAGING_ENABLED = false
+
 fun EpubWebView(
     fileKey: String,
     isDirectPath: Boolean,
@@ -586,6 +607,10 @@ fun EpubWebView(
     onPullProgress: (ChapterPullDirection, Float) -> Unit = { _, _ -> },
     anchoredTerms: List<com.example.data.db.PronunciationRuleEntity> = emptyList(),
     onScrollChanged: (Int) -> Unit = {},
+    /** Reports the same position as a 0..1 fraction of the chapter, for the mode switch. */
+    onScrollFractionChanged: (Float) -> Unit = {},
+    /** Scroll to a 0..1 fraction of the chapter; the timestamp restarts the effect. */
+    scrollFractionTrigger: Pair<Float, Long>? = null,
     onTextSelectedWithSentence: (String, Int) -> Unit = { _, _ -> },
     onTextSelectedWithRect: (TextSelectionRectInfo) -> Unit = {},
     initialPageOnLoad: Int = 0,
@@ -629,7 +654,7 @@ fun EpubWebView(
     var consecutiveRendererFailures by remember { mutableIntStateOf(0) }
     var pullDir by remember { mutableStateOf(ChapterPullDirection.NONE) }
     var pullProgress by remember { mutableFloatStateOf(0f) }
-    val effectivePagedMode = !forceScrollMode && readerSettings.readingMode == ReaderMode.PAGED
+    val effectivePagedMode = IN_WEBVIEW_PAGING_ENABLED
     val latestEnableSentenceTap by rememberUpdatedState(enableSentenceTap)
     val latestOnSentenceTapped by rememberUpdatedState(onSentenceTapped)
     val latestOnPullPrev by rememberUpdatedState(onPullPrevChapter)
@@ -638,6 +663,7 @@ fun EpubWebView(
     val latestOnPullNext by rememberUpdatedState(onPullNextChapter)
     val latestOnEndOfBook by rememberUpdatedState(onEndOfBookReached)
     val latestOnScroll by rememberUpdatedState(onScrollChanged)
+    val latestOnScrollFraction by rememberUpdatedState(onScrollFractionChanged)
     val latestOnTextSelected by rememberUpdatedState(onTextSelectedWithSentence)
     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
@@ -736,7 +762,7 @@ runCatching {
 wv.evaluateJavascript(buildFontFaceInjectionScript(readerSettings.customFontName), null)
 wv.evaluateJavascript(buildThemeInjectionScript(readerSettings, forceScrollMode), null)
 wv.evaluateJavascript(buildUserCustomCssScript(readerSettings.customCss), null)
-val pagedFlag = if (!forceScrollMode && readerSettings.readingMode == ReaderMode.PAGED) "true" else "false"
+val pagedFlag = if (IN_WEBVIEW_PAGING_ENABLED) "true" else "false"
 wv.evaluateJavascript("window.__lexiPagedMode = $pagedFlag; window.lexiRecalcPagination && window.lexiRecalcPagination();", null)
 }
 }
@@ -815,6 +841,22 @@ wv.evaluateJavascript("window.lexiGoToPage && window.lexiGoToPage(${trigger.firs
             }
         }
     }
+    var lastHandledFractionTs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(scrollFractionTrigger, pageLoadedKey, isLifecycleResumed) {
+        val trigger = scrollFractionTrigger ?: return@LaunchedEffect
+        if (trigger.second == lastHandledFractionTs) return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+            lastHandledFractionTs = trigger.second
+            runCatching {
+                wv.evaluateJavascript(
+                    "window.lexiScrollToFraction && window.lexiScrollToFraction(${String.format(java.util.Locale.US, "%.4f", trigger.first.coerceIn(0f, 1f))});",
+                    null
+                )
+            }
+        }
+    }
+
     var lastHandledAnchorTs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(targetAnchorTrigger, pageLoadedKey, isLifecycleResumed) {
         val trigger = targetAnchorTrigger ?: return@LaunchedEffect
@@ -963,6 +1005,9 @@ ChapterPullDirection.NONE -> Unit
 onScrollPositionChanged = { y ->
 latestOnScroll(y)
 }
+onScrollFractionChanged = { fraction ->
+latestOnScrollFraction(fraction)
+}
 onFlipPageRequested = { delta ->
 if (!isDestroyedOrDead) {
 evaluateJavascript("window.lexiFlipPage && window.lexiFlipPage($delta);", null)
@@ -1087,7 +1132,7 @@ val anchoredJson = JSONArray().apply {
     }
 }
 val settingsNow = latestSettings
-val isPagedNow = !latestForceScroll && settingsNow.readingMode == ReaderMode.PAGED
+val isPagedNow = IN_WEBVIEW_PAGING_ENABLED
 view?.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName), null)
 view?.evaluateJavascript(buildThemeInjectionScript(settingsNow, latestForceScroll), null)
 view?.evaluateJavascript(buildUserCustomCssScript(settingsNow.customCss), null)
@@ -1300,7 +1345,7 @@ internal fun buildThemeInjectionScript(
     val lineHeight = String.format(Locale.US, "%.2f", settings.lineSpacing.coerceIn(1.0f, 2.2f))
     val paraSpacing = String.format(Locale.US, "%.2fem", settings.paragraphSpacingEm.coerceIn(0f, 2.0f))
     val marginPx = settings.horizontalMarginDp.coerceIn(8, 48)
-    val isPaged = !forceScrollMode && settings.readingMode == ReaderMode.PAGED
+    val isPaged = IN_WEBVIEW_PAGING_ENABLED
 
     val explicitFontStack: String? = when (settings.fontFamily) {
         ReaderFontFamily.ORIGINAL -> if (settings.usePublisherStyling) null else "LexiLiterata, Georgia, serif"
@@ -1526,6 +1571,21 @@ internal fun buildThemeInjectionScript(
           // A negative initial page means "the end of this chapter". Paged mode
           // understood that; scroll mode ignored it, so going back a chapter always
           // opened at its first line.
+          // Scroll to a 0..1 position inside the chapter. Used by the mode switch, which
+          // carries a reading position across in percentages because a page index and a
+          // pixel offset mean nothing to each other.
+          window.lexiScrollToFraction = function (fraction) {
+            try {
+              var f = Math.max(0, Math.min(1, Number(fraction) || 0));
+              var maxScroll = Math.max(
+                0,
+                (document.documentElement.scrollHeight || document.body.scrollHeight || 0)
+                  - (window.innerHeight || 0)
+              );
+              window.scrollTo(0, Math.round(maxScroll * f));
+            } catch (e) {}
+          };
+
           window.lexiScrollToEnd = function () {
             try {
               window.scrollTo(0, document.body.scrollHeight);

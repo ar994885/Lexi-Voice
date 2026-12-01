@@ -184,6 +184,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // The chapters either side of the one on screen, parsed ahead of time so a page turned
+    // past the end of a chapter lands on the neighbour's real first page instead of a blank
+    // sheet. Only Paged mode reads these; Continuous Flow never asks.
+    private val _prevChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
+    val prevChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _prevChapterNeighbor
+    private val _nextChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
+    val nextChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _nextChapterNeighbor
+    private var neighborPreloadJob: Job? = null
+
     private val _editedTerms = MutableStateFlow<List<com.example.data.db.PronunciationRuleEntity>>(emptyList())
     val editedTerms: StateFlow<List<com.example.data.db.PronunciationRuleEntity>> = _editedTerms
 
@@ -445,12 +454,47 @@ sentenceIndex = if (jumpSentence >= 0) jumpSentence else book.currentSentenceInd
 scrollOffset = book.scrollOffset,
 totalChapters = chapters.size
 )
+preloadNeighborChapters(book, chapters, targetChapterIdx)
 val ttsState = TtsStateHolder.state.value
 if (!ttsState.isPlaying || ttsState.bookId == book.id) {
 pushSessionToTts(book, chapters, targetChapterIdx, payload)
 }
 }
 }
+    /**
+     * Parses the previous and next chapters in the background. Cancelled on every chapter
+     * change so a fast flip through a table of contents does not parse the whole book.
+     */
+    private fun preloadNeighborChapters(
+        book: BookEntity,
+        chapters: List<EpubChapterSummary>,
+        centerChapterIndex: Int
+    ) {
+        neighborPreloadJob?.cancel()
+        neighborPreloadJob = viewModelScope.launch(Dispatchers.IO) {
+            val visualRules = runCatching {
+                app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
+            }.getOrDefault(emptyList())
+            fun payloadAt(index: Int): EpubParser.WebChapterPayload? {
+                if (index !in chapters.indices) return null
+                return runCatching {
+                    EpubParser.loadChapterForWebView(
+                        context = app,
+                        fileKey = book.fileKey,
+                        isDirectPath = book.isDirectPath,
+                        chapterIndex = index,
+                        chapterHref = chapters[index].href,
+                        chapterTitle = chapters[index].title,
+                        visualRules = visualRules,
+                        bookId = book.id
+                    )
+                }.getOrNull()
+            }
+            _prevChapterNeighbor.value = payloadAt(centerChapterIndex - 1)
+            _nextChapterNeighbor.value = payloadAt(centerChapterIndex + 1)
+        }
+    }
+
 fun selectChapter(
 chapterIndex: Int,
 startPlayingFromSentence: Int? = null,
@@ -493,6 +537,7 @@ scrollOffset = 0,
 totalChapters = current.chapters.size
 )
 pushSessionToTts(book, current.chapters, chapterIndex, payload)
+preloadNeighborChapters(book, current.chapters, chapterIndex)
 if (autoSpeakSentence != null) {
 TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
 putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, autoSpeakSentence)
