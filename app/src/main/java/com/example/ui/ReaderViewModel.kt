@@ -361,7 +361,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun openBook(bookId: Long) {
         observeEditedTerms(bookId)
         viewModelScope.launch {
-            _uiState.value = ReaderUiState(isLoading = true)
+            // Re-entering the reader runs this again (ReaderScreen's LaunchedEffect(bookId)),
+            // and wiping the state here nulls webChapterPayload — which drops the WebView out
+            // of the composition, rebuilds it and re-parses the chapter. That is the three
+            // "chapter load" lines the Phase 14B log showed per entry (Phase 15.4). Keep the
+            // chapter that is already on screen while the re-open runs; the payload that
+            // comes back is byte-identical, so the WebView sees the same content key and
+            // does not reload.
+            val previous = _uiState.value
+            _uiState.value = if (previous.book?.id == bookId && previous.webChapterPayload != null) {
+                previous.copy(isLoading = true)
+            } else {
+                ReaderUiState(isLoading = true)
+            }
             val book = libraryRepo.getBookById(bookId)
             if (book == null) {
                 _uiState.value = ReaderUiState(isLoading = false, errorMessage = "Book not found")
