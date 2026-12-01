@@ -108,6 +108,16 @@ class MultiEngineTtsPool(
                     ?: TextToSpeech.ERROR
                 if (status == TextToSpeech.SUCCESS && createdEngine != null) {
                     attachProgressListener(createdEngine)
+                    // An engine lists no voices until it has been given a language. This is
+                    // why only the primary engine's voices used to appear: every other engine
+                    // was initialised, asked for `voices`, and answered with an empty list.
+                    // Settings → Listening & voices does exactly this before it draws its list.
+                    runCatching { createdEngine.setLanguage(Locale.getDefault()) }
+                    runCatching {
+                        if (createdEngine.voices.isNullOrEmpty()) {
+                            createdEngine.setLanguage(Locale.US)
+                        }
+                    }
                     val resolvedKey = cleanPkg.ifEmpty {
                         runCatching { createdEngine.defaultEngine.orEmpty() }.getOrDefault("")
                     }

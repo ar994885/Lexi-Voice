@@ -10,6 +10,7 @@ import com.example.LexiVoiceApplication
 import com.example.audiobook.M4bPlaybackService
 import com.example.audiobook.SyncAlignmentSerializer
 import com.example.data.db.AudiobookEntity
+import com.example.attribution.CastNarrativeConfig
 import com.example.data.db.BookCharacterEntity
 import com.example.data.db.BookEntity
 import com.example.data.db.BookmarkEntity
@@ -196,6 +197,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val _nextChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
     val nextChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _nextChapterNeighbor
     private var neighborPreloadJob: Job? = null
+    private var scrollSaveJob: Job? = null
 
     /** The cast for the open book, newest first, for the Character Voices sheet. */
     val bookCharacters: StateFlow<List<BookCharacterEntity>> = _uiState
@@ -206,6 +208,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             else flowOf(emptyList())
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Narrator gender and first-person protagonist, for the cast sheet's setup section. */
+    private val _narrativeConfig = MutableStateFlow(CastNarrativeConfig())
+    val narrativeConfig: StateFlow<CastNarrativeConfig> = _narrativeConfig
 
     private val _isAnalyzingCast = MutableStateFlow(false)
     val isAnalyzingCast: StateFlow<Boolean> = _isAnalyzingCast
@@ -475,6 +481,7 @@ scrollOffset = book.scrollOffset,
 totalChapters = chapters.size
 )
 preloadNeighborChapters(book, chapters, targetChapterIdx)
+        refreshNarrativeConfig(bookId)
 val ttsState = TtsStateHolder.state.value
 if (!ttsState.isPlaying || ttsState.bookId == book.id) {
 pushSessionToTts(book, chapters, targetChapterIdx, payload)
@@ -697,6 +704,21 @@ fun flushPagedRatio(ratio: Float) {
     }
 }
 
+/**
+ * Saves the scroll position as the reader scrolls, debounced.
+ *
+ * Saving only on the way out was the reason a swipe-away lost the place: the process can be
+ * killed before a coroutine launched at ON_STOP ever runs. With this, the row is never more
+ * than half a second behind, so whatever ends the session the position is already written.
+ */
+fun saveScrollProgressDebounced(scrollOffset: Int) {
+    scrollSaveJob?.cancel()
+    scrollSaveJob = viewModelScope.launch {
+        kotlinx.coroutines.delay(500)
+        saveScrollProgress(scrollOffset)
+    }
+}
+
 fun saveScrollProgress(scrollOffset: Int) {
 val current = _uiState.value
 val book = current.book ?: return
@@ -899,6 +921,34 @@ customFontName = fontNameWithoutExt
                 }
                 is ChapterCastResult.Error -> _castingError.value = result.message
             }
+        }
+    }
+
+    /** Loads the saved setup for a book, so the sheet opens with what was chosen last time. */
+    fun refreshNarrativeConfig(bookId: Long) {
+        if (bookId <= 0L) return
+        viewModelScope.launch {
+            _narrativeConfig.value = app.characterVoiceRepository.getNarrativeConfig(bookId)
+        }
+    }
+
+    /**
+     * Saves the setup and asks playback to reload the cast, so a change of narrator gender
+     * takes effect without a second Analyze press.
+     */
+    fun saveNarrativeConfig(config: CastNarrativeConfig) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            app.characterVoiceRepository.saveNarrativeConfig(
+                bookId = bookId,
+                config = config,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag
+            )
+            _narrativeConfig.value = config
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
         }
     }
 

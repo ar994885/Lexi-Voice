@@ -248,6 +248,22 @@ fun ReaderScreen(
     // used to start the new composition at 0 and save that over the real position (9.3,
     // bug 5).
     var latestScrollY by rememberSaveable { mutableIntStateOf(0) }
+
+    // Cold open: the reader used to start every book at the chapter heading, because this
+    // offset began at 0 and nothing read the saved one back. Paged mode restored its place
+    // and scroll mode did not. Seed it once per book from the row, and only when the row's
+    // chapter is the chapter being shown — on a chapter change the stored offset belongs to
+    // the chapter the reader has already left.
+    var scrollOffsetSeeded by remember(uiState.book?.id) { mutableStateOf(false) }
+    LaunchedEffect(uiState.book?.id, uiState.currentChapterIndex) {
+        val book = uiState.book ?: return@LaunchedEffect
+        val sameChapterAsSaved = book.currentChapterIndex == uiState.currentChapterIndex
+        // First open of this book: adopt the saved offset when it belongs to this chapter.
+        // Every later chapter change resets it, so a save taken after the change cannot
+        // write the previous chapter's pixel offset against the new one.
+        latestScrollY = if (!scrollOffsetSeeded && sameChapterAsSaved) book.scrollOffset else 0
+        scrollOffsetSeeded = true
+    }
     // Reading position as a 0..1 share of the chapter. This is the only unit both readers
     // understand, so it is what carries the place across a mode switch. The pixel offset
     // above stays authoritative for Continuous Flow and for anything already saved.
@@ -305,6 +321,7 @@ fun ReaderScreen(
     // fine: the engine refuses a peel it has no page for.
     val bookCharacters by viewModel.bookCharacters.collectAsStateWithLifecycle()
     val isAnalyzingCast by viewModel.isAnalyzingCast.collectAsStateWithLifecycle()
+    val narrativeConfig by viewModel.narrativeConfig.collectAsStateWithLifecycle()
     val castingError by viewModel.castingError.collectAsStateWithLifecycle()
     var showCharacterCastSheet by remember { mutableStateOf(false) }
 
@@ -382,6 +399,21 @@ fun ReaderScreen(
         onDispose { FloatingOverlayController.setPlayerSurface("reader_docked_bar", false) }
     }
 
+    // Back is not the only way out. Swiping the app away never runs BackHandler, so the
+    // position was never written and the next cold open started at the top of the chapter.
+    // ON_STOP is the last callback a swipe reliably delivers.
+    val readerLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(readerLifecycleOwner, uiState.book?.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && uiState.book != null) {
+                viewModel.saveScrollProgress(latestScrollY)
+                viewModel.flushPagedRatio(chapterProgressRatio)
+            }
+        }
+        readerLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { readerLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(pullCommitting) {
         if (pullCommitting) {
             kotlinx.coroutines.delay(280)
@@ -401,6 +433,28 @@ fun ReaderScreen(
     // The bubble is time-boxed, not event-boxed: whatever sets a title, it goes
     // away 1.8 s later. Re-setting a title restarts the effect, so a fast pair of
     // transitions shows the latest chapter for a full hold instead of stacking.
+    // The bubble follows the chapter that is open, not the one requested: it fires when the
+    // payload for the new chapter arrives, so its title can never name a chapter the reader
+    // is not looking at. Forward moves only — going back needs no announcement, and the
+    // first chapter of a session is not a transition.
+    var lastAnnouncedChapter by rememberSaveable { mutableIntStateOf(-1) }
+    LaunchedEffect(uiState.currentChapterIndex, uiState.webChapterPayload) {
+        val payload = uiState.webChapterPayload ?: return@LaunchedEffect
+        val index = uiState.currentChapterIndex
+        if (lastAnnouncedChapter == -1) {
+            lastAnnouncedChapter = index
+            return@LaunchedEffect
+        }
+        if (index == lastAnnouncedChapter + 1 && payload.chapterIndex == index) {
+            seamlessBannerTitle = uiState.chapters.getOrNull(index)
+                ?.title
+                ?.takeIf { it.isNotBlank() }
+                ?: payload.chapterTitle.takeIf { it.isNotBlank() }
+                ?: "Chapter ${index + 1}"
+        }
+        lastAnnouncedChapter = index
+    }
+
     LaunchedEffect(seamlessBannerTitle) {
         if (!seamlessBannerTitle.isNullOrBlank()) {
             kotlinx.coroutines.delay(SeamlessChapterBannerHoldMs)
@@ -638,12 +692,7 @@ fun ReaderScreen(
                                 },
                                 onNextChapterRequested = {
                                     if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
-                                        val nextIdx = uiState.currentChapterIndex + 1
-                                        seamlessBannerTitle = uiState.chapters.getOrNull(nextIdx)
-                                            ?.title
-                                            ?.takeIf { it.isNotBlank() }
-                                            ?: "Chapter ${nextIdx + 1}"
-                                        viewModel.selectChapter(nextIdx)
+                                        viewModel.selectChapter(uiState.currentChapterIndex + 1)
                                     } else if (!book.isFinished) {
                                         showFinishBookDialog = true
                                     }
@@ -731,15 +780,10 @@ fun ReaderScreen(
                                 onPullNextChapter = {
                                     followEnabled = false
                                     if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
-                                        val nextIdx = uiState.currentChapterIndex + 1
-                                        // Name the chapter we are about to land in, from the
-                                        // list we already hold, so the bubble is correct on
-                                        // the first frame instead of after the chapter loads.
-                                        seamlessBannerTitle = uiState.chapters.getOrNull(nextIdx)
-                                            ?.title
-                                            ?.takeIf { it.isNotBlank() }
-                                            ?: "Chapter ${nextIdx + 1}"
-                                        viewModel.selectChapter(nextIdx)
+                                        // The bubble is raised by the effect below, once the
+                                        // chapter is actually open, so it cannot name a chapter
+                                        // that has not loaded yet.
+                                        viewModel.selectChapter(uiState.currentChapterIndex + 1)
                                     } else if (!book.isFinished) {
                                         showFinishBookDialog = true
                                     }
@@ -760,7 +804,13 @@ fun ReaderScreen(
                                 followAnchorFraction = 0.4f,
                                 focusMode = followEnabled && isTtsPlayingThisBook,
                                 onUserScrollStarted = { followEnabled = false },
-                                onScrollChanged = { y -> latestScrollY = y },
+                                onScrollChanged = { y ->
+                                    latestScrollY = y
+                                    // Written as the reader scrolls, not only on the way out:
+                                    // a swipe-away can kill the process before an exit-time
+                                    // save runs, which is why scroll mode reopened at the top.
+                                    viewModel.saveScrollProgressDebounced(y)
+                                },
                                 onTextSelectedWithSentence = { selected, sentIdx ->
                                     selectedWordForRule = selected.trim()
                                     selectedSentenceForAction = sentIdx
@@ -1471,6 +1521,8 @@ fun ReaderScreen(
             characters = bookCharacters,
             availableVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices },
             multiVoiceEnabled = ttsState.multiVoiceEnabled,
+            narrativeConfig = narrativeConfig,
+            onSaveNarrativeConfig = { viewModel.saveNarrativeConfig(it) },
             activeSpeakerName = ttsState.activeSpeakerName,
             isAnalyzing = isAnalyzingCast,
             errorMessage = castingError.orEmpty().ifBlank { ttsState.multiVoiceErrorMessage },

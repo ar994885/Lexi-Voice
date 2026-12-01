@@ -170,7 +170,10 @@ class TtsPlaybackService : Service() {
                     pitch = prefs.pitch,
                     selectedEnginePackage = prefs.enginePackage,
                     selectedVoiceName = prefs.voiceName,
-                    selectedLocaleTag = prefs.localeTag
+                    selectedLocaleTag = prefs.localeTag,
+                    // Read back, not just written. Without this the switch came up off on
+                    // every cold start and the sheet disagreed with what playback did.
+                    multiVoiceEnabled = prefs.multiVoiceEnabled
                 )
             }
             initTts(prefs.enginePackage.ifBlank { null })
@@ -474,9 +477,7 @@ class TtsPlaybackService : Service() {
                 // automatic assignment. The pool drops network-required voices on the way
                 // out, so nothing downstream has to know about them.
                 serviceScope.launch {
-                    val pool = multiEnginePool ?: MultiEngineTtsPool(applicationContext).also {
-                        multiEnginePool = it
-                    }
+                    val pool = pool()
                     val all = runCatching {
                         pool.discoverAllEnginesAndVoices(
                             primaryEngine = engine,
@@ -766,31 +767,54 @@ class TtsPlaybackService : Service() {
                 val effectivePitch = (post.pitch * (speaker?.pitchOffset ?: 1f)).coerceIn(0.5f, 2.0f)
 
                 currentUtteranceId = "utt_${UUID.randomUUID()}"
-                val pool = multiEnginePool
-                val spokeViaPool = pool?.speak(
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                }
+
+                // Same engine as the book's: speak on the service's own instance, so the
+                // listener that advances the sentence is the one already attached. Routing
+                // this through the pool attached a second listener to the same engine and
+                // fired two advances per sentence.
+                if (targetEngine.isBlank() || targetEngine == post.selectedEnginePackage) {
+                    val voice = if (targetVoice.isNotBlank()) {
+                        runCatching { engine.voices?.firstOrNull { it.name == targetVoice } }.getOrNull()
+                    } else null
+                    if (voice != null) {
+                        runCatching { engine.voice = voice }
+                    } else if (targetLocale.isNotBlank()) {
+                        runCatching { engine.language = Locale.forLanguageTag(targetLocale) }
+                    }
+                    engine.setSpeechRate(effectiveRate)
+                    engine.setPitch(effectivePitch)
+                    val ok = engine.speak(speakableText, TextToSpeech.QUEUE_FLUSH, params, currentUtteranceId) ==
+                        TextToSpeech.SUCCESS
+                    if (!ok) {
+                        reportMultiVoiceFailure("This character's voice could not start. Narration is paused.")
+                        pausePlayback()
+                    }
+                    updateMediaSessionAndNotification()
+                    return@launch
+                }
+
+                // A different engine: the pool speaks and its completion callback advances
+                // the sentence. If it cannot start, say so rather than quietly letting the
+                // narrator's voice stand in — a character sounding like someone else is
+                // harder to notice than silence.
+                val spoke = pool().speak(
                     text = speakableText,
                     enginePackage = targetEngine,
                     voiceName = targetVoice,
                     localeTag = targetLocale,
                     speechRate = effectiveRate,
                     pitch = effectivePitch,
-                    utteranceId = currentUtteranceId,
-                    fallbackEngine = engine
-                ) == true
-                if (spokeViaPool) {
-                    updateMediaSessionAndNotification()
-                    return@launch
+                    utteranceId = currentUtteranceId
+                )
+                if (!spoke) {
+                    reportMultiVoiceFailure(
+                        "The voice assigned to this character could not start. It may need its language data downloaded, or its engine may have been uninstalled. Narration is paused."
+                    )
+                    pausePlayback()
                 }
-                // Pool unavailable: the primary engine can still carry the character's
-                // offsets, so the narration does not drop out mid-chapter.
-                engine.setSpeechRate(effectiveRate)
-                engine.setPitch(effectivePitch)
-                val params = Bundle().apply {
-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-                }
-                val ok = engine.speak(speakableText, TextToSpeech.QUEUE_FLUSH, params, currentUtteranceId) ==
-                    TextToSpeech.SUCCESS
-                if (!ok) reportMultiVoiceFailure("This voice could not start. Falling back to the narrator.")
                 updateMediaSessionAndNotification()
                 return@launch
             }
@@ -845,6 +869,26 @@ class TtsPlaybackService : Service() {
         engine.setPitch(st.pitch)
         engine.speak(sampleText, TextToSpeech.QUEUE_FLUSH, params, currentUtteranceId)
     }
+
+    /**
+     * The pool, built once and always with its completion callbacks attached.
+     *
+     * Without them a line spoken through a second engine never reports back, so the sentence
+     * never advances and narration stops dead at the first character who speaks on another
+     * engine. The callbacks existed on the pool and were never passed.
+     */
+    private fun pool(): MultiEngineTtsPool =
+        multiEnginePool ?: MultiEngineTtsPool(
+            context = applicationContext,
+            onUtteranceDone = { id ->
+                if (id == currentUtteranceId) serviceScope.launch { handleSentenceFinished() }
+            },
+            onUtteranceError = { id, code ->
+                if (id == currentUtteranceId) {
+                    reportMultiVoiceFailure("The voice for this character failed to speak (error $code).")
+                }
+            }
+        ).also { multiEnginePool = it }
 
     private suspend fun handleSentenceFinished() {
         val st = TtsStateHolder.state.value
@@ -1132,7 +1176,7 @@ class TtsPlaybackService : Service() {
         cachedAssignments = loaded.first?.assignments.orEmpty()
         cachedCast = loaded.second
         if (multiEnginePool == null) {
-            multiEnginePool = MultiEngineTtsPool(context = applicationContext)
+            multiEnginePool = pool()
         }
         return true
     }
@@ -1156,7 +1200,7 @@ class TtsPlaybackService : Service() {
         rateOffset: Float
     ) {
         val state = TtsStateHolder.state.value
-        val pool = multiEnginePool ?: MultiEngineTtsPool(applicationContext).also { multiEnginePool = it }
+        val pool = pool()
         val sample = "This is how this character will sound."
         currentUtteranceId = "test_${UUID.randomUUID()}"
         val spoke = pool.speak(

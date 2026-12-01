@@ -1353,9 +1353,23 @@ class SpeakerAttributionEngine {
         for (m in CANDIDATE_PROPER_NAME_REGEX.findAll(narrativeText)) {
             val raw = m.groupValues[1]
             val clean = normalizeCandidateName(raw) ?: continue
+            // A capital letter at the start of a sentence says nothing about a name: "Along
+            // the road", "Gates of the city", "Hero of the age" all begin with a capital and
+            // none of them is a character. A single word is only a name candidate when it is
+            // capitalised mid-sentence; a multi-word phrase is fine either way, because the
+            // second capital is evidence on its own.
+            if (clean.split(' ').size == 1 && startsSentence(narrativeText, m.range.first)) continue
             results.add(clean)
         }
         return results
+    }
+
+    /** True when [index] is the first non-space character of the text or follows a sentence end. */
+    private fun startsSentence(text: String, index: Int): Boolean {
+        var i = index - 1
+        while (i >= 0 && text[i].isWhitespace()) i--
+        if (i < 0) return true
+        return text[i] in ".!?\u2026" || text[i] == '\n'
     }
 
     private fun recordNameEvidence(
@@ -1451,6 +1465,16 @@ class SpeakerAttributionEngine {
         val candidate = trimmedTokens.joinToString(" ")
         val lower = candidate.lowercase(Locale.ROOT)
         if (lower in NON_NAME_WORDS || lower in PRONOUN_SET || lower in SPEECH_VERBS_SET) return null
+        // Plurals of common nouns: "gates", "awakeners", "heroes". Collapsing the plural
+        // first means one entry in the list covers both forms.
+        if (lower.endsWith("s") && lower.length > 3) {
+            val singular = when {
+                lower.endsWith("ies") -> lower.dropLast(3) + "y"
+                lower.endsWith("es") -> lower.dropLast(2)
+                else -> lower.dropLast(1)
+            }
+            if (singular in NON_NAME_WORDS || lower.dropLast(1) in NON_NAME_WORDS) return null
+        }
         if (trimmedTokens.size == 1 && lower in HONORIFIC_ONLY_WORDS) return null
         if (!trimmedTokens.first()[0].isUpperCase()) return null
         return candidate
@@ -1657,7 +1681,34 @@ class SpeakerAttributionEngine {
             "heaven", "earth", "hell", "god", "gods", "sect", "clan", "empire",
             "kingdom", "palace", "temple", "hall", "pavilion", "peak", "mountain",
             "city", "town", "village", "forest", "river", "sea", "ocean",
-            "narrator", "listen", "wait", "stop", "look", "run", "help", "silence"
+            "narrator", "listen", "wait", "stop", "look", "run", "help", "silence",
+            // Words that were coming back as characters. Common nouns first, then the
+            // fantasy vocabulary a cultivation or litrpg novel throws around, then the
+            // prepositions and adverbs that only looked like names because they opened a
+            // sentence ("Along the road...", "Above them...").
+            "gate", "gates", "door", "doors", "wall", "walls", "floor", "ground",
+            "hero", "heroes", "villain", "awakener", "awakeners", "awakened", "awakening",
+            "system", "system's", "level", "levels", "skill", "skills", "quest", "quests",
+            "dungeon", "dungeons", "monster", "monsters", "beast", "beasts", "demon",
+            "demons", "spirit", "spirits", "sword", "blade", "weapon", "armor", "shield",
+            "cultivator", "cultivators", "disciple", "disciples", "master", "masters",
+            "elder", "elders", "senior", "junior", "sect", "sects", "clan", "clans",
+            "family", "families", "guard", "guards", "soldier", "soldiers", "captain",
+            "king", "kings", "queen", "prince", "princess", "lord", "lady", "sir", "madam",
+            "father", "mother", "brother", "sister", "son", "daughter", "child", "children",
+            "man", "men", "woman", "women", "boy", "girl", "person", "people", "crowd",
+            "voice", "voices", "eyes", "hand", "hands", "head", "face", "heart", "body",
+            "moment", "second", "minute", "hour", "day", "night", "morning", "evening",
+            "light", "dark", "darkness", "shadow", "shadows", "fire", "water", "wind",
+            "stone", "blood", "death", "life", "world", "sky", "stars", "moon", "sun",
+            "along", "above", "across", "after", "against", "around", "before", "behind",
+            "below", "beneath", "beside", "between", "beyond", "during", "inside",
+            "outside", "over", "under", "toward", "towards", "through", "within", "without",
+            "again", "almost", "already", "away", "back", "down", "even", "ever", "far",
+            "forward", "here", "however", "instead", "later", "meanwhile", "more", "most",
+            "much", "next", "once", "otherwise", "perhaps", "soon", "still", "such",
+            "though", "together", "until", "upon", "very", "while", "yet", "yes", "well",
+            "now", "today", "tomorrow", "yesterday", "suddenly", "finally", "somehow"
         )
 
         private val TWO_WORD_HONORIFICS = setOf(

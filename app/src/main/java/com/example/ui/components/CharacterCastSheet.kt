@@ -48,6 +48,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.attribution.CastNarrativeConfig
+import com.example.attribution.Gender
 import com.example.data.db.BookCharacterEntity
 import com.example.tts.CharacterVoiceCatalog
 import com.example.tts.TtsVoiceOption
@@ -75,7 +77,9 @@ fun CharacterCastSheet(
     activeSpeakerName: String = "",
     isAnalyzing: Boolean,
     errorMessage: String,
+    narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
     onToggleMultiVoice: (Boolean) -> Unit,
+    onSaveNarrativeConfig: (CastNarrativeConfig) -> Unit = {},
     onAnalyzeChapter: () -> Unit,
     onAutoReassignVoices: () -> Unit,
     onUpdateCharacter: (BookCharacterEntity) -> Unit,
@@ -159,6 +163,14 @@ fun CharacterCastSheet(
                         )
                     }
                 }
+            }
+
+            item {
+                NarrativeSetupSection(
+                    config = narrativeConfig,
+                    onSave = onSaveNarrativeConfig
+                )
+                HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
             }
 
             item {
@@ -273,6 +285,116 @@ fun CharacterCastSheet(
     }
 }
 
+/**
+ * Narrator and first-person setup.
+ *
+ * Two facts the engine cannot infer from the text and that change every attribution after
+ * them: who is telling the story, and — for a novel written as "I said" — which name that
+ * "I" belongs to. Without the second one, every first-person line is left to the narrator.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NarrativeSetupSection(
+    config: CastNarrativeConfig,
+    onSave: (CastNarrativeConfig) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var narratorGender by remember(config) { mutableStateOf(config.narratorGender) }
+    var protagonistName by remember(config) { mutableStateOf(config.firstPersonProtagonistName) }
+    var protagonistGender by remember(config) { mutableStateOf(config.firstPersonProtagonistGender) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("Narrator setup", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = if (protagonistName.isBlank()) {
+                        "Narrator voice, and the name behind a first-person \"I\""
+                    } else {
+                        "Narrator: ${narratorGender.name.lowercase()} · I is $protagonistName"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.testTag("narrator_setup_toggle")
+            ) { Text(if (expanded) "Hide" else "Set up") }
+        }
+
+        if (expanded) {
+            Text("Narrator voice", style = MaterialTheme.typography.labelLarge)
+            GenderChips(selected = narratorGender) { narratorGender = it }
+
+            Text("First-person protagonist (optional)", style = MaterialTheme.typography.labelLarge)
+            OutlinedTextField(
+                value = protagonistName,
+                onValueChange = { protagonistName = it },
+                singleLine = true,
+                label = { Text("Name used for \"I\"") },
+                placeholder = { Text("e.g. Wei Wuxian") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("narrator_protagonist_name")
+            )
+            if (protagonistName.isNotBlank()) {
+                GenderChips(selected = protagonistGender) { protagonistGender = it }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        onSave(
+                            config.copy(
+                                narratorGender = narratorGender,
+                                firstPersonProtagonistName = protagonistName.trim(),
+                                firstPersonProtagonistGender = if (protagonistName.isBlank()) {
+                                    Gender.UNKNOWN
+                                } else {
+                                    protagonistGender
+                                }
+                            )
+                        )
+                        expanded = false
+                    },
+                    modifier = Modifier.testTag("narrator_setup_save")
+                ) { Text("Save setup") }
+                TextButton(onClick = {
+                    narratorGender = config.narratorGender
+                    protagonistName = config.firstPersonProtagonistName
+                    protagonistGender = config.firstPersonProtagonistGender
+                    expanded = false
+                }) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GenderChips(selected: Gender, onSelect: (Gender) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(
+            Gender.MALE to "Male",
+            Gender.FEMALE to "Female",
+            Gender.NEUTRAL to "Neutral"
+        ).forEach { (value, label) ->
+            FilterChip(
+                selected = selected == value,
+                onClick = { onSelect(value) },
+                label = { Text(label) }
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CharacterCastRow(
@@ -365,27 +487,32 @@ private fun CharacterCastRow(
                 }
             }
 
+            // Speed, not pitch. Two voices from the same engine differ far more by rate than
+            // by pitch, and a rate offset is what a reader actually hears as "this one talks
+            // faster". The pitch offset is still honoured at playback and export; it is just
+            // no longer the slider offered here.
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Pitch",
+                        text = "Speed",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = String.format(Locale.US, "%.2fx", character.pitchOffset),
+                        text = String.format(Locale.US, "%.2fx", character.rateOffset),
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
                 Slider(
-                    value = character.pitchOffset.coerceIn(0.65f, 1.45f),
+                    value = character.rateOffset.coerceIn(0.70f, 1.40f),
                     onValueChange = { next ->
-                        onUpdate(character.copy(pitchOffset = next, isUserCustomized = true))
+                        onUpdate(character.copy(rateOffset = next, isUserCustomized = true))
                     },
-                    valueRange = 0.65f..1.45f
+                    valueRange = 0.70f..1.40f,
+                    modifier = Modifier.testTag("character_speed_${character.id}")
                 )
             }
         }
