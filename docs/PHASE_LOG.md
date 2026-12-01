@@ -814,6 +814,38 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   first, popup only as the no-permission fallback, screens registering their own transport —
   is the author's design and this patch only makes it compile.
 
+## Phase 15.6 — Paged mode remembers its place across restarts
+
+- **Cause.** `chapterProgressRatio` lived in `rememberSaveable`, which survives a rotation, a
+  mode switch and a chapter change inside a session but not a process death. Reopening a book
+  in Paged mode therefore started at the top of the chapter — "my page is lost when I come
+  back". Continuous Flow was unaffected: it restores from `scrollOffset`, which was always
+  persisted.
+- **Fix.** The paged place is persisted beside the scroll one, as the README for 0003
+  suggested: `BookEntity.pagedRatio` (0f..1f, `-1f` = never read in Paged mode), database
+  12 → 13 with an additive `ALTER TABLE books ADD COLUMN pagedRatio REAL NOT NULL DEFAULT
+  -1.0`, `BookDao.updatePagedRatio`, `LibraryRepository.updatePagedRatio`, and two writers in
+  `ReaderViewModel` — `savePagedRatio` (debounced 400 ms, so a fast flick does not put a
+  database write behind every page) and `flushPagedRatio` (immediate, for leaving the reader).
+- **Restore.** The `rememberSaveable` initialiser seeds from `book.pagedRatio`, behind two
+  guards: the book row's chapter must be the chapter on screen (on a chapter change the row is
+  stale and the new chapter must start at the top), and the mode must be PAGED (in Continuous
+  Flow the ratio is fed to the scroll surface through `scrollFractionTrigger`, so seeding it
+  there would be a jump to a place the reader never chose in that mode).
+- **What is written when.** Every paged page turn (debounced), a chapter change (0 for the new
+  chapter, immediately — so a TOC jump cannot leave the previous chapter's ratio attached to a
+  new chapter index), and both ways out of the reader (back button and the top-bar arrow),
+  where it is flushed beside `saveScrollProgress`.
+- **Checked.** Table name, column name, nullability and default match between the entity and
+  the migration; `exportSchema = false`, so no schema JSON to regenerate; every `BookEntity`
+  construction uses named arguments, so the new field cannot shift a positional one; six files
+  brace/paren balanced with literals stripped.
+- **Deliberately not done.** The ratio is not cleared when the reader switches to Continuous
+  Flow: it is the last *paged* place, and switching back is expected to return there. A book
+  that has never been read in Paged mode keeps `-1f` and starts at the top, which is the old
+  behaviour. `BackupSyncRepository` does not carry the ratio, so a restore from backup keeps
+  the scroll place and drops the paged one.
+
 ## Phase 15.7 — the paged engine's scroll callback was assigned to the parameter, not the view
 
 - **Cause, from the build.** Both flavours failed at `EpubWebView.kt:1008:1`, "'val' cannot be

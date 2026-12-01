@@ -261,6 +261,15 @@ class LibraryRepository(
         )
     }
 
+    /**
+     * Where Paged mode was left, 0f..1f. Written on its own, not through
+     * [updateReadingProgress], because a page turn must not touch the chapter, the sentence,
+     * the scroll offset or the progress percentage.
+     */
+    suspend fun updatePagedRatio(bookId: Long, ratio: Float) = withContext(Dispatchers.IO) {
+        bookDao.updatePagedRatio(bookId, ratio.coerceIn(0f, 1f))
+    }
+
     suspend fun updateBookShelf(bookId: Long, shelfId: Long) = withContext(Dispatchers.IO) {
         bookDao.updateBookShelf(bookId, shelfId)
     }

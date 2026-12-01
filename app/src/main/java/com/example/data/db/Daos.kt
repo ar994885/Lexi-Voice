@@ -147,6 +147,9 @@ interface BookDao {
         lastOpenedAt: Long
     )
 
+    @Query("UPDATE books SET pagedRatio = :ratio WHERE id = :bookId")
+    suspend fun updatePagedRatio(bookId: Long, ratio: Float)
+
     @Query("UPDATE books SET shelfId = :shelfId WHERE id = :bookId")
     suspend fun updateBookShelf(bookId: Long, shelfId: Long)
 

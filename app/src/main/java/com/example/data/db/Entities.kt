@@ -48,6 +48,13 @@ data class BookEntity(
     val currentChapterIndex: Int = 0,
     val currentSentenceIndex: Int = 0,
     val scrollOffset: Int = 0,
+    /**
+     * Where Paged mode was left in [currentChapterIndex], 0f..1f, or -1f when the book has
+     * never been read in Paged mode. The scroll reader keeps its own place in [scrollOffset];
+     * this is the paged surface's equivalent, so reopening a book in Paged mode no longer
+     * starts at the top of the chapter (Phase 15.6).
+     */
+    val pagedRatio: Float = -1f,
     val progressPercent: Float = 0f,
     val shelfId: Long = 0L,
     val isHidden: Boolean = false,

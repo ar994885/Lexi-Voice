@@ -251,7 +251,20 @@ fun ReaderScreen(
     // Reading position as a 0..1 share of the chapter. This is the only unit both readers
     // understand, so it is what carries the place across a mode switch. The pixel offset
     // above stays authoritative for Continuous Flow and for anything already saved.
-    var chapterProgressRatio by rememberSaveable(uiState.currentChapterIndex) { mutableFloatStateOf(0f) }
+    // Phase 15.6 — a cold open in Paged mode restores the saved place. The initialiser runs
+    // once per chapter key, so the guard matters twice: only seed when the book row's chapter
+    // is the chapter being shown (on a chapter change it is stale and the new chapter starts
+    // at the top), and only in Paged mode (in Continuous Flow the ratio would reach the scroll
+    // surface through scrollFractionTrigger below — a jump to a place never chosen there).
+    val savedPagedRatio = uiState.book?.pagedRatio ?: -1f
+    var chapterProgressRatio by rememberSaveable(uiState.currentChapterIndex) {
+        mutableFloatStateOf(
+            if (readerSettings.readingMode == ReaderMode.PAGED &&
+                savedPagedRatio in 0f..1f &&
+                uiState.book?.currentChapterIndex == uiState.currentChapterIndex
+            ) savedPagedRatio else 0f
+        )
+    }
     var scrollFractionTrigger by remember { mutableStateOf<Pair<Float, Long>?>(null) }
     // Phase 15.2 — following the spoken sentence. One flag drives both the scroll and the
     // dimming, so the page can never be following in one sense and not the other.
@@ -397,6 +410,7 @@ fun ReaderScreen(
 
     BackHandler {
         viewModel.saveScrollProgress(latestScrollY)
+        viewModel.flushPagedRatio(chapterProgressRatio)
         onBack()
     }
 
@@ -418,6 +432,13 @@ fun ReaderScreen(
     // The follow/stop rule (Phase 15.2): following is on while TTS reads this chapter in
     // the reader, off when playback stops, and re-armed by a chapter change. A manual
     // scroll turns it off until one of those happens.
+    // Phase 15.6 — a chapter change starts the ratio again at the top; write that straight
+    // away so a TOC jump cannot leave the previous chapter's ratio attached to the new index.
+    LaunchedEffect(uiState.currentChapterIndex) {
+        if (readerSettings.readingMode == ReaderMode.PAGED) {
+            viewModel.flushPagedRatio(chapterProgressRatio)
+        }
+    }
     LaunchedEffect(isTtsPlayingThisBook, ttsState.chapterIndex, uiState.currentChapterIndex) {
         followEnabled = isTtsPlayingThisBook && ttsState.chapterIndex == uiState.currentChapterIndex
     }
@@ -663,6 +684,7 @@ fun ReaderScreen(
                                 },
                                 onProgressRatioChanged = { ratio ->
                                     chapterProgressRatio = ratio
+                                    viewModel.savePagedRatio(ratio)
                                 },
                                 onCenterTapped = {
                                     if (selectedWordForRule.isNotBlank()) {
@@ -1005,6 +1027,7 @@ fun ReaderScreen(
                         IconButton(
                             onClick = {
                                 viewModel.saveScrollProgress(latestScrollY)
+                                viewModel.flushPagedRatio(chapterProgressRatio)
                                 onBack()
                             },
                             modifier = Modifier.testTag("reader_back_button")

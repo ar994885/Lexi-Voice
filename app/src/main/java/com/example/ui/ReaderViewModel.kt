@@ -673,6 +673,30 @@ onResult(result)
             TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_STOP)
         }
     }
+private var pagedRatioJob: kotlinx.coroutines.Job? = null
+
+/**
+ * Where Paged mode was left, 0f..1f (Phase 15.6). Debounced: a page turn is a write, and a
+ * fast flick would otherwise put a database write behind every page. [flushPagedRatio] is the
+ * version to call when the reader is being left.
+ */
+fun savePagedRatio(ratio: Float) {
+    val bookId = _uiState.value.book?.id ?: return
+    pagedRatioJob?.cancel()
+    pagedRatioJob = viewModelScope.launch {
+        kotlinx.coroutines.delay(400)
+        libraryRepo.updatePagedRatio(bookId, ratio)
+    }
+}
+
+fun flushPagedRatio(ratio: Float) {
+    val bookId = _uiState.value.book?.id ?: return
+    pagedRatioJob?.cancel()
+    pagedRatioJob = viewModelScope.launch {
+        libraryRepo.updatePagedRatio(bookId, ratio)
+    }
+}
+
 fun saveScrollProgress(scrollOffset: Int) {
 val current = _uiState.value
 val book = current.book ?: return

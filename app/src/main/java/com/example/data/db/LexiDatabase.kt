@@ -29,7 +29,7 @@ class LexiTypeConverters {
         BookCharacterEntity::class,
         ChapterSpeakerScriptEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 @TypeConverters(LexiTypeConverters::class)
@@ -236,6 +236,14 @@ abstract class LexiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // -1f means "never read in Paged mode". Additive, no backfill: an existing
+                // book keeps its scroll position and simply has no paged place to restore.
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `pagedRatio` REAL NOT NULL DEFAULT -1.0")
+            }
+        }
+
         fun getInstance(context: Context): LexiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -246,7 +254,7 @@ abstract class LexiDatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-                        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12
+                        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
                     )
                     .build()
                     .also { INSTANCE = it }
