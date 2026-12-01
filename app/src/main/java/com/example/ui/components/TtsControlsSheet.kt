@@ -940,20 +940,21 @@ fun InAppFloatingTtsPopup(
     onTapSentence: (FloatingOverlayState) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // userEnabled, not isVisible: the popup is an in-app surface, so the app being in
-    // front must not hide it (only the system bubble cares about that).
-    //
-    // And nothing to play means nothing to show: without this the popup mounted a
-    // placeholder card ("Open an EPUB or Audiobook to play") on every screen the mini bar
-    // does not cover — Book, all three wizards, the rules screen — and sat on top of their
-    // headers (Phase 10, bug 2). A paused session still resolves to a source, so pausing
-    // keeps the popup; only a stop takes it away.
+    // The original precedence, restored: the system bubble is the player whenever Android
+    // lets it draw, and this popup is the fallback for a device without that permission.
+    // With the permission granted the bubble floats over LexiVoice too, so mounting this
+    // one as well would put two players on the screen.
+    val context = LocalContext.current
+    if (Settings.canDrawOverlays(context)) return
+    // Nothing to play means nothing to show: without this the popup mounted a placeholder
+    // card ("Open an EPUB or Audiobook to play") on every screen and sat on their headers
+    // (Phase 10, bug 2). A paused session still resolves to a source, so pausing keeps the
+    // popup; only a stop takes it away.
     if (!overlayState.userEnabled) return
     if (overlayState.activeSource == UnifiedOverlaySource.NONE) return
-    val context = LocalContext.current
-    // No permission check: whether the system bubble may draw is the bubble's business.
-    // Inside the app this popup is the player surface on the screens the mini bar does not
-    // cover (S18), so the overlay permission must not decide whether the user sees it.
+    // One transport per screen: a screen drawing its own docked bar or full player holds
+    // this flag, and the fallback stays down while it does.
+    if (overlayState.playerSurfaceActive) return
 
     val resolvedColors = remember(overlayState.appearanceSettings) {
         OverlayStyleHelper.resolveColors(overlayState.appearanceSettings)
@@ -966,17 +967,18 @@ fun InAppFloatingTtsPopup(
     val secondaryIconColor = Color(resolvedColors.secondaryIconArgb)
 
     // Seeded from the controller, not from a constant: the position outlives this
-    // composition, so leaving the screen and coming back puts the popup where it was left
-    // (Phase 13, bug 3). The default is a small inset above the bottom bar, deliberately
-    // not the corner the docked mini bar occupies.
+    // composition, so leaving the screen and coming back puts the popup where it was left.
+    // The offsets are measured from the top-left of the screen, the way the original popup
+    // placed itself (24, 140), and not from a bottom-end anchor — an anchored popup lands on
+    // top of the docked mini bar, which is the one place it must never start.
     // A position saved in landscape can be off-screen in portrait, so it is clamped to the
-    // current bounds on the way in (Phase 13, bug 3).
+    // current bounds on the way in.
     val screenCfg = LocalConfiguration.current
     val screenDensity = LocalDensity.current
-    val maxOffsetX = with(screenDensity) { (screenCfg.screenWidthDp * 0.5f).dp.toPx() }
-    val maxOffsetY = with(screenDensity) { (screenCfg.screenHeightDp * 0.6f).dp.toPx() }
-    fun clampX(value: Float) = value.coerceIn(-maxOffsetX, 0f)
-    fun clampY(value: Float) = value.coerceIn(-maxOffsetY, 0f)
+    val maxOffsetX = with(screenDensity) { (screenCfg.screenWidthDp * 0.9f).dp.toPx() }
+    val maxOffsetY = with(screenDensity) { (screenCfg.screenHeightDp * 0.85f).dp.toPx() }
+    fun clampX(value: Float) = value.coerceIn(0f, maxOffsetX)
+    fun clampY(value: Float) = value.coerceIn(0f, maxOffsetY)
     var offsetX by remember {
         mutableFloatStateOf(clampX(FloatingOverlayController.popupOffset(false).first))
     }

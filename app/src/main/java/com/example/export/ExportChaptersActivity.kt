@@ -162,8 +162,7 @@ class ExportChaptersActivity : ComponentActivity() {
                     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
                     InAppFloatingTtsPopup(
                         overlayState = overlayState,
-                        onTapSentence = { /* the reader is the jump target; this wizard is not */ },
-                        modifier = Modifier.align(Alignment.BottomEnd)
+                        onTapSentence = { /* the reader is the jump target; this wizard is not */ }
                     )
                 }
             }

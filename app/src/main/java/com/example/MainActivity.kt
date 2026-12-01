@@ -395,13 +395,9 @@ private fun LexiVoiceAppRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
 
-    // The reader hides the system bubble while it is in front. Keyed on the route rather
-    // than on the reader's composable, so a rotation neither flashes the bubble nor
-    // touches the hide the user may have chosen themselves.
-    val readerIsFront: Boolean = currentRoute == Routes.READER
-    LaunchedEffect(readerIsFront) {
-        FloatingOverlayController.setReaderActive(readerIsFront)
-    }
+    // The reader no longer claims the bubble from here. It registers its own docked bar
+    // when that bar is actually on screen (see ReaderScreen), which is narrower than "the
+    // reader route is in front" — with the bar hidden there is nothing to defer to.
     // The system bubble belongs outside the app (S18). The activity's own lifecycle is
     // the honest signal for that: started = the app is in front, stopped = it is not.
     // The overlay's "in front" flag is a process fact (Phase 13, bug 2): this Activity and
@@ -412,9 +408,14 @@ private fun LexiVoiceAppRoot(
         var counted = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> if (!counted) {
-                    counted = true
-                    app.activityStarted()
+                Lifecycle.Event.ON_START -> {
+                    if (!counted) {
+                        counted = true
+                        app.activityStarted()
+                    }
+                    // The user may have granted the overlay permission in system settings
+                    // while we were away; pick it up now rather than on the next play.
+                    FloatingOverlayController.refreshOverlayPermission(activity)
                 }
                 Lifecycle.Event.ON_STOP -> if (counted) {
                     counted = false
@@ -748,39 +749,30 @@ private fun LexiVoiceAppRoot(
                 }
             }
 
-            // One player surface at a time (S18). The mini bar owns the screens it is
-            // mounted on; the reader and Quick Listen draw their own docked bars. What is
-            // left — Book, the wizards, the rules screen — keeps the floating popup, which
-            // no longer depends on the overlay permission.
-            // Ownership table, so the next screen added has an obvious home:
-            //   Library, Listen, Studio, Folders, Settings, Recent exports -> mini bar
-            //   Reader, Quick Listen                                         -> their docked bars
-            //   Audiobook player                                             -> its own full player
-            //   Book, Export edited book, Build from audio files, Rules      -> this popup
-            //   Create audiobook (separate Activity)                         -> its own surface (11A)
-            if (!showMiniBar &&
-                currentRoute != Routes.READER &&
-                currentRoute != Routes.PASTE_SPEAK &&
-                currentRoute != Routes.M4B_PLAYER
-            ) {
-                InAppFloatingTtsPopup(
-                    // Bottom-end, not a fixed offset: a hard-coded y could clear a header on
-                    // one screen size and sit on the transport row on another (11A, bug 4).
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = 96.dp),
-                    overlayState = overlayState,
-                    onTapSentence = { state ->
-                        executeJump(
-                            source = state.activeSource,
-                            bookId = state.bookId,
-                            audiobookId = state.audiobookId,
-                            chapterIndex = state.chapterIndex,
-                            sentenceIndex = state.sentenceIndex
-                        )
-                    }
-                )
-            }
+            // One rule, replacing the per-screen ownership table:
+            //
+            //   the system bubble is the player whenever Android lets it draw, and it draws
+            //   over LexiVoice as well as over other apps;
+            //   this popup is the fallback for a device without that permission;
+            //   either surface stands down only while a screen is drawing a transport of
+            //   its own (the reader's docked bar, Quick Listen's docked bar, the audiobook
+            //   player), which those screens register themselves.
+            //
+            // So the popup is mounted unconditionally and decides nothing about routes. Its
+            // position is its own remembered offset — never anchored to the bottom-end,
+            // where the mini bar sits.
+            InAppFloatingTtsPopup(
+                overlayState = overlayState,
+                onTapSentence = { state ->
+                    executeJump(
+                        source = state.activeSource,
+                        bookId = state.bookId,
+                        audiobookId = state.audiobookId,
+                        chapterIndex = state.chapterIndex,
+                        sentenceIndex = state.sentenceIndex
+                    )
+                }
+            )
         }
     }
 

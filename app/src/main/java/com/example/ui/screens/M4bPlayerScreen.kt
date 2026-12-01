@@ -78,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -133,6 +134,13 @@ fun M4bPlayerScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+
+    // The audiobook player is the whole screen; the floating bubble has nothing to add and
+    // would only cover the artwork.
+    DisposableEffect(Unit) {
+        FloatingOverlayController.setPlayerSurface("audiobook_player", true)
+        onDispose { FloatingOverlayController.setPlayerSurface("audiobook_player", false) }
+    }
     val app = context.applicationContext as LexiVoiceApplication
     val playerState by M4bPlayerStateHolder.state.collectAsStateWithLifecycle()
     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()

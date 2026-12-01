@@ -75,18 +75,24 @@ data class FloatingOverlayConfig(
     val isVisible: Boolean = false,
     val isTemporarilyHidden: Boolean = false,
     /**
-     * True while a screen that must not have the bubble over it (the reader) is in
-     * front. Kept separate from [isTemporarilyHidden] so that leaving such a screen
-     * cannot undo a hide the user chose for themselves.
+     * True while a screen that draws its own transport is on screen: the reader's docked
+     * bar, Quick Listen's docked bar, or the audiobook player. That is the only thing that
+     * hides the floating bubble — one player surface per screen, never two.
+     *
+     * This replaces the redesign's `readerActive` + `appInForeground` pair. Those two hid
+     * the bubble whenever the app was in front and then picked a different surface per
+     * screen; the original bubble floated over everything, the app included, and the only
+     * thing it ever deferred to was another transport already on the screen.
      */
-    val readerActive: Boolean = false,
+    val playerSurfaceActive: Boolean = false,
     /**
-     * True while LexiVoice itself is in front. The system bubble belongs outside the app
-     * (S18); inside it, the docked mini bar or the in-app popup is the player surface.
-     * Kept separate from [isTemporarilyHidden] so leaving the app cannot undo a hide the
-     * user chose for themselves.
+     * True while LexiVoice itself is in front. Bookkeeping only: the bubble is not hidden
+     * by it any more, because the original bubble was a system overlay that drew over its
+     * own app too.
      */
     val appInForeground: Boolean = false,
+    /** Whether Android currently allows the system bubble. Refreshed on app start. */
+    val overlayPermission: Boolean = false,
     val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE,
     /**
      * Where the in-app popup was left, in px from its anchor. Held here rather than in the
@@ -94,23 +100,28 @@ data class FloatingOverlayConfig(
      * used to remount at the default offset, which is the corner the docked mini bar
      * occupies, so it read as the same player jumping about (Phase 13, bug 3).
      */
-    val popupOffsetX: Float = 0f,
-    val popupOffsetY: Float = 0f,
+    val popupOffsetX: Float = 24f,
+    val popupOffsetY: Float = 140f,
     val popupMinimised: Boolean = false,
-    val popupBubbleOffsetX: Float = 0f,
-    val popupBubbleOffsetY: Float = 0f
+    val popupBubbleOffsetX: Float = 24f,
+    val popupBubbleOffsetY: Float = 220f
 )
 
 data class FloatingOverlayState(
     /**
      * What the user asked for, regardless of where they are: the overlay setting is on.
-     * In-app surfaces read this; [isVisible] additionally accounts for the app being in
-     * front, which is what the system bubble needs.
+     * In-app surfaces read this. [isVisible] additionally requires the service to be
+     * running and no other transport on the screen.
      */
     val userEnabled: Boolean = true,
     val isVisible: Boolean = false,
     val masterEnabled: Boolean = true,
     val isTemporarilyHidden: Boolean = false,
+    /**
+     * True while a screen is drawing its own transport. The in-app fallback popup reads
+     * this so it never sits on top of a docked bar or the full player.
+     */
+    val playerSurfaceActive: Boolean = false,
     val activeSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE,
     val isPlaying: Boolean = false,
     val displayText: String = "Tap Play to speak",
@@ -127,6 +138,8 @@ object FloatingOverlayController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val config = MutableStateFlow(FloatingOverlayConfig())
     private val appearanceFlow = MutableStateFlow(FloatingOverlaySettings())
+    /** Screens currently drawing their own transport; see [setPlayerSurface]. */
+    private val playerSurfaces = MutableStateFlow<Set<String>>(emptySet())
     private var prefsCollectorJob: Job? = null
     private var prefsRepoRef: PreferencesRepository? = null
     val state: StateFlow<FloatingOverlayState> = combine(
@@ -149,9 +162,10 @@ object FloatingOverlayController {
         // and the floating popup — read this, so they no longer depend on a second flag
         // that only the reader's sheet could set.
         val userEnabled = appearance.masterEnabled
-        // The system bubble additionally needs its service running (cfg.isVisible, started
-        // on playback) and the app out of the foreground, where the docked bar takes over.
-        val bubbleVisible = userEnabled && cfg.isVisible && !cfg.appInForeground
+        // The bubble needs the service running (cfg.isVisible, set on playback) and no other
+        // transport on the screen. Being in the foreground does not hide it: the original
+        // bubble drew over its own app, and that is the behaviour restored here.
+        val bubbleVisible = userEnabled && cfg.isVisible && !cfg.playerSurfaceActive
 
         when (resolvedSource) {
             UnifiedOverlaySource.AUDIOBOOK -> {
@@ -163,12 +177,10 @@ object FloatingOverlayController {
                     userEnabled = userEnabled,
                     isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
-                    // The reader's claim is only valid while the app is in front: leaving
-                    // the app from the reader does not change the route, so readerActive
-                    // stayed true and forced the overlay to stay collapsed outside the app
-                    // with no way to expand it (Phase 13, bug 1).
-                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
-                        (cfg.readerActive && cfg.appInForeground),
+                    // Only the user's own collapse hides it; a screen's transport is
+                    // handled by playerSurfaceActive, not by faking a collapse.
+                    isTemporarilyHidden = cfg.isTemporarilyHidden,
+                    playerSurfaceActive = cfg.playerSurfaceActive,
                     activeSource = UnifiedOverlaySource.AUDIOBOOK,
                     isPlaying = m4b.isPlaying,
                     displayText = text,
@@ -189,12 +201,10 @@ object FloatingOverlayController {
                     userEnabled = userEnabled,
                     isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
-                    // The reader's claim is only valid while the app is in front: leaving
-                    // the app from the reader does not change the route, so readerActive
-                    // stayed true and forced the overlay to stay collapsed outside the app
-                    // with no way to expand it (Phase 13, bug 1).
-                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
-                        (cfg.readerActive && cfg.appInForeground),
+                    // Only the user's own collapse hides it; a screen's transport is
+                    // handled by playerSurfaceActive, not by faking a collapse.
+                    isTemporarilyHidden = cfg.isTemporarilyHidden,
+                    playerSurfaceActive = cfg.playerSurfaceActive,
                     activeSource = UnifiedOverlaySource.TTS,
                     isPlaying = tts.isPlaying,
                     displayText = text,
@@ -210,12 +220,10 @@ object FloatingOverlayController {
                     userEnabled = userEnabled,
                     isVisible = bubbleVisible,
                     masterEnabled = appearance.masterEnabled,
-                    // The reader's claim is only valid while the app is in front: leaving
-                    // the app from the reader does not change the route, so readerActive
-                    // stayed true and forced the overlay to stay collapsed outside the app
-                    // with no way to expand it (Phase 13, bug 1).
-                    isTemporarilyHidden = cfg.isTemporarilyHidden ||
-                        (cfg.readerActive && cfg.appInForeground),
+                    // Only the user's own collapse hides it; a screen's transport is
+                    // handled by playerSurfaceActive, not by faking a collapse.
+                    isTemporarilyHidden = cfg.isTemporarilyHidden,
+                    playerSurfaceActive = cfg.playerSurfaceActive,
                     activeSource = UnifiedOverlaySource.NONE,
                     isPlaying = false,
                     displayText = "Open an EPUB or Audiobook to play",
@@ -259,8 +267,26 @@ object FloatingOverlayController {
      */
     fun onPlaybackStarted(context: Context) {
         if (!appearanceFlow.value.masterEnabled) return
-        if (!Settings.canDrawOverlays(context)) return
+        // No permission gate: the intent to show is independent of who can draw it. The
+        // system bubble needs the overlay permission, the in-app popup does not, and both
+        // read the same flag — so a device without the permission still gets a player.
+        refreshOverlayPermission(context)
         setVisibleInternal(context, true)
+    }
+
+    /**
+     * Keeps [FloatingOverlayConfig.overlayPermission] in step with Android. Called when the
+     * app comes to the front, so a permission granted in system settings takes effect on
+     * the way back instead of on the next play.
+     */
+    fun refreshOverlayPermission(context: Context) {
+        val granted = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+        if (config.value.overlayPermission == granted) return
+        config.update { it.copy(overlayPermission = granted) }
+        // Granted mid-session while something is playing: the system bubble is now allowed
+        // and should appear without waiting for the next play/pause cycle.
+        val playing = TtsStateHolder.state.value.isPlaying || M4bPlayerStateHolder.state.value.isPlaying
+        if (granted && playing) setVisibleInternal(context, true)
     }
 
     /** True when the user's switch is on but Android has not granted the overlay. */
@@ -312,7 +338,8 @@ object FloatingOverlayController {
         TtsStateHolder.updateState {
             it.copy(floatingPopupVisible = effective, floatingPopupTemporarilyHidden = false)
         }
-        if (Settings.canDrawOverlays(context)) {
+        refreshOverlayPermission(context)
+        if (config.value.overlayPermission) {
             val intent = Intent(context, FloatingOverlayService::class.java).setAction(
                 if (effective) FloatingOverlayService.ACTION_SHOW else FloatingOverlayService.ACTION_HIDE
             )
@@ -321,17 +348,27 @@ object FloatingOverlayController {
     }
 
     /**
-     * The reader's own claim on the bubble. ORed with the user's setting, so it can hide
-     * the bubble while reading without being able to show one the user hid.
+     * A screen's claim on the bubble, keyed so two screens in a navigation transition
+     * cannot clear each other's claim: each caller registers its own key and removes it
+     * when it leaves. While any key is held the bubble stays down, because that screen is
+     * already drawing a transport of its own.
      */
-    fun setReaderActive(active: Boolean) {
-        config.update { it.copy(readerActive = active) }
+    fun setPlayerSurface(key: String, active: Boolean) {
+        val next = if (active) {
+            playerSurfaces.value + key
+        } else {
+            playerSurfaces.value - key
+        }
+        if (next == playerSurfaces.value) return
+        playerSurfaces.value = next
+        config.update { it.copy(playerSurfaceActive = next.isNotEmpty()) }
     }
 
     /**
-     * The app's own claim on the bubble: hidden while LexiVoice is in front, drawn again
-     * as soon as it leaves. ORed into visibility the same way [setReaderActive] is, and
-     * only affects the system bubble — the in-app mini bar and popup read `userEnabled`.
+     * Whether LexiVoice is in front. Bookkeeping only since the bubble was restored to the
+     * original behaviour: it drew over its own app then, and it does so again, so this flag
+     * no longer hides anything. Kept because the activity counter is a useful process fact
+     * and because removing a public flag from a controller is a wider change than this one.
      */
     fun setAppActive(active: Boolean) {
         config.update { it.copy(appInForeground = active) }

@@ -40,6 +40,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
+import com.example.overlay.FloatingOverlayController
 import com.example.epub.EpubParser
 import com.example.export.ExportChaptersActivity
 import com.example.tts.TtsPlaybackService
@@ -73,6 +75,13 @@ fun PasteAndSpeakScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+
+    // Quick Listen always draws its docked TTS bar, so the floating bubble stands down for
+    // the whole time this screen is on top.
+    DisposableEffect(Unit) {
+        FloatingOverlayController.setPlayerSurface("quick_listen_docked_bar", true)
+        onDispose { FloatingOverlayController.setPlayerSurface("quick_listen_docked_bar", false) }
+    }
     val app = context.applicationContext as LexiVoiceApplication
     val prefsRepo = app.preferencesRepository
     val scope = rememberCoroutineScope()

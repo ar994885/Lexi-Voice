@@ -107,6 +107,7 @@ import com.example.export.ExportStateHolder
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsSourceType
 import com.example.tts.TtsStateHolder
+import com.example.overlay.FloatingOverlayController
 import com.example.ui.ReaderViewModel
 import com.example.ui.components.BookmarksAndHighlightsSheet
 import com.example.ui.components.ChapterPullDirection
@@ -340,6 +341,14 @@ fun ReaderScreen(
         onDispose {
             onRegisterVolumeKeyHandler(null)
         }
+    }
+
+    // The reader's docked bar is a transport of its own, so the floating bubble stands
+    // down for exactly as long as that bar is on screen. Hide the bar (the X, or the
+    // centre tap) and the bubble is free to come back.
+    DisposableEffect(showAudioPlayerBar) {
+        FloatingOverlayController.setPlayerSurface("reader_docked_bar", showAudioPlayerBar)
+        onDispose { FloatingOverlayController.setPlayerSurface("reader_docked_bar", false) }
     }
 
     LaunchedEffect(pullCommitting) {
