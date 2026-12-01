@@ -384,7 +384,7 @@ fun TtsDockedBar(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Return to Reader Appearance Bar"
+                            contentDescription = "Stop and close TTS player"
                         )
                     }
                 }

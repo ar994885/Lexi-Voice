@@ -955,7 +955,11 @@ fun ReaderScreen(
                     ttsState = ttsState,
                     onOpenControlsSheet = { showTtsSheet = true },
                     onPlayClick = triggerReadAloudAction,
-                    onCollapseToAppearance = { showAudioPlayerBar = false }
+                    onStopAndClose = {
+                        viewModel.stopTtsPlayback()
+                        followEnabled = false
+                        showAudioPlayerBar = false
+                    }
                 )
             } else {
                 ReaderAppearanceBottomBar(

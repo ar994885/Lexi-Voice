@@ -563,16 +563,39 @@ metadata = metadata
 onResult(result)
 }
 }
-fun playFromSentence(sentenceIndex: Int) {
-val current = _uiState.value
-val book = current.book ?: return
-val payload = current.webChapterPayload ?: return
-_uiState.value = current.copy(jumpHighlightSentenceIndex = -1)
-pushSessionToTts(book, current.chapters, current.currentChapterIndex, payload)
-TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
-putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, sentenceIndex)
-}
-}
+    fun playFromSentence(sentenceIndex: Int) {
+        val current = _uiState.value
+        val book = current.book ?: return
+        val payload = current.webChapterPayload ?: return
+        _uiState.value = current.copy(jumpHighlightSentenceIndex = -1)
+        pushSessionToTts(book, current.chapters, current.currentChapterIndex, payload)
+        TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
+            putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, sentenceIndex)
+        }
+    }
+
+    fun stopTtsPlayback() {
+        val current = _uiState.value
+        val tts = TtsStateHolder.state.value
+        val isThisBook = current.book != null &&
+            tts.sourceType == TtsSourceType.BOOK &&
+            tts.bookId == current.book.id
+        val updatedBook = if (isThisBook && current.book != null && tts.chapterIndex == current.currentChapterIndex) {
+            current.book.copy(
+                currentChapterIndex = tts.chapterIndex,
+                currentSentenceIndex = tts.sentenceIndex.coerceAtLeast(0)
+            )
+        } else {
+            current.book
+        }
+        _uiState.value = current.copy(
+            book = updatedBook,
+            jumpHighlightSentenceIndex = -1
+        )
+        if (tts.isActive || tts.sourceType != TtsSourceType.NONE) {
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_STOP)
+        }
+    }
 fun saveScrollProgress(scrollOffset: Int) {
 val current = _uiState.value
 val book = current.book ?: return

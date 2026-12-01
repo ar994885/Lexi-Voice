@@ -325,14 +325,14 @@ fun ReaderAudioPlayerDockedBar(
     ttsState: TtsPlaybackState,
     onOpenControlsSheet: () -> Unit,
     onPlayClick: () -> Unit,
-    onCollapseToAppearance: () -> Unit,
+    onStopAndClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     TtsDockedBar(
         ttsState = ttsState,
         onOpenControlsSheet = onOpenControlsSheet,
         onPlayClick = onPlayClick,
-        onClose = onCollapseToAppearance,
+        onClose = onStopAndClose,
         modifier = modifier.fillMaxWidth()
     )
 }
