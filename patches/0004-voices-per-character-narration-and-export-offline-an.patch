@@ -1,4 +1,4 @@
-From 638822b972a5de292f76b3da99c77d00dd5da700 Mon Sep 17 00:00:00 2001
+From 9ee34e753d56231acecd401cd9489b9eefc7d1bb Mon Sep 17 00:00:00 2001
 From: LexiVoice port <dev@lexivoice.local>
 Date: Tue, 1 Dec 2026 13:52:35 +0000
 Subject: [PATCH 4/4] voices: per-character narration and export, offline and

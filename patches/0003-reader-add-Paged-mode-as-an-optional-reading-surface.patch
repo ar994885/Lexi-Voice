@@ -1,4 +1,4 @@
-From fdf29e18bb6ce1f2266331a756c9999d70d35656 Mon Sep 17 00:00:00 2001
+From b984ea5827d5d32923129f56cd2850cdfa287485 Mon Sep 17 00:00:00 2001
 From: LexiVoice port <dev@lexivoice.local>
 Date: Tue, 1 Dec 2026 13:24:28 +0000
 Subject: [PATCH 3/4] reader: add Paged mode as an optional reading surface
@@ -1775,7 +1775,7 @@ index 132ff94..0766694 100644
  TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
  putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, autoSpeakSentence)
 diff --git a/app/src/main/java/com/example/ui/components/EpubWebView.kt b/app/src/main/java/com/example/ui/components/EpubWebView.kt
-index e7080ef..3cf6595 100644
+index e7080ef..330ced4 100644
 --- a/app/src/main/java/com/example/ui/components/EpubWebView.kt
 +++ b/app/src/main/java/com/example/ui/components/EpubWebView.kt
 @@ -144,6 +144,8 @@ private class LexiBookWebView(context: Context) : WebView(context) {
@@ -1808,10 +1808,10 @@ index e7080ef..3cf6595 100644
      wv.onFlipPageRequested = null
      wv.onCenterTapped = null
      if (wv.isDestroyedOrDead) {
-@@ -569,6 +578,18 @@ private class LexiWebJsBridge(
+@@ -567,6 +576,18 @@ private class LexiWebJsBridge(
+         onInternalLinkClickedCallback(url)
+     }
  }
- @SuppressLint("SetJavaScriptEnabled")
- @Composable
 +/**
 + * This WebView is a scroll renderer, and only that.
 + *
@@ -1824,9 +1824,9 @@ index e7080ef..3cf6595 100644
 + */
 +private const val IN_WEBVIEW_PAGING_ENABLED = false
 +
+ @SuppressLint("SetJavaScriptEnabled")
+ @Composable
  fun EpubWebView(
-     fileKey: String,
-     isDirectPath: Boolean,
 @@ -586,6 +607,10 @@ fun EpubWebView(
      onPullProgress: (ChapterPullDirection, Float) -> Unit = { _, _ -> },
      anchoredTerms: List<com.example.data.db.PronunciationRuleEntity> = emptyList(),
