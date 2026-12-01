@@ -1,0 +1,22 @@
+diff --git a/app/src/main/java/com/example/ui/components/EpubWebView.kt b/app/src/main/java/com/example/ui/components/EpubWebView.kt
+index 3cf6595..330ced4 100644
+--- a/app/src/main/java/com/example/ui/components/EpubWebView.kt
++++ b/app/src/main/java/com/example/ui/components/EpubWebView.kt
+@@ -576,8 +576,6 @@ private class LexiWebJsBridge(
+         onInternalLinkClickedCallback(url)
+     }
+ }
+-@SuppressLint("SetJavaScriptEnabled")
+-@Composable
+ /**
+  * This WebView is a scroll renderer, and only that.
+  *
+@@ -590,6 +588,8 @@ private class LexiWebJsBridge(
+  */
+ private const val IN_WEBVIEW_PAGING_ENABLED = false
+ 
++@SuppressLint("SetJavaScriptEnabled")
++@Composable
+ fun EpubWebView(
+     fileKey: String,
+     isDirectPath: Boolean,
