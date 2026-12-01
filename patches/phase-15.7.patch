@@ -1,0 +1,43 @@
+diff --git a/app/src/main/java/com/example/ui/components/EpubWebView.kt b/app/src/main/java/com/example/ui/components/EpubWebView.kt
+--- a/app/src/main/java/com/example/ui/components/EpubWebView.kt
++++ b/app/src/main/java/com/example/ui/components/EpubWebView.kt
+@@ -1005,7 +1005,10 @@ ChapterPullDirection.NONE -> Unit
+ onScrollPositionChanged = { y ->
+ latestOnScroll(y)
+ }
+-onScrollFractionChanged = { fraction ->
++// `this.` because the composable above takes a parameter of the same name: an
++// unqualified assignment binds to that parameter (a val) and the compiler rejects it.
++// onCenterTapped below is qualified for the same reason (Phase 15.7).
++this.onScrollFractionChanged = { fraction ->
+ latestOnScrollFraction(fraction)
+ }
+ onFlipPageRequested = { delta ->
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -813,3 +813,24 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+ - **Deliberately not done.** Nothing else in that patch was touched. Its behaviour — bubble
+   first, popup only as the no-permission fallback, screens registering their own transport —
+   is the author's design and this patch only makes it compile.
++
++## Phase 15.7 — the paged engine's scroll callback was assigned to the parameter, not the view
++
++- **Cause, from the build.** Both flavours failed at `EpubWebView.kt:1008:1`, "'val' cannot be
++  reassigned". 0003 added a composable parameter `onScrollFractionChanged: (Float) -> Unit`
++  and, in the same patch, wired the WebView's own callback inside the factory's `apply { }`
++  block with `onScrollFractionChanged = { fraction -> ... }`. Inside that block an unqualified
++  name binds to the enclosing parameter — a `val` — instead of the receiver's
++  `var onScrollFractionChanged`, so the assignment was rejected. The view's property was never
++  being wired at all: the compile error was the only reason it did not silently do nothing.
++- **Fix.** `this.onScrollFractionChanged = { ... }`, which is the pattern the file already uses
++  three lines below for `onCenterTapped` — the same collision, solved the same way when that
++  callback was added.
++- **Checked.** The parameter list and every assignment inside the `apply` block were compared
++  by name: `onScrollFractionChanged` is the only assignment whose name is also a parameter.
++  `onScrollPositionChanged`, `onPullStateChanged`, `onPullTriggered`, `onFlipPageRequested` and
++  the `*Callback` properties have no parameter of that name, and `wv.onScrollFractionChanged =
++  null` in the teardown path was already qualified.
++- **Deliberately not done.** The parameter and the property keep their names. Renaming either
++  would touch the reader's call site for no benefit, and the qualifier is what the file already
++  does for the neighbouring callback.
