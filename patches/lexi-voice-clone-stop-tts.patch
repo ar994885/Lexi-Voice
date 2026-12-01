@@ -1,0 +1,97 @@
+--- a/app/src/main/java/com/example/ui/ReaderViewModel.kt
++++ b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+@@ -563,16 +563,39 @@
+ onResult(result)
+ }
+ }
+-fun playFromSentence(sentenceIndex: Int) {
+-val current = _uiState.value
+-val book = current.book ?: return
+-val payload = current.webChapterPayload ?: return
+-_uiState.value = current.copy(jumpHighlightSentenceIndex = -1)
+-pushSessionToTts(book, current.chapters, current.currentChapterIndex, payload)
+-TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
+-putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, sentenceIndex)
+-}
+-}
++    fun playFromSentence(sentenceIndex: Int) {
++        val current = _uiState.value
++        val book = current.book ?: return
++        val payload = current.webChapterPayload ?: return
++        _uiState.value = current.copy(jumpHighlightSentenceIndex = -1)
++        pushSessionToTts(book, current.chapters, current.currentChapterIndex, payload)
++        TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
++            putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, sentenceIndex)
++        }
++    }
++
++    fun stopTtsPlayback() {
++        val current = _uiState.value
++        val tts = TtsStateHolder.state.value
++        val isThisBook = current.book != null &&
++            tts.sourceType == TtsSourceType.BOOK &&
++            tts.bookId == current.book.id
++        val updatedBook = if (isThisBook && current.book != null && tts.chapterIndex == current.currentChapterIndex) {
++            current.book.copy(
++                currentChapterIndex = tts.chapterIndex,
++                currentSentenceIndex = tts.sentenceIndex.coerceAtLeast(0)
++            )
++        } else {
++            current.book
++        }
++        _uiState.value = current.copy(
++            book = updatedBook,
++            jumpHighlightSentenceIndex = -1
++        )
++        if (tts.isActive || tts.sourceType != TtsSourceType.NONE) {
++            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_STOP)
++        }
++    }
+ fun saveScrollProgress(scrollOffset: Int) {
+ val current = _uiState.value
+ val book = current.book ?: return
+--- a/app/src/main/java/com/example/ui/components/ReaderAppearanceComponents.kt
++++ b/app/src/main/java/com/example/ui/components/ReaderAppearanceComponents.kt
+@@ -325,14 +325,14 @@
+     ttsState: TtsPlaybackState,
+     onOpenControlsSheet: () -> Unit,
+     onPlayClick: () -> Unit,
+-    onCollapseToAppearance: () -> Unit,
++    onStopAndClose: () -> Unit,
+     modifier: Modifier = Modifier
+ ) {
+     TtsDockedBar(
+         ttsState = ttsState,
+         onOpenControlsSheet = onOpenControlsSheet,
+         onPlayClick = onPlayClick,
+-        onClose = onCollapseToAppearance,
++        onClose = onStopAndClose,
+         modifier = modifier.fillMaxWidth()
+     )
+ }
+--- a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
++++ b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+@@ -384,7 +384,7 @@
+                     ) {
+                         Icon(
+                             imageVector = Icons.Default.Close,
+-                            contentDescription = "Return to Reader Appearance Bar"
++                            contentDescription = "Stop and close TTS player"
+                         )
+                     }
+                 }
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -955,7 +955,11 @@
+                     ttsState = ttsState,
+                     onOpenControlsSheet = { showTtsSheet = true },
+                     onPlayClick = triggerReadAloudAction,
+-                    onCollapseToAppearance = { showAudioPlayerBar = false }
++                    onStopAndClose = {
++                        viewModel.stopTtsPlayback()
++                        followEnabled = false
++                        showAudioPlayerBar = false
++                    }
+                 )
+             } else {
+                 ReaderAppearanceBottomBar(
