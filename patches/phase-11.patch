@@ -1,0 +1,12 @@
+diff --git a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+index 02bf61f..a01663d 100644
+--- a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+@@ -106,6 +106,7 @@ import com.example.data.repo.BackupSyncRepository
+ import com.example.export.EpubCheckRunner
+ import com.example.overlay.FloatingOverlayController
+ import com.example.overlay.OverlayStyleHelper
++import com.example.tts.TtsPlaybackService
+ import com.example.tts.TtsStateHolder
+ import com.example.ui.components.ReadingModeSection
+ import com.example.ui.components.TtsControlsModalSheet
