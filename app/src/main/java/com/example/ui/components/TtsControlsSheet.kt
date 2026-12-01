@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +58,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -107,6 +110,52 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
+// ---- speed / pitch on the docked bar (Phase 15.1) -------------------------------
+// Presets for the long-press cycle. Both lists stay inside the ranges the service
+// already clamps to (rate 0.5–3.0, pitch 0.5–2.0), so a long press can never send a
+// value the engine would silently drop.
+private val SPEED_PRESETS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+private val PITCH_PRESETS = listOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f)
+
+/** Next preset after [current], wrapping. A value that is not a preset starts at the first. */
+private fun nextPreset(current: Float, presets: List<Float>): Float {
+    val i = presets.indexOfFirst { kotlin.math.abs(it - current) < 0.01f }
+    return if (i < 0) presets.first() else presets[(i + 1) % presets.size]
+}
+
+/** "1.0" / "0.75" / "1.25" — two decimals at most, never a bare trailing dot. */
+private fun formatTtsValue(v: Float): String {
+    val s = String.format(Locale.US, "%.2f", v).trimEnd('0')
+    return if (s.endsWith('.')) s + "0" else s
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TtsValueChip(
+    label: String,
+    testTag: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
 @Composable
 fun TtsDockedBar(
     ttsState: TtsPlaybackState,
@@ -140,35 +189,138 @@ fun TtsDockedBar(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onOpenControlsSheet() }
-                ) {
+                val barContext = LocalContext.current
+                val barApp = barContext.applicationContext as LexiVoiceApplication
+                val barPrefs = barApp.preferencesRepository
+                val barScope = rememberCoroutineScope()
+                var showSpeedPopup by remember { mutableStateOf(false) }
+                var showPitchPopup by remember { mutableStateOf(false) }
+
+                // Same write path as the controls sheet: the service action changes the
+                // engine now, the prefs write makes it survive leaving the reader. No new
+                // preference keys (Phase 15.1).
+                val writeRate: (Float) -> Unit = { rate ->
+                    TtsPlaybackService.sendAction(barContext, TtsPlaybackService.ACTION_SET_RATE) {
+                        putExtra(TtsPlaybackService.EXTRA_FLOAT, rate)
+                    }
+                    barScope.launch { barPrefs.updateTtsSettings { it.copy(speechRate = rate) } }
+                }
+                val writePitch: (Float) -> Unit = { pitch ->
+                    TtsPlaybackService.sendAction(barContext, TtsPlaybackService.ACTION_SET_PITCH) {
+                        putExtra(TtsPlaybackService.EXTRA_FLOAT, pitch)
+                    }
+                    barScope.launch { barPrefs.updateTtsSettings { it.copy(pitch = pitch) } }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = ttsState.chapterTitle.ifBlank { ttsState.bookTitle.ifBlank { "Ready to Speak" } },
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        // The title keeps the tap-through to the controls sheet; the chips
+                        // sit outside this so a chip press cannot also open the sheet.
+                        modifier = Modifier.clickable { onOpenControlsSheet() }
                     )
-                    Text(
-                        text = buildString {
-                            append(String.format(Locale.US, "%.1fx", ttsState.speechRate))
-                            if (ttsState.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
-                                append(" • Sleep: Ch End")
-                            } else if (ttsState.sleepTimerMode == SleepTimerMode.MINUTES) {
-                                val mins = (ttsState.sleepRemainingMs / 60000L) + 1
-                                append(" • Sleep: ${mins}m")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            TtsValueChip(
+                                label = formatTtsValue(ttsState.speechRate) + "×",
+                                testTag = "tts_speed_chip",
+                                onClick = { showSpeedPopup = true },
+                                onLongClick = { writeRate(nextPreset(ttsState.speechRate, SPEED_PRESETS)) }
+                            )
+                            DropdownMenu(
+                                expanded = showSpeedPopup,
+                                onDismissRequest = { showSpeedPopup = false }
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .width(220.dp)
+                                        .padding(horizontal = 12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Speech rate", style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = formatTtsValue(ttsState.speechRate) + "×",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Slider(
+                                        value = ttsState.speechRate,
+                                        onValueChange = { writeRate(it) },
+                                        valueRange = 0.5f..3.0f,
+                                        modifier = Modifier.testTag("tts_speed_slider")
+                                    )
+                                }
                             }
-                            if (ttsState.selectedLocaleTag.isNotBlank()) {
-                                append(" • ${ttsState.selectedLocaleTag}")
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box {
+                            TtsValueChip(
+                                label = "Pitch " + formatTtsValue(ttsState.pitch),
+                                testTag = "tts_pitch_chip",
+                                onClick = { showPitchPopup = true },
+                                onLongClick = { writePitch(nextPreset(ttsState.pitch, PITCH_PRESETS)) }
+                            )
+                            DropdownMenu(
+                                expanded = showPitchPopup,
+                                onDismissRequest = { showPitchPopup = false }
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .width(220.dp)
+                                        .padding(horizontal = 12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Voice pitch", style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = formatTtsValue(ttsState.pitch),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Slider(
+                                        value = ttsState.pitch,
+                                        onValueChange = { writePitch(it) },
+                                        valueRange = 0.5f..2.0f,
+                                        // Not "tts_pitch_slider": the controls sheet already
+                                        // uses that tag for its own pitch slider, and renaming
+                                        // an existing tag is not allowed (Phase 15.1).
+                                        modifier = Modifier.testTag("tts_bar_pitch_slider")
+                                    )
+                                }
                             }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                        }
+                    }
+                    val caption = buildString {
+                        if (ttsState.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
+                            append("Sleep: Ch End")
+                        } else if (ttsState.sleepTimerMode == SleepTimerMode.MINUTES) {
+                            val mins = (ttsState.sleepRemainingMs / 60000L) + 1
+                            append("Sleep: ${mins}m")
+                        }
+                        if (ttsState.selectedLocaleTag.isNotBlank()) {
+                            if (isNotEmpty()) append(" • ")
+                            append(ttsState.selectedLocaleTag)
+                        }
+                    }
+                    if (caption.isNotEmpty()) {
+                        Text(
+                            text = caption,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 val ctx = LocalContext.current

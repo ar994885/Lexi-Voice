@@ -683,3 +683,66 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
   chapter-change flash, rotation, and `book.scrollOffset` being written and never read.
 - **Not covered.** If the user changes display size or density between sessions, the saved
   offset is in the old density; it will be off by the ratio of the two. Recorded, not fixed.
+
+## Phase 15.1 — speed and pitch on the TTS docked bar
+
+- **What changed.** `TtsDockedBar` no longer prints `1.0x • en-GB` as one line. Under the
+  title it now has two chips — `1.0×` and `Pitch 1.0` — and a caption line below them that
+  carries the locale and, when a timer is set, the sleep text in the same form as before.
+  Tapping a chip opens a small anchored popup with that value's slider; long-pressing it
+  cycles the presets (speed 0.75/1.0/1.25/1.5/1.75/2.0, pitch 0.8/0.9/1.0/1.1/1.2). Both
+  write through the existing `ACTION_SET_RATE` / `ACTION_SET_PITCH` plus
+  `preferencesRepository.updateTtsSettings` — the same pair the controls sheet uses. No new
+  preference keys, no change to `TtsPlaybackService` (frozen), no change to the call sites in
+  `ReaderAppearanceComponents.kt` or `PasteAndSpeakScreen.kt`.
+- **The title keeps its tap-through.** The whole left column used to be clickable to open the
+  controls sheet; it now is not, and the click sits on the title text alone. Without that, a
+  chip press would also open the sheet, because the chips live in the same column. The tune
+  icon is untouched and still the only route to engine, voice, language and sleep timer.
+- **One deliberate deviation — a tag name.** The brief asked for `tts_pitch_slider`, but the
+  controls sheet already uses that tag for its own pitch slider, and renaming an existing tag
+  is not allowed. The bar's popup slider is therefore `tts_bar_pitch_slider`; `tts_speed_chip`,
+  `tts_pitch_chip` and `tts_speed_slider` are as specified. Duplicate-tag scan unchanged, and
+  no existing tag was renamed.
+- **Deliberately not done.** The optional 40 dp cover thumbnail is not included: the bar has
+  no cover path in `TtsPlaybackState`, so it would need a repository read and an image load
+  inside a component whose call sites are outside this patch's file list. Not cheap enough to
+  risk in a patch that must compile first time. No chapter list, no second seek bar, as
+  instructed.
+
+## Phase 15.2 — the reader follows the sentence being read
+
+- **What it does.** While TTS reads the chapter on screen, the spoken sentence is held at
+  **40% of the viewport height** and the rest of the page recedes to 0.45 opacity. It is on
+  while playback runs, off when playback stops, and a manual scroll turns it off.
+- **The follow/stop rule, stated as a behaviour** (it is not a bug fix): *following is armed
+  when TTS is playing this book in this chapter, and re-armed by every chapter change;
+  a drag, a volume-key page turn or a pull-to-turn disarms it; pressing the Follow chip arms
+  it again and scrolls immediately; stopping TTS disarms it for good.* There is one flag
+  (`followEnabled`) behind both the scrolling and the dimming, so the page cannot follow in
+  one sense and not the other.
+- **§11.1 named changes in `EpubWebView.kt`** — all additive, none touching parsing,
+  segmentation, highlight spans or the chapter bookkeeping:
+  1. `scrollToSentence(sentenceIndex, anchorFraction = 0.4f)` — reads the span's rect and
+     scrolls so the sentence sits at that fraction of the viewport; no-op when the span is
+     missing, which is the case between a load and its first paint.
+  2. `setSentenceFocus(enabled, sentenceIndex)` — injects one `<style>` block and marks the
+     sentence's block ancestor. Dimming is applied to the `.lexi-s` spans, not to block
+     elements, because nested blocks would compound the opacity; **no font size and no line
+     height is changed**, since that reflows the page and is what makes a reader jump.
+  3. `onUserScrollStarted`, fired once per gesture from the existing scroll-mode `ACTION_MOVE`
+     when the drag passes the touch slop — a tap does not disarm following, a drag does.
+  4. Four new optional composable parameters (`followTrigger`, `followAnchorFraction`,
+     `focusMode`, `onUserScrollStarted`), all defaulted, so every other call site compiles
+     unchanged.
+- **One existing behaviour changed, deliberately.** The `activeSentenceIndex` effect used to
+  call `lexiHighlightSentence(idx, true)`, i.e. it painted the highlight *and* scrolled to it
+  with `block:'center'`. It now passes `false`. Two scrollers for one sentence advance would
+  fight each other; painting and moving are separate jobs from here on. The highlight itself
+  is unchanged.
+- **Debounce.** The follow target is set 120 ms after the last sentence change, so a fast
+  advance collapses into one scroll instead of a stack of them.
+- **Deliberately not done.** No left accent rule on the current paragraph (the brief makes it
+  conditional on testing). No change to the docked bar, the appearance bar or the More menu.
+  The reader still restores by pixel offset on entry (14C); following takes over only once
+  playback starts.

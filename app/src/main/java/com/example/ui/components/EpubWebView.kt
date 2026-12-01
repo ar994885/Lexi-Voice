@@ -144,6 +144,9 @@ private class LexiBookWebView(context: Context) : WebView(context) {
     var onPullStateChanged: ((ChapterPullDirection, Float) -> Unit)? = null
     var onPullTriggered: ((ChapterPullDirection) -> Unit)? = null
     var onScrollPositionChanged: ((Int) -> Unit)? = null
+    /** Fired once per gesture when the reader drags the page, so follow can yield (15.2). */
+    var onUserScrollStarted: (() -> Unit)? = null
+    private var userScrollReported = false
     var onFlipPageRequested: ((Int) -> Unit)? = null
     var onCenterTapped: (() -> Unit)? = null
 
@@ -214,6 +217,55 @@ private class LexiBookWebView(context: Context) : WebView(context) {
         if (!isPagedMode && abs(t - oldt) > 24) {
             onScrollPositionChanged?.invoke(t)
         }
+    }
+
+    /**
+     * Bring [sentenceIndex] to [anchorFraction] of the viewport, 0.4 = 40% from the top.
+     * Additive (§11.1 named change, Phase 15.2): it reads the span's rect and scrolls. It
+     * does not touch pagination, the highlight spans or the chapter bookkeeping, and it is
+     * a no-op when the span is missing — which is what happens between a load and its paint.
+     */
+    fun scrollToSentence(sentenceIndex: Int, anchorFraction: Float = 0.4f) {
+        if (sentenceIndex < 0 || isDestroyedOrDead) return
+        val fraction = anchorFraction.coerceIn(0f, 1f)
+        evaluateJavascript(
+            "(function(){" +
+                "var el=document.querySelector('.lexi-s[data-idx=\"$sentenceIndex\"]');" +
+                "if(!el)return;" +
+                "var r=el.getBoundingClientRect();" +
+                "var t=window.pageYOffset+r.top-(window.innerHeight*$fraction)+(r.height/2);" +
+                "if(t<0)t=0;" +
+                "window.scrollTo({top:t,behavior:'smooth'});" +
+                "})();",
+            null
+        )
+    }
+
+    /**
+     * Focus mode (Phase 15.2): the spoken sentence's paragraph stays at full opacity and
+     * everything else dims to 0.45. The dimming is applied to the `.lexi-s` spans, not to
+     * block elements — nested blocks would compound the opacity — and no font size or line
+     * height is touched, because that reflows the page and is what makes a reader jump.
+     */
+    fun setSentenceFocus(enabled: Boolean, sentenceIndex: Int) {
+        if (isDestroyedOrDead) return
+        evaluateJavascript(
+            "(function(){" +
+                "var st=document.getElementById('lexi-focus-style');" +
+                "if(!st){st=document.createElement('style');st.id='lexi-focus-style';" +
+                "st.textContent='body.lexi-focus-on .lexi-s{opacity:.45;transition:opacity .18s ease}'+" +
+                "'body.lexi-focus-on .lexi-focus-block .lexi-s{opacity:1}';" +
+                "(document.head||document.documentElement).appendChild(st);}" +
+                "var prev=document.querySelectorAll('.lexi-focus-block');" +
+                "for(var i=0;i<prev.length;i++){prev[i].classList.remove('lexi-focus-block');}" +
+                "if(!$enabled){document.body.classList.remove('lexi-focus-on');return;}" +
+                "var el=document.querySelector('.lexi-s[data-idx=\"$sentenceIndex\"]');" +
+                "if(el){var b=el.closest('p,h1,h2,h3,h4,h5,h6,li,blockquote,div');" +
+                "if(b){b.classList.add('lexi-focus-block');}}" +
+                "document.body.classList.add('lexi-focus-on');" +
+                "})();",
+            null
+        )
     }
 
     private fun pullProgressFor(pullPx: Float): Float {
@@ -293,9 +345,16 @@ private class LexiBookWebView(context: Context) : WebView(context) {
                 touchStartY = event.y
                 activePull = ChapterPullDirection.NONE
                 currentProgress = 0f
+                userScrollReported = false
             }
             MotionEvent.ACTION_MOVE -> {
                 val dy = event.y - touchStartY
+                // A drag, not a tap: the reader is taking the page, so follow yields once
+                // per gesture (Phase 15.2).
+                if (!userScrollReported && abs(dy) > touchSlop) {
+                    userScrollReported = true
+                    onUserScrollStarted?.invoke()
+                }
                 val maxScrollY = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(0)
                 val atTop = scrollY <= 3
                 val atBottom = scrollY >= (maxScrollY - 4).coerceAtLeast(0)
@@ -538,6 +597,12 @@ fun EpubWebView(
      * it, and nothing about parsing or scroll bookkeeping changes.
      */
     initialScrollY: Int = 0,
+    /** Phase 15.2: (sentenceIndex, nonce). A new nonce re-scrolls even to the same index. */
+    followTrigger: Pair<Int, Long>? = null,
+    followAnchorFraction: Float = 0.4f,
+    /** Phase 15.2: dim everything but the spoken sentence's paragraph. */
+    focusMode: Boolean = false,
+    onUserScrollStarted: () -> Unit = {},
     targetPageTrigger: Pair<Int, Long>? = null,
     pageFlipTrigger: Pair<Int, Long>? = null,
     webActionTrigger: Pair<String, Long>? = null,
@@ -586,6 +651,7 @@ fun EpubWebView(
     val latestInitialPage by rememberUpdatedState(initialPageOnLoad)
     val latestInitialAnchor by rememberUpdatedState(initialAnchorOnLoad)
     val latestInitialScrollY by rememberUpdatedState(initialScrollY)
+    val latestOnUserScrollStarted by rememberUpdatedState(onUserScrollStarted)
     // One application per composition: a pull-to-turn, a chapter change or a reload must
     // not re-apply an offset that belongs to the chapter the user has already left.
     val initialScrollApplied = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -689,10 +755,26 @@ if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) 
 val isActive = if (activeSentenceIndex >= 0) "true" else "false"
 runCatching {
 wv.evaluateJavascript(
-"window.__lexiTtsActive = $isActive; window.lexiHighlightSentence && window.lexiHighlightSentence($activeSentenceIndex, true);",
+// shouldScroll = false: painting the highlight and moving the page are two jobs
+// now. Follow moves the page (Phase 15.2); if this scrolled too, one sentence
+// advance would issue two competing scrolls.
+"window.__lexiTtsActive = $isActive; window.lexiHighlightSentence && window.lexiHighlightSentence($activeSentenceIndex, false);",
 null
 )
 }
+}
+}
+LaunchedEffect(followTrigger, pageLoadedKey, isLifecycleResumed) {
+val trigger = followTrigger ?: return@LaunchedEffect
+val wv = webViewRef ?: return@LaunchedEffect
+if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+wv.scrollToSentence(trigger.first, followAnchorFraction)
+}
+}
+LaunchedEffect(focusMode, activeSentenceIndex, pageLoadedKey, isLifecycleResumed) {
+val wv = webViewRef ?: return@LaunchedEffect
+if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+wv.setSentenceFocus(focusMode, activeSentenceIndex)
 }
 }
 LaunchedEffect(targetPageTrigger, pageLoadedKey, isLifecycleResumed) {
@@ -1087,6 +1169,7 @@ wv.hasPrevChapter = hasPrevChapter
 wv.hasNextChapter = hasNextChapter
 wv.isPagedMode = effectivePagedMode
 wv.setBackgroundColor(effectiveBgColor.toArgb())
+wv.onUserScrollStarted = { latestOnUserScrollStarted() }
 if (zipOpenCompleted && lastLoadedKey != contentKey && !wv.isDestroyedOrDead) {
 lastLoadedKey = contentKey
 pageLoadedKey = ""

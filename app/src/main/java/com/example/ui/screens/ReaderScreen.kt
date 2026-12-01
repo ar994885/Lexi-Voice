@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
@@ -237,6 +239,10 @@ fun ReaderScreen(
     // used to start the new composition at 0 and save that over the real position (9.3,
     // bug 5).
     var latestScrollY by rememberSaveable { mutableIntStateOf(0) }
+    // Phase 15.2 — following the spoken sentence. One flag drives both the scroll and the
+    // dimming, so the page can never be following in one sense and not the other.
+    var followEnabled by remember(bookId) { mutableStateOf(false) }
+    var followTrigger by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var showAudiobookAvailablePrompt by remember(bookId) { mutableStateOf(false) }
     var promptedAudiobookForSession by remember(bookId) { mutableStateOf(false) }
     var pendingTtsActionDuringExport by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -311,10 +317,12 @@ fun ReaderScreen(
             onRegisterVolumeKeyHandler { keyCode ->
                 when (keyCode) {
                     KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                        followEnabled = false
                         pageFlipTrigger = 1 to System.nanoTime()
                         true
                     }
                     KeyEvent.KEYCODE_VOLUME_UP -> {
+                        followEnabled = false
                         pageFlipTrigger = -1 to System.nanoTime()
                         true
                     }
@@ -355,6 +363,20 @@ fun ReaderScreen(
     val isTtsPlayingThisBook = ttsState.isActive &&
         ttsState.sourceType == TtsSourceType.BOOK &&
         ttsState.bookId == bookId
+
+    // The follow/stop rule (Phase 15.2): following is on while TTS reads this chapter in
+    // the reader, off when playback stops, and re-armed by a chapter change. A manual
+    // scroll turns it off until one of those happens.
+    LaunchedEffect(isTtsPlayingThisBook, ttsState.chapterIndex, uiState.currentChapterIndex) {
+        followEnabled = isTtsPlayingThisBook && ttsState.chapterIndex == uiState.currentChapterIndex
+    }
+    // Debounced: a fast sentence advance collapses into one scroll instead of a stack.
+    LaunchedEffect(ttsState.sentenceIndex, followEnabled, uiState.currentChapterIndex) {
+        if (followEnabled && isTtsPlayingThisBook && ttsState.chapterIndex == uiState.currentChapterIndex) {
+            kotlinx.coroutines.delay(120)
+            followTrigger = ttsState.sentenceIndex to System.nanoTime()
+        }
+    }
 
     // Coming back into a book that is already being read aloud should show the
     // player bar straight away instead of making the user hunt for the headphones
@@ -531,6 +553,7 @@ fun ReaderScreen(
                             enableSentenceTap = false,
                             onSentenceTapped = { _ -> },
                             onPullPrevChapter = {
+                                followEnabled = false
                                 if (uiState.currentChapterIndex > 0) {
                                     // Pulling back has to land at the END of the previous
                                     // chapter. This used to depend on paged mode, which is
@@ -539,6 +562,7 @@ fun ReaderScreen(
                                 }
                             },
                             onPullNextChapter = {
+                                followEnabled = false
                                 if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
                                     viewModel.selectChapter(uiState.currentChapterIndex + 1)
                                 } else if (!book.isFinished) {
@@ -553,6 +577,10 @@ fun ReaderScreen(
                             // Handed back to the WebView once, on the first page load after a
                             // configuration change; the WebView ignores it for later loads.
                             initialScrollY = latestScrollY,
+                            followTrigger = followTrigger,
+                            followAnchorFraction = 0.4f,
+                            focusMode = followEnabled && isTtsPlayingThisBook,
+                            onUserScrollStarted = { followEnabled = false },
                             onScrollChanged = { y -> latestScrollY = y },
                             onTextSelectedWithSentence = { selected, sentIdx ->
                                 selectedWordForRule = selected.trim()
@@ -897,6 +925,31 @@ fun ReaderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp)
         ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End
+            ) {
+            if (showAudioPlayerBar && isTtsPlayingThisBook && !followEnabled) {
+                // Follow yields to the user and offers itself back (Phase 15.2).
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = "Follow",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .testTag("reader_follow_chip")
+                            .clickable {
+                                followEnabled = true
+                                followTrigger = ttsState.sentenceIndex to System.nanoTime()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             if (showAudioPlayerBar) {
                 ReaderAudioPlayerDockedBar(
                     ttsState = ttsState,
@@ -919,6 +972,7 @@ fun ReaderScreen(
                     onReadAloudClick = { triggerReadAloudAction() },
                     onOpenMore = { showMoreMenu = true }
                 )
+            }
             }
         }
 
