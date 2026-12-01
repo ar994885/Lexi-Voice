@@ -1005,7 +1005,10 @@ ChapterPullDirection.NONE -> Unit
 onScrollPositionChanged = { y ->
 latestOnScroll(y)
 }
-onScrollFractionChanged = { fraction ->
+// `this.` because the composable above takes a parameter of the same name: an
+// unqualified assignment binds to that parameter (a val) and the compiler rejects it.
+// onCenterTapped below is qualified for the same reason (Phase 15.7).
+this.onScrollFractionChanged = { fraction ->
 latestOnScrollFraction(fraction)
 }
 onFlipPageRequested = { delta ->
