@@ -118,6 +118,8 @@ import com.example.ui.components.ReaderAppearanceBottomBar
 import com.example.ui.components.ReaderAudioPlayerDockedBar
 import com.example.ui.components.ReaderControlSheet
 import com.example.ui.components.ReaderMiscSheet
+import com.example.ui.components.SeamlessChapterBannerHoldMs
+import com.example.ui.components.SeamlessChapterTransitionBanner
 import com.example.ui.components.ReaderPullRing
 import com.example.ui.components.ReaderSettingsHubSheet
 import com.example.ui.components.ReaderSettingsPanel
@@ -192,6 +194,9 @@ fun ReaderScreen(
     var pullDirection by remember { mutableIntStateOf(0) }
     var pullProgress by remember { mutableFloatStateOf(0f) }
     var pullCommitting by remember { mutableStateOf(false) }
+    // Title of the chapter just crossed into, held for the bubble's lifetime.
+    // Null means no bubble; the timer below clears it back to null.
+    var seamlessBannerTitle by remember { mutableStateOf<String?>(null) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showReaderSettingsHub by remember { mutableStateOf(false) }
     var showReaderControlSheet by remember { mutableStateOf(false) }
@@ -341,6 +346,16 @@ fun ReaderScreen(
         if (pullCommitting) {
             kotlinx.coroutines.delay(280)
             pullCommitting = false
+        }
+    }
+
+    // The bubble is time-boxed, not event-boxed: whatever sets a title, it goes
+    // away 1.8 s later. Re-setting a title restarts the effect, so a fast pair of
+    // transitions shows the latest chapter for a full hold instead of stacking.
+    LaunchedEffect(seamlessBannerTitle) {
+        if (!seamlessBannerTitle.isNullOrBlank()) {
+            kotlinx.coroutines.delay(SeamlessChapterBannerHoldMs)
+            seamlessBannerTitle = null
         }
     }
 
@@ -564,7 +579,15 @@ fun ReaderScreen(
                             onPullNextChapter = {
                                 followEnabled = false
                                 if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
-                                    viewModel.selectChapter(uiState.currentChapterIndex + 1)
+                                    val nextIdx = uiState.currentChapterIndex + 1
+                                    // Name the chapter we are about to land in, from the
+                                    // list we already hold, so the bubble is correct on
+                                    // the first frame instead of after the chapter loads.
+                                    seamlessBannerTitle = uiState.chapters.getOrNull(nextIdx)
+                                        ?.title
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: "Chapter ${nextIdx + 1}"
+                                    viewModel.selectChapter(nextIdx)
                                 } else if (!book.isFinished) {
                                     showFinishBookDialog = true
                                 }
@@ -642,6 +665,12 @@ fun ReaderScreen(
                                 pullProgress = progress
                                 if (progress >= 1f) pullCommitting = true
                             }
+                        )
+                        SeamlessChapterTransitionBanner(
+                            chapterTitle = seamlessBannerTitle,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
                         )
                         ReaderPullRing(
                             direction = pullDirection,
