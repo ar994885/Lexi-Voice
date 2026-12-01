@@ -1,0 +1,710 @@
+diff --git a/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt b/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
+index 22ff855..84d100b 100644
+--- a/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
++++ b/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
+@@ -1353,11 +1353,25 @@ class SpeakerAttributionEngine {
+         for (m in CANDIDATE_PROPER_NAME_REGEX.findAll(narrativeText)) {
+             val raw = m.groupValues[1]
+             val clean = normalizeCandidateName(raw) ?: continue
++            // A capital letter at the start of a sentence says nothing about a name: "Along
++            // the road", "Gates of the city", "Hero of the age" all begin with a capital and
++            // none of them is a character. A single word is only a name candidate when it is
++            // capitalised mid-sentence; a multi-word phrase is fine either way, because the
++            // second capital is evidence on its own.
++            if (clean.split(' ').size == 1 && startsSentence(narrativeText, m.range.first)) continue
+             results.add(clean)
+         }
+         return results
+     }
+ 
++    /** True when [index] is the first non-space character of the text or follows a sentence end. */
++    private fun startsSentence(text: String, index: Int): Boolean {
++        var i = index - 1
++        while (i >= 0 && text[i].isWhitespace()) i--
++        if (i < 0) return true
++        return text[i] in ".!?\u2026" || text[i] == '\n'
++    }
++
+     private fun recordNameEvidence(
+         rawName: String,
+         contextSentenceOrParagraph: String,
+@@ -1451,6 +1465,16 @@ class SpeakerAttributionEngine {
+         val candidate = trimmedTokens.joinToString(" ")
+         val lower = candidate.lowercase(Locale.ROOT)
+         if (lower in NON_NAME_WORDS || lower in PRONOUN_SET || lower in SPEECH_VERBS_SET) return null
++        // Plurals of common nouns: "gates", "awakeners", "heroes". Collapsing the plural
++        // first means one entry in the list covers both forms.
++        if (lower.endsWith("s") && lower.length > 3) {
++            val singular = when {
++                lower.endsWith("ies") -> lower.dropLast(3) + "y"
++                lower.endsWith("es") -> lower.dropLast(2)
++                else -> lower.dropLast(1)
++            }
++            if (singular in NON_NAME_WORDS || lower.dropLast(1) in NON_NAME_WORDS) return null
++        }
+         if (trimmedTokens.size == 1 && lower in HONORIFIC_ONLY_WORDS) return null
+         if (!trimmedTokens.first()[0].isUpperCase()) return null
+         return candidate
+@@ -1657,7 +1681,34 @@ class SpeakerAttributionEngine {
+             "heaven", "earth", "hell", "god", "gods", "sect", "clan", "empire",
+             "kingdom", "palace", "temple", "hall", "pavilion", "peak", "mountain",
+             "city", "town", "village", "forest", "river", "sea", "ocean",
+-            "narrator", "listen", "wait", "stop", "look", "run", "help", "silence"
++            "narrator", "listen", "wait", "stop", "look", "run", "help", "silence",
++            // Words that were coming back as characters. Common nouns first, then the
++            // fantasy vocabulary a cultivation or litrpg novel throws around, then the
++            // prepositions and adverbs that only looked like names because they opened a
++            // sentence ("Along the road...", "Above them...").
++            "gate", "gates", "door", "doors", "wall", "walls", "floor", "ground",
++            "hero", "heroes", "villain", "awakener", "awakeners", "awakened", "awakening",
++            "system", "system's", "level", "levels", "skill", "skills", "quest", "quests",
++            "dungeon", "dungeons", "monster", "monsters", "beast", "beasts", "demon",
++            "demons", "spirit", "spirits", "sword", "blade", "weapon", "armor", "shield",
++            "cultivator", "cultivators", "disciple", "disciples", "master", "masters",
++            "elder", "elders", "senior", "junior", "sect", "sects", "clan", "clans",
++            "family", "families", "guard", "guards", "soldier", "soldiers", "captain",
++            "king", "kings", "queen", "prince", "princess", "lord", "lady", "sir", "madam",
++            "father", "mother", "brother", "sister", "son", "daughter", "child", "children",
++            "man", "men", "woman", "women", "boy", "girl", "person", "people", "crowd",
++            "voice", "voices", "eyes", "hand", "hands", "head", "face", "heart", "body",
++            "moment", "second", "minute", "hour", "day", "night", "morning", "evening",
++            "light", "dark", "darkness", "shadow", "shadows", "fire", "water", "wind",
++            "stone", "blood", "death", "life", "world", "sky", "stars", "moon", "sun",
++            "along", "above", "across", "after", "against", "around", "before", "behind",
++            "below", "beneath", "beside", "between", "beyond", "during", "inside",
++            "outside", "over", "under", "toward", "towards", "through", "within", "without",
++            "again", "almost", "already", "away", "back", "down", "even", "ever", "far",
++            "forward", "here", "however", "instead", "later", "meanwhile", "more", "most",
++            "much", "next", "once", "otherwise", "perhaps", "soon", "still", "such",
++            "though", "together", "until", "upon", "very", "while", "yet", "yes", "well",
++            "now", "today", "tomorrow", "yesterday", "suddenly", "finally", "somehow"
+         )
+ 
+         private val TWO_WORD_HONORIFICS = setOf(
+diff --git a/app/src/main/java/com/example/data/repo/BackupSyncRepository.kt b/app/src/main/java/com/example/data/repo/BackupSyncRepository.kt
+index bb383ec..dd89721 100644
+--- a/app/src/main/java/com/example/data/repo/BackupSyncRepository.kt
++++ b/app/src/main/java/com/example/data/repo/BackupSyncRepository.kt
+@@ -119,6 +119,10 @@ class BackupSyncRepository(
+                         put("chapterIndex", book.currentChapterIndex)
+                         put("sentenceIndex", book.currentSentenceIndex)
+                         put("scrollOffset", book.scrollOffset)
++                        // Paged mode keeps its place in its own field, so a backup taken
++                        // there has to carry it or the restore lands on the right chapter
++                        // and the wrong page.
++                        put("pagedRatio", book.pagedRatio.toDouble())
+                         put("progressPercent", book.progressPercent.toDouble())
+                         put("lastOpenedAt", book.lastOpenedAt)
+                         put("isFinished", book.isFinished)
+@@ -332,6 +336,12 @@ class BackupSyncRepository(
+                 progressPercent = backupPercent,
+                 lastOpenedAt = obj.optLong("lastOpenedAt", local.lastOpenedAt)
+             )
++            // Backups written before this field existed carry no value; -1f leaves the
++            // local position alone rather than resetting it.
++            val backupRatio = obj.optDouble("pagedRatio", -1.0).toFloat()
++            if (backupRatio in 0f..1f) {
++                database.bookDao().updatePagedRatio(bookId, backupRatio)
++            }
+             restoredReadingPositions++
+         }
+ 
+diff --git a/app/src/main/java/com/example/tts/MultiEngineTtsPool.kt b/app/src/main/java/com/example/tts/MultiEngineTtsPool.kt
+index 0ef686a..5ca9f3f 100644
+--- a/app/src/main/java/com/example/tts/MultiEngineTtsPool.kt
++++ b/app/src/main/java/com/example/tts/MultiEngineTtsPool.kt
+@@ -108,6 +108,16 @@ class MultiEngineTtsPool(
+                     ?: TextToSpeech.ERROR
+                 if (status == TextToSpeech.SUCCESS && createdEngine != null) {
+                     attachProgressListener(createdEngine)
++                    // An engine lists no voices until it has been given a language. This is
++                    // why only the primary engine's voices used to appear: every other engine
++                    // was initialised, asked for `voices`, and answered with an empty list.
++                    // Settings → Listening & voices does exactly this before it draws its list.
++                    runCatching { createdEngine.setLanguage(Locale.getDefault()) }
++                    runCatching {
++                        if (createdEngine.voices.isNullOrEmpty()) {
++                            createdEngine.setLanguage(Locale.US)
++                        }
++                    }
+                     val resolvedKey = cleanPkg.ifEmpty {
+                         runCatching { createdEngine.defaultEngine.orEmpty() }.getOrDefault("")
+                     }
+diff --git a/app/src/main/java/com/example/tts/TtsPlaybackService.kt b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+index 2f54177..9471733 100644
+--- a/app/src/main/java/com/example/tts/TtsPlaybackService.kt
++++ b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+@@ -170,7 +170,10 @@ class TtsPlaybackService : Service() {
+                     pitch = prefs.pitch,
+                     selectedEnginePackage = prefs.enginePackage,
+                     selectedVoiceName = prefs.voiceName,
+-                    selectedLocaleTag = prefs.localeTag
++                    selectedLocaleTag = prefs.localeTag,
++                    // Read back, not just written. Without this the switch came up off on
++                    // every cold start and the sheet disagreed with what playback did.
++                    multiVoiceEnabled = prefs.multiVoiceEnabled
+                 )
+             }
+             initTts(prefs.enginePackage.ifBlank { null })
+@@ -474,9 +477,7 @@ class TtsPlaybackService : Service() {
+                 // automatic assignment. The pool drops network-required voices on the way
+                 // out, so nothing downstream has to know about them.
+                 serviceScope.launch {
+-                    val pool = multiEnginePool ?: MultiEngineTtsPool(applicationContext).also {
+-                        multiEnginePool = it
+-                    }
++                    val pool = pool()
+                     val all = runCatching {
+                         pool.discoverAllEnginesAndVoices(
+                             primaryEngine = engine,
+@@ -766,31 +767,54 @@ class TtsPlaybackService : Service() {
+                 val effectivePitch = (post.pitch * (speaker?.pitchOffset ?: 1f)).coerceIn(0.5f, 2.0f)
+ 
+                 currentUtteranceId = "utt_${UUID.randomUUID()}"
+-                val pool = multiEnginePool
+-                val spokeViaPool = pool?.speak(
++                val params = Bundle().apply {
++                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
++                }
++
++                // Same engine as the book's: speak on the service's own instance, so the
++                // listener that advances the sentence is the one already attached. Routing
++                // this through the pool attached a second listener to the same engine and
++                // fired two advances per sentence.
++                if (targetEngine.isBlank() || targetEngine == post.selectedEnginePackage) {
++                    val voice = if (targetVoice.isNotBlank()) {
++                        runCatching { engine.voices?.firstOrNull { it.name == targetVoice } }.getOrNull()
++                    } else null
++                    if (voice != null) {
++                        runCatching { engine.voice = voice }
++                    } else if (targetLocale.isNotBlank()) {
++                        runCatching { engine.language = Locale.forLanguageTag(targetLocale) }
++                    }
++                    engine.setSpeechRate(effectiveRate)
++                    engine.setPitch(effectivePitch)
++                    val ok = engine.speak(speakableText, TextToSpeech.QUEUE_FLUSH, params, currentUtteranceId) ==
++                        TextToSpeech.SUCCESS
++                    if (!ok) {
++                        reportMultiVoiceFailure("This character's voice could not start. Narration is paused.")
++                        pausePlayback()
++                    }
++                    updateMediaSessionAndNotification()
++                    return@launch
++                }
++
++                // A different engine: the pool speaks and its completion callback advances
++                // the sentence. If it cannot start, say so rather than quietly letting the
++                // narrator's voice stand in — a character sounding like someone else is
++                // harder to notice than silence.
++                val spoke = pool().speak(
+                     text = speakableText,
+                     enginePackage = targetEngine,
+                     voiceName = targetVoice,
+                     localeTag = targetLocale,
+                     speechRate = effectiveRate,
+                     pitch = effectivePitch,
+-                    utteranceId = currentUtteranceId,
+-                    fallbackEngine = engine
+-                ) == true
+-                if (spokeViaPool) {
+-                    updateMediaSessionAndNotification()
+-                    return@launch
+-                }
+-                // Pool unavailable: the primary engine can still carry the character's
+-                // offsets, so the narration does not drop out mid-chapter.
+-                engine.setSpeechRate(effectiveRate)
+-                engine.setPitch(effectivePitch)
+-                val params = Bundle().apply {
+-                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
++                    utteranceId = currentUtteranceId
++                )
++                if (!spoke) {
++                    reportMultiVoiceFailure(
++                        "The voice assigned to this character could not start. It may need its language data downloaded, or its engine may have been uninstalled. Narration is paused."
++                    )
++                    pausePlayback()
+                 }
+-                val ok = engine.speak(speakableText, TextToSpeech.QUEUE_FLUSH, params, currentUtteranceId) ==
+-                    TextToSpeech.SUCCESS
+-                if (!ok) reportMultiVoiceFailure("This voice could not start. Falling back to the narrator.")
+                 updateMediaSessionAndNotification()
+                 return@launch
+             }
+@@ -846,6 +870,26 @@ class TtsPlaybackService : Service() {
+         engine.speak(sampleText, TextToSpeech.QUEUE_FLUSH, params, currentUtteranceId)
+     }
+ 
++    /**
++     * The pool, built once and always with its completion callbacks attached.
++     *
++     * Without them a line spoken through a second engine never reports back, so the sentence
++     * never advances and narration stops dead at the first character who speaks on another
++     * engine. The callbacks existed on the pool and were never passed.
++     */
++    private fun pool(): MultiEngineTtsPool =
++        multiEnginePool ?: MultiEngineTtsPool(
++            context = applicationContext,
++            onUtteranceDone = { id ->
++                if (id == currentUtteranceId) serviceScope.launch { handleSentenceFinished() }
++            },
++            onUtteranceError = { id, code ->
++                if (id == currentUtteranceId) {
++                    reportMultiVoiceFailure("The voice for this character failed to speak (error $code).")
++                }
++            }
++        ).also { multiEnginePool = it }
++
+     private suspend fun handleSentenceFinished() {
+         val st = TtsStateHolder.state.value
+         if (!st.isPlaying) return
+@@ -1132,7 +1176,7 @@ class TtsPlaybackService : Service() {
+         cachedAssignments = loaded.first?.assignments.orEmpty()
+         cachedCast = loaded.second
+         if (multiEnginePool == null) {
+-            multiEnginePool = MultiEngineTtsPool(context = applicationContext)
++            multiEnginePool = pool()
+         }
+         return true
+     }
+@@ -1156,7 +1200,7 @@ class TtsPlaybackService : Service() {
+         rateOffset: Float
+     ) {
+         val state = TtsStateHolder.state.value
+-        val pool = multiEnginePool ?: MultiEngineTtsPool(applicationContext).also { multiEnginePool = it }
++        val pool = pool()
+         val sample = "This is how this character will sound."
+         currentUtteranceId = "test_${UUID.randomUUID()}"
+         val spoke = pool.speak(
+diff --git a/app/src/main/java/com/example/ui/ReaderViewModel.kt b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+index b68f364..d589335 100644
+--- a/app/src/main/java/com/example/ui/ReaderViewModel.kt
++++ b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+@@ -10,6 +10,7 @@ import com.example.LexiVoiceApplication
+ import com.example.audiobook.M4bPlaybackService
+ import com.example.audiobook.SyncAlignmentSerializer
+ import com.example.data.db.AudiobookEntity
++import com.example.attribution.CastNarrativeConfig
+ import com.example.data.db.BookCharacterEntity
+ import com.example.data.db.BookEntity
+ import com.example.data.db.BookmarkEntity
+@@ -196,6 +197,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application)
+     private val _nextChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
+     val nextChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _nextChapterNeighbor
+     private var neighborPreloadJob: Job? = null
++    private var scrollSaveJob: Job? = null
+ 
+     /** The cast for the open book, newest first, for the Character Voices sheet. */
+     val bookCharacters: StateFlow<List<BookCharacterEntity>> = _uiState
+@@ -207,6 +209,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application)
+         }
+         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+ 
++    /** Narrator gender and first-person protagonist, for the cast sheet's setup section. */
++    private val _narrativeConfig = MutableStateFlow(CastNarrativeConfig())
++    val narrativeConfig: StateFlow<CastNarrativeConfig> = _narrativeConfig
++
+     private val _isAnalyzingCast = MutableStateFlow(false)
+     val isAnalyzingCast: StateFlow<Boolean> = _isAnalyzingCast
+ 
+@@ -475,6 +481,7 @@ scrollOffset = book.scrollOffset,
+ totalChapters = chapters.size
+ )
+ preloadNeighborChapters(book, chapters, targetChapterIdx)
++        refreshNarrativeConfig(bookId)
+ val ttsState = TtsStateHolder.state.value
+ if (!ttsState.isPlaying || ttsState.bookId == book.id) {
+ pushSessionToTts(book, chapters, targetChapterIdx, payload)
+@@ -697,6 +704,21 @@ fun flushPagedRatio(ratio: Float) {
+     }
+ }
+ 
++/**
++ * Saves the scroll position as the reader scrolls, debounced.
++ *
++ * Saving only on the way out was the reason a swipe-away lost the place: the process can be
++ * killed before a coroutine launched at ON_STOP ever runs. With this, the row is never more
++ * than half a second behind, so whatever ends the session the position is already written.
++ */
++fun saveScrollProgressDebounced(scrollOffset: Int) {
++    scrollSaveJob?.cancel()
++    scrollSaveJob = viewModelScope.launch {
++        kotlinx.coroutines.delay(500)
++        saveScrollProgress(scrollOffset)
++    }
++}
++
+ fun saveScrollProgress(scrollOffset: Int) {
+ val current = _uiState.value
+ val book = current.book ?: return
+@@ -902,6 +924,34 @@ customFontName = fontNameWithoutExt
+         }
+     }
+ 
++    /** Loads the saved setup for a book, so the sheet opens with what was chosen last time. */
++    fun refreshNarrativeConfig(bookId: Long) {
++        if (bookId <= 0L) return
++        viewModelScope.launch {
++            _narrativeConfig.value = app.characterVoiceRepository.getNarrativeConfig(bookId)
++        }
++    }
++
++    /**
++     * Saves the setup and asks playback to reload the cast, so a change of narrator gender
++     * takes effect without a second Analyze press.
++     */
++    fun saveNarrativeConfig(config: CastNarrativeConfig) {
++        val bookId = _uiState.value.book?.id ?: return
++        viewModelScope.launch {
++            val ttsState = TtsStateHolder.state.value
++            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
++            app.characterVoiceRepository.saveNarrativeConfig(
++                bookId = bookId,
++                config = config,
++                availableLocalVoices = allVoices,
++                localeTag = ttsState.selectedLocaleTag
++            )
++            _narrativeConfig.value = config
++            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
++        }
++    }
++
+     fun updateCharacter(character: BookCharacterEntity) {
+         viewModelScope.launch {
+             app.characterVoiceRepository.updateCharacter(character)
+diff --git a/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt b/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
+index f15f40a..3966c5f 100644
+--- a/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
++++ b/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
+@@ -48,6 +48,8 @@ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.testTag
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
++import com.example.attribution.CastNarrativeConfig
++import com.example.attribution.Gender
+ import com.example.data.db.BookCharacterEntity
+ import com.example.tts.CharacterVoiceCatalog
+ import com.example.tts.TtsVoiceOption
+@@ -75,7 +77,9 @@ fun CharacterCastSheet(
+     activeSpeakerName: String = "",
+     isAnalyzing: Boolean,
+     errorMessage: String,
++    narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
+     onToggleMultiVoice: (Boolean) -> Unit,
++    onSaveNarrativeConfig: (CastNarrativeConfig) -> Unit = {},
+     onAnalyzeChapter: () -> Unit,
+     onAutoReassignVoices: () -> Unit,
+     onUpdateCharacter: (BookCharacterEntity) -> Unit,
+@@ -161,6 +165,14 @@ fun CharacterCastSheet(
+                 }
+             }
+ 
++            item {
++                NarrativeSetupSection(
++                    config = narrativeConfig,
++                    onSave = onSaveNarrativeConfig
++                )
++                HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
++            }
++
+             item {
+                 Row(
+                     modifier = Modifier.fillMaxWidth(),
+@@ -273,6 +285,116 @@ fun CharacterCastSheet(
+     }
+ }
+ 
++/**
++ * Narrator and first-person setup.
++ *
++ * Two facts the engine cannot infer from the text and that change every attribution after
++ * them: who is telling the story, and — for a novel written as "I said" — which name that
++ * "I" belongs to. Without the second one, every first-person line is left to the narrator.
++ */
++@OptIn(ExperimentalLayoutApi::class)
++@Composable
++private fun NarrativeSetupSection(
++    config: CastNarrativeConfig,
++    onSave: (CastNarrativeConfig) -> Unit
++) {
++    var expanded by remember { mutableStateOf(false) }
++    var narratorGender by remember(config) { mutableStateOf(config.narratorGender) }
++    var protagonistName by remember(config) { mutableStateOf(config.firstPersonProtagonistName) }
++    var protagonistGender by remember(config) { mutableStateOf(config.firstPersonProtagonistGender) }
++
++    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
++        Row(
++            modifier = Modifier.fillMaxWidth(),
++            verticalAlignment = Alignment.CenterVertically,
++            horizontalArrangement = Arrangement.SpaceBetween
++        ) {
++            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
++                Text("Narrator setup", style = MaterialTheme.typography.titleSmall)
++                Text(
++                    text = if (protagonistName.isBlank()) {
++                        "Narrator voice, and the name behind a first-person \"I\""
++                    } else {
++                        "Narrator: ${narratorGender.name.lowercase()} · I is $protagonistName"
++                    },
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    maxLines = 2,
++                    overflow = TextOverflow.Ellipsis
++                )
++            }
++            TextButton(
++                onClick = { expanded = !expanded },
++                modifier = Modifier.testTag("narrator_setup_toggle")
++            ) { Text(if (expanded) "Hide" else "Set up") }
++        }
++
++        if (expanded) {
++            Text("Narrator voice", style = MaterialTheme.typography.labelLarge)
++            GenderChips(selected = narratorGender) { narratorGender = it }
++
++            Text("First-person protagonist (optional)", style = MaterialTheme.typography.labelLarge)
++            OutlinedTextField(
++                value = protagonistName,
++                onValueChange = { protagonistName = it },
++                singleLine = true,
++                label = { Text("Name used for \"I\"") },
++                placeholder = { Text("e.g. Wei Wuxian") },
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .testTag("narrator_protagonist_name")
++            )
++            if (protagonistName.isNotBlank()) {
++                GenderChips(selected = protagonistGender) { protagonistGender = it }
++            }
++
++            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                Button(
++                    onClick = {
++                        onSave(
++                            config.copy(
++                                narratorGender = narratorGender,
++                                firstPersonProtagonistName = protagonistName.trim(),
++                                firstPersonProtagonistGender = if (protagonistName.isBlank()) {
++                                    Gender.UNKNOWN
++                                } else {
++                                    protagonistGender
++                                }
++                            )
++                        )
++                        expanded = false
++                    },
++                    modifier = Modifier.testTag("narrator_setup_save")
++                ) { Text("Save setup") }
++                TextButton(onClick = {
++                    narratorGender = config.narratorGender
++                    protagonistName = config.firstPersonProtagonistName
++                    protagonistGender = config.firstPersonProtagonistGender
++                    expanded = false
++                }) { Text("Cancel") }
++            }
++        }
++    }
++}
++
++@OptIn(ExperimentalLayoutApi::class)
++@Composable
++private fun GenderChips(selected: Gender, onSelect: (Gender) -> Unit) {
++    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++        listOf(
++            Gender.MALE to "Male",
++            Gender.FEMALE to "Female",
++            Gender.NEUTRAL to "Neutral"
++        ).forEach { (value, label) ->
++            FilterChip(
++                selected = selected == value,
++                onClick = { onSelect(value) },
++                label = { Text(label) }
++            )
++        }
++    }
++}
++
+ @OptIn(ExperimentalLayoutApi::class)
+ @Composable
+ private fun CharacterCastRow(
+@@ -365,27 +487,32 @@ private fun CharacterCastRow(
+                 }
+             }
+ 
++            // Speed, not pitch. Two voices from the same engine differ far more by rate than
++            // by pitch, and a rate offset is what a reader actually hears as "this one talks
++            // faster". The pitch offset is still honoured at playback and export; it is just
++            // no longer the slider offered here.
+             Column {
+                 Row(
+                     modifier = Modifier.fillMaxWidth(),
+                     horizontalArrangement = Arrangement.SpaceBetween
+                 ) {
+                     Text(
+-                        text = "Pitch",
++                        text = "Speed",
+                         style = MaterialTheme.typography.labelSmall,
+                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                     )
+                     Text(
+-                        text = String.format(Locale.US, "%.2fx", character.pitchOffset),
++                        text = String.format(Locale.US, "%.2fx", character.rateOffset),
+                         style = MaterialTheme.typography.labelSmall
+                     )
+                 }
+                 Slider(
+-                    value = character.pitchOffset.coerceIn(0.65f, 1.45f),
++                    value = character.rateOffset.coerceIn(0.70f, 1.40f),
+                     onValueChange = { next ->
+-                        onUpdate(character.copy(pitchOffset = next, isUserCustomized = true))
++                        onUpdate(character.copy(rateOffset = next, isUserCustomized = true))
+                     },
+-                    valueRange = 0.65f..1.45f
++                    valueRange = 0.70f..1.40f,
++                    modifier = Modifier.testTag("character_speed_${character.id}")
+                 )
+             }
+         }
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index 6032f04..0952b1b 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -248,6 +248,22 @@ fun ReaderScreen(
+     // used to start the new composition at 0 and save that over the real position (9.3,
+     // bug 5).
+     var latestScrollY by rememberSaveable { mutableIntStateOf(0) }
++
++    // Cold open: the reader used to start every book at the chapter heading, because this
++    // offset began at 0 and nothing read the saved one back. Paged mode restored its place
++    // and scroll mode did not. Seed it once per book from the row, and only when the row's
++    // chapter is the chapter being shown — on a chapter change the stored offset belongs to
++    // the chapter the reader has already left.
++    var scrollOffsetSeeded by remember(uiState.book?.id) { mutableStateOf(false) }
++    LaunchedEffect(uiState.book?.id, uiState.currentChapterIndex) {
++        val book = uiState.book ?: return@LaunchedEffect
++        val sameChapterAsSaved = book.currentChapterIndex == uiState.currentChapterIndex
++        // First open of this book: adopt the saved offset when it belongs to this chapter.
++        // Every later chapter change resets it, so a save taken after the change cannot
++        // write the previous chapter's pixel offset against the new one.
++        latestScrollY = if (!scrollOffsetSeeded && sameChapterAsSaved) book.scrollOffset else 0
++        scrollOffsetSeeded = true
++    }
+     // Reading position as a 0..1 share of the chapter. This is the only unit both readers
+     // understand, so it is what carries the place across a mode switch. The pixel offset
+     // above stays authoritative for Continuous Flow and for anything already saved.
+@@ -305,6 +321,7 @@ fun ReaderScreen(
+     // fine: the engine refuses a peel it has no page for.
+     val bookCharacters by viewModel.bookCharacters.collectAsStateWithLifecycle()
+     val isAnalyzingCast by viewModel.isAnalyzingCast.collectAsStateWithLifecycle()
++    val narrativeConfig by viewModel.narrativeConfig.collectAsStateWithLifecycle()
+     val castingError by viewModel.castingError.collectAsStateWithLifecycle()
+     var showCharacterCastSheet by remember { mutableStateOf(false) }
+ 
+@@ -382,6 +399,21 @@ fun ReaderScreen(
+         onDispose { FloatingOverlayController.setPlayerSurface("reader_docked_bar", false) }
+     }
+ 
++    // Back is not the only way out. Swiping the app away never runs BackHandler, so the
++    // position was never written and the next cold open started at the top of the chapter.
++    // ON_STOP is the last callback a swipe reliably delivers.
++    val readerLifecycleOwner = LocalLifecycleOwner.current
++    DisposableEffect(readerLifecycleOwner, uiState.book?.id) {
++        val observer = LifecycleEventObserver { _, event ->
++            if (event == Lifecycle.Event.ON_STOP && uiState.book != null) {
++                viewModel.saveScrollProgress(latestScrollY)
++                viewModel.flushPagedRatio(chapterProgressRatio)
++            }
++        }
++        readerLifecycleOwner.lifecycle.addObserver(observer)
++        onDispose { readerLifecycleOwner.lifecycle.removeObserver(observer) }
++    }
++
+     LaunchedEffect(pullCommitting) {
+         if (pullCommitting) {
+             kotlinx.coroutines.delay(280)
+@@ -401,6 +433,28 @@ fun ReaderScreen(
+     // The bubble is time-boxed, not event-boxed: whatever sets a title, it goes
+     // away 1.8 s later. Re-setting a title restarts the effect, so a fast pair of
+     // transitions shows the latest chapter for a full hold instead of stacking.
++    // The bubble follows the chapter that is open, not the one requested: it fires when the
++    // payload for the new chapter arrives, so its title can never name a chapter the reader
++    // is not looking at. Forward moves only — going back needs no announcement, and the
++    // first chapter of a session is not a transition.
++    var lastAnnouncedChapter by rememberSaveable { mutableIntStateOf(-1) }
++    LaunchedEffect(uiState.currentChapterIndex, uiState.webChapterPayload) {
++        val payload = uiState.webChapterPayload ?: return@LaunchedEffect
++        val index = uiState.currentChapterIndex
++        if (lastAnnouncedChapter == -1) {
++            lastAnnouncedChapter = index
++            return@LaunchedEffect
++        }
++        if (index == lastAnnouncedChapter + 1 && payload.chapterIndex == index) {
++            seamlessBannerTitle = uiState.chapters.getOrNull(index)
++                ?.title
++                ?.takeIf { it.isNotBlank() }
++                ?: payload.chapterTitle.takeIf { it.isNotBlank() }
++                ?: "Chapter ${index + 1}"
++        }
++        lastAnnouncedChapter = index
++    }
++
+     LaunchedEffect(seamlessBannerTitle) {
+         if (!seamlessBannerTitle.isNullOrBlank()) {
+             kotlinx.coroutines.delay(SeamlessChapterBannerHoldMs)
+@@ -638,12 +692,7 @@ fun ReaderScreen(
+                                 },
+                                 onNextChapterRequested = {
+                                     if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
+-                                        val nextIdx = uiState.currentChapterIndex + 1
+-                                        seamlessBannerTitle = uiState.chapters.getOrNull(nextIdx)
+-                                            ?.title
+-                                            ?.takeIf { it.isNotBlank() }
+-                                            ?: "Chapter ${nextIdx + 1}"
+-                                        viewModel.selectChapter(nextIdx)
++                                        viewModel.selectChapter(uiState.currentChapterIndex + 1)
+                                     } else if (!book.isFinished) {
+                                         showFinishBookDialog = true
+                                     }
+@@ -731,15 +780,10 @@ fun ReaderScreen(
+                                 onPullNextChapter = {
+                                     followEnabled = false
+                                     if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
+-                                        val nextIdx = uiState.currentChapterIndex + 1
+-                                        // Name the chapter we are about to land in, from the
+-                                        // list we already hold, so the bubble is correct on
+-                                        // the first frame instead of after the chapter loads.
+-                                        seamlessBannerTitle = uiState.chapters.getOrNull(nextIdx)
+-                                            ?.title
+-                                            ?.takeIf { it.isNotBlank() }
+-                                            ?: "Chapter ${nextIdx + 1}"
+-                                        viewModel.selectChapter(nextIdx)
++                                        // The bubble is raised by the effect below, once the
++                                        // chapter is actually open, so it cannot name a chapter
++                                        // that has not loaded yet.
++                                        viewModel.selectChapter(uiState.currentChapterIndex + 1)
+                                     } else if (!book.isFinished) {
+                                         showFinishBookDialog = true
+                                     }
+@@ -760,7 +804,13 @@ fun ReaderScreen(
+                                 followAnchorFraction = 0.4f,
+                                 focusMode = followEnabled && isTtsPlayingThisBook,
+                                 onUserScrollStarted = { followEnabled = false },
+-                                onScrollChanged = { y -> latestScrollY = y },
++                                onScrollChanged = { y ->
++                                    latestScrollY = y
++                                    // Written as the reader scrolls, not only on the way out:
++                                    // a swipe-away can kill the process before an exit-time
++                                    // save runs, which is why scroll mode reopened at the top.
++                                    viewModel.saveScrollProgressDebounced(y)
++                                },
+                                 onTextSelectedWithSentence = { selected, sentIdx ->
+                                     selectedWordForRule = selected.trim()
+                                     selectedSentenceForAction = sentIdx
+@@ -1471,6 +1521,8 @@ fun ReaderScreen(
+             characters = bookCharacters,
+             availableVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices },
+             multiVoiceEnabled = ttsState.multiVoiceEnabled,
++            narrativeConfig = narrativeConfig,
++            onSaveNarrativeConfig = { viewModel.saveNarrativeConfig(it) },
+             activeSpeakerName = ttsState.activeSpeakerName,
+             isAnalyzing = isAnalyzingCast,
+             errorMessage = castingError.orEmpty().ifBlank { ttsState.multiVoiceErrorMessage },
