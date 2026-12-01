@@ -10,9 +10,11 @@ import com.example.LexiVoiceApplication
 import com.example.audiobook.M4bPlaybackService
 import com.example.audiobook.SyncAlignmentSerializer
 import com.example.data.db.AudiobookEntity
+import com.example.data.db.BookCharacterEntity
 import com.example.data.db.BookEntity
 import com.example.data.db.BookmarkEntity
 import com.example.data.prefs.ReaderFontFamily
+import com.example.data.repo.ChapterCastResult
 import com.example.data.prefs.ReaderSettings
 import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
@@ -30,8 +32,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -192,6 +196,22 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val _nextChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
     val nextChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _nextChapterNeighbor
     private var neighborPreloadJob: Job? = null
+
+    /** The cast for the open book, newest first, for the Character Voices sheet. */
+    val bookCharacters: StateFlow<List<BookCharacterEntity>> = _uiState
+        .map { it.book?.id ?: -1L }
+        .distinctUntilChanged()
+        .flatMapLatest { id ->
+            if (id > 0L) app.characterVoiceRepository.observeCharactersForBook(id)
+            else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _isAnalyzingCast = MutableStateFlow(false)
+    val isAnalyzingCast: StateFlow<Boolean> = _isAnalyzingCast
+
+    private val _castingError = MutableStateFlow<String?>(null)
+    val castingError: StateFlow<String?> = _castingError
 
     private val _editedTerms = MutableStateFlow<List<com.example.data.db.PronunciationRuleEntity>>(emptyList())
     val editedTerms: StateFlow<List<com.example.data.db.PronunciationRuleEntity>> = _editedTerms
@@ -802,6 +822,116 @@ customFontName = fontNameWithoutExt
             )
         } else if (matchedIndex == current.currentChapterIndex && !anchorPart.isNullOrBlank()) {
             onSameChapterAnchor(anchorPart)
+        }
+    }
+
+    /**
+     * Runs the offline attribution engine on the chapter on screen.
+     *
+     * Manual only, by design: this is what the Analyze Chapter button calls, and nothing
+     * else calls it. Playback and export reuse whatever it produced.
+     */
+    fun analyzeCurrentChapterCast(forceReanalyze: Boolean = true) {
+        val current = _uiState.value
+        val book = current.book ?: return
+        val sentences = current.webChapterPayload?.sentences.orEmpty()
+        if (sentences.isEmpty()) {
+            _castingError.value = "This chapter has no speakable text to analyze."
+            return
+        }
+        viewModelScope.launch {
+            _isAnalyzingCast.value = true
+            _castingError.value = null
+            val ttsState = TtsStateHolder.state.value
+            val chapterHref = current.chapters.getOrNull(current.currentChapterIndex)?.href.orEmpty()
+            // The raw XHTML, so the pre-processor sees scene breaks and real paragraph tags
+            // rather than the flattened text the reader renders.
+            val rawXhtml = withContext(Dispatchers.IO) {
+                if (chapterHref.isNotBlank()) {
+                    EpubParser.loadChapterXhtmlRaw(
+                        context = app,
+                        fileKey = book.fileKey,
+                        isDirectPath = book.isDirectPath,
+                        chapterHref = chapterHref
+                    )
+                } else null
+            } ?: current.webChapterPayload?.htmlWithSentenceSpans.orEmpty()
+
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            val result = app.characterVoiceRepository.analyzeChapterManually(
+                bookId = book.id,
+                chapterIndex = current.currentChapterIndex,
+                rawXhtml = rawXhtml,
+                sentences = sentences,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag,
+                forceReanalyze = forceReanalyze
+            )
+            _isAnalyzingCast.value = false
+            when (result) {
+                is ChapterCastResult.Ready -> {
+                    _castingError.value = null
+                    TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+                }
+                is ChapterCastResult.Error -> _castingError.value = result.message
+            }
+        }
+    }
+
+    fun updateCharacter(character: BookCharacterEntity) {
+        viewModelScope.launch {
+            app.characterVoiceRepository.updateCharacter(character)
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    fun addManualCharacter(name: String, gender: String, archetype: String) {
+        val bookId = _uiState.value.book?.id ?: return
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            app.characterVoiceRepository.addManualCharacter(
+                bookId = bookId,
+                name = name,
+                gender = gender,
+                archetype = archetype,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag
+            )
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    fun deleteCharacter(character: BookCharacterEntity) {
+        viewModelScope.launch {
+            app.characterVoiceRepository.deleteCharacter(character)
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    fun autoReassignVoices() {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            app.characterVoiceRepository.autoReassignVoices(
+                bookId = bookId,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag
+            )
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /** Speaks one character's line through their own engine, without moving the book. */
+    fun testVoice(character: BookCharacterEntity) {
+        TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_TEST_CHARACTER_VOICE) {
+            putExtra(TtsPlaybackService.EXTRA_VOICE_LOCAL, character.localVoiceName)
+            putExtra(TtsPlaybackService.EXTRA_ENGINE_LOCAL, character.localEnginePackage)
+            putExtra(TtsPlaybackService.EXTRA_LOCALE, character.localLocaleTag)
+            putExtra(TtsPlaybackService.EXTRA_FLOAT, character.pitchOffset)
+            putExtra(TtsPlaybackService.EXTRA_RATE_OFFSET, character.rateOffset)
         }
     }
 

@@ -80,7 +80,9 @@ data class TtsSettings(
     val voiceName: String = "",
     val localeTag: String = "",
     val speechRate: Float = 1.0f,
-    val pitch: Float = 1.0f
+    val pitch: Float = 1.0f,
+    /** Assign a voice per character instead of one voice for the whole book. */
+    val multiVoiceEnabled: Boolean = false
 )
 
 data class SavedExportFolder(
@@ -135,6 +137,7 @@ class PreferencesRepository(private val context: Context) {
         val TTS_LOCALE = stringPreferencesKey("tts_locale")
         val TTS_RATE = floatPreferencesKey("tts_rate")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
+        val TTS_MULTI_VOICE_ENABLED = booleanPreferencesKey("tts_multi_voice_enabled")
 
         val LIBRARY_GRID_VIEW = booleanPreferencesKey("library_grid_view")
         val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
@@ -223,7 +226,8 @@ class PreferencesRepository(private val context: Context) {
             voiceName = prefs[Keys.TTS_VOICE] ?: "",
             localeTag = prefs[Keys.TTS_LOCALE] ?: "",
             speechRate = prefs[Keys.TTS_RATE] ?: 1.0f,
-            pitch = prefs[Keys.TTS_PITCH] ?: 1.0f
+            pitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
+            multiVoiceEnabled = prefs[Keys.TTS_MULTI_VOICE_ENABLED] ?: false
         )
     }
 
@@ -296,7 +300,8 @@ class PreferencesRepository(private val context: Context) {
                 voiceName = prefs[Keys.TTS_VOICE] ?: "",
                 localeTag = prefs[Keys.TTS_LOCALE] ?: "",
                 speechRate = prefs[Keys.TTS_RATE] ?: 1.0f,
-                pitch = prefs[Keys.TTS_PITCH] ?: 1.0f
+                pitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
+                multiVoiceEnabled = prefs[Keys.TTS_MULTI_VOICE_ENABLED] ?: false
             )
             val updated = transform(current)
             prefs[Keys.TTS_ENGINE] = updated.enginePackage
@@ -304,6 +309,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.TTS_LOCALE] = updated.localeTag
             prefs[Keys.TTS_RATE] = updated.speechRate
             prefs[Keys.TTS_PITCH] = updated.pitch
+            prefs[Keys.TTS_MULTI_VOICE_ENABLED] = updated.multiVoiceEnabled
         }
     }
 

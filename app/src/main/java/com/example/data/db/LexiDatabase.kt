@@ -25,9 +25,11 @@ class LexiTypeConverters {
         AudiobookEntity::class,
         PronunciationRuleEntity::class,
         BookmarkEntity::class,
-        ShelfEntity::class
+        ShelfEntity::class,
+        BookCharacterEntity::class,
+        ChapterSpeakerScriptEntity::class
     ],
-    version = 10,
+    version = 12,
     exportSchema = false
 )
 @TypeConverters(LexiTypeConverters::class)
@@ -38,6 +40,7 @@ abstract class LexiDatabase : RoomDatabase() {
     abstract fun pronunciationRuleDao(): PronunciationRuleDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun shelfDao(): ShelfDao
+    abstract fun characterVoiceDao(): CharacterVoiceDao
 
     companion object {
         @Volatile
@@ -177,6 +180,62 @@ abstract class LexiDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 10 -> 11: the cast and the per-chapter scripts. Two new tables, no existing table
+         * touched, so an upgrade keeps every book, bookmark and rule where it was.
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `book_characters` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `bookId` INTEGER NOT NULL,
+                        `canonicalName` TEXT NOT NULL,
+                        `aliasesJson` TEXT NOT NULL,
+                        `gender` TEXT NOT NULL,
+                        `archetype` TEXT NOT NULL,
+                        `colorHex` TEXT NOT NULL,
+                        `geminiVoiceName` TEXT NOT NULL,
+                        `localVoiceName` TEXT NOT NULL,
+                        `pitchOffset` REAL NOT NULL,
+                        `rateOffset` REAL NOT NULL,
+                        `isUserCustomized` INTEGER NOT NULL,
+                        `firstSeenChapter` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_book_characters_bookId` ON `book_characters` (`bookId`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_book_characters_bookId_canonicalName` ON `book_characters` (`bookId`, `canonicalName`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chapter_speaker_scripts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `bookId` INTEGER NOT NULL,
+                        `chapterIndex` INTEGER NOT NULL,
+                        `contentHash` TEXT NOT NULL,
+                        `assignmentsJson` TEXT NOT NULL,
+                        `analyzedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_chapter_speaker_scripts_bookId_chapterIndex` ON `chapter_speaker_scripts` (`bookId`, `chapterIndex`)")
+            }
+        }
+
+        /**
+         * 11 -> 12: the columns the first pass left out. Additive ALTERs with defaults, so
+         * rows created by 10 -> 11 stay valid.
+         */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `book_characters` ADD COLUMN `localEnginePackage` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `book_characters` ADD COLUMN `localLocaleTag` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `book_characters` ADD COLUMN `confidence` REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE `book_characters` ADD COLUMN `mentionCount` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): LexiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -184,7 +243,11 @@ abstract class LexiDatabase : RoomDatabase() {
                     LexiDatabase::class.java,
                     "lexivoice_library.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                    .addMigrations(
+                        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+                        MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
+                        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

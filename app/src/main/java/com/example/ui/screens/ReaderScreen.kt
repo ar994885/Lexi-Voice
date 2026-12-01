@@ -110,6 +110,7 @@ import com.example.tts.TtsStateHolder
 import com.example.overlay.FloatingOverlayController
 import com.example.ui.ReaderViewModel
 import com.example.ui.components.BookmarksAndHighlightsSheet
+import com.example.ui.components.CharacterCastSheet
 import com.example.ui.components.ChapterPullDirection
 import com.example.ui.components.CustomCssEditorDialog
 import com.example.ui.components.CustomThemeCreatorDialog
@@ -289,6 +290,11 @@ fun ReaderScreen(
 
     // Neighbours for Paged mode's chapter peel. Empty until the preload lands, which is
     // fine: the engine refuses a peel it has no page for.
+    val bookCharacters by viewModel.bookCharacters.collectAsStateWithLifecycle()
+    val isAnalyzingCast by viewModel.isAnalyzingCast.collectAsStateWithLifecycle()
+    val castingError by viewModel.castingError.collectAsStateWithLifecycle()
+    var showCharacterCastSheet by remember { mutableStateOf(false) }
+
     val prevChapterNeighbor by viewModel.prevChapterNeighbor.collectAsStateWithLifecycle()
     val nextChapterNeighbor by viewModel.nextChapterNeighbor.collectAsStateWithLifecycle()
 
@@ -1166,6 +1172,22 @@ fun ReaderScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
 
+                // Character voices: the way into the cast without going through the player.
+                ListItem(
+                    headlineContent = { Text("Character voices (${bookCharacters.size})") },
+                    leadingContent = {
+                        Icon(
+                            Icons.Default.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        showMoreMenu = false
+                        showCharacterCastSheet = true
+                    }
+                )
+
                 // The top bar is down to three icons, so saving a bookmark lives
                 // here (8.5.1: "bookmark becomes a long-press or a row in More").
                 ListItem(
@@ -1417,6 +1439,32 @@ fun ReaderScreen(
             },
             onDeleteItem = { id -> viewModel.deleteBookmarkOrHighlight(id) },
             onDismiss = { showBookmarksSheet = false }
+        )
+    }
+
+    if (showCharacterCastSheet) {
+        CharacterCastSheet(
+            bookTitle = uiState.book?.title.orEmpty(),
+            characters = bookCharacters,
+            availableVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices },
+            multiVoiceEnabled = ttsState.multiVoiceEnabled,
+            activeSpeakerName = ttsState.activeSpeakerName,
+            isAnalyzing = isAnalyzingCast,
+            errorMessage = castingError.orEmpty().ifBlank { ttsState.multiVoiceErrorMessage },
+            onToggleMultiVoice = { enabled ->
+                TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_MULTI_VOICE) {
+                    putExtra(TtsPlaybackService.EXTRA_BOOL, enabled)
+                }
+            },
+            onAnalyzeChapter = { viewModel.analyzeCurrentChapterCast(forceReanalyze = true) },
+            onAutoReassignVoices = { viewModel.autoReassignVoices() },
+            onUpdateCharacter = { viewModel.updateCharacter(it) },
+            onAddCharacter = { name, gender, archetype ->
+                viewModel.addManualCharacter(name, gender, archetype)
+            },
+            onDeleteCharacter = { viewModel.deleteCharacter(it) },
+            onTestVoice = { viewModel.testVoice(it) },
+            onDismiss = { showCharacterCastSheet = false }
         )
     }
 

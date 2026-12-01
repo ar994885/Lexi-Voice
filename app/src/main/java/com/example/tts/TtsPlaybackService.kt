@@ -27,6 +27,8 @@ import com.example.LexiVoiceApplication
 import com.example.MainActivity
 import com.example.audiobook.M4bPlaybackService
 import com.example.audiobook.M4bPlayerStateHolder
+import com.example.data.db.BookCharacterEntity
+import com.example.data.repo.ChapterCastResult
 import com.example.epub.EpubParser
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
@@ -56,6 +58,14 @@ class TtsPlaybackService : Service() {
     private var sleepTimerMinutes: Int = 0
 
     private var currentUtteranceId: String = ""
+
+    // ---- Character voices -------------------------------------------------
+    /** Sentence index -> speaker for the chapter on screen, loaded from the saved script. */
+    private var cachedAssignments: Map<Int, SentenceSpeakerAssignment> = emptyMap()
+    private var cachedCastBookId: Long = -1L
+    private var cachedCastChapter: Int = -1
+    /** One initialised engine per package, so a character on another engine does not stall. */
+    private var multiEnginePool: MultiEngineTtsPool? = null
 
     private var lastProgressWriteAt = 0L
 
@@ -288,6 +298,56 @@ class TtsPlaybackService : Service() {
                 applyVoiceSelection(voiceName, localeTag)
                 if (TtsStateHolder.state.value.isPlaying) speakCurrentSentence()
             }
+            ACTION_SET_MULTI_VOICE -> {
+                val enabled = intent.getBooleanExtra(EXTRA_BOOL, false)
+                val app = application as? LexiVoiceApplication
+                // Persisted, so the switch survives a restart and the export screen reads
+                // the same value playback does.
+                app?.let { host ->
+                    serviceScope.launch {
+                        runCatching {
+                            host.preferencesRepository.updateTtsSettings { s ->
+                                s.copy(multiVoiceEnabled = enabled)
+                            }
+                        }
+                    }
+                }
+                TtsStateHolder.updateState {
+                    it.copy(
+                        multiVoiceEnabled = enabled,
+                        multiVoiceErrorMessage = "",
+                        // Leaving the mode clears the speaker chip, so the bar cannot keep
+                        // showing a character nobody is voicing any more.
+                        activeSpeakerName = if (enabled) it.activeSpeakerName else "",
+                        activeSpeakerVoiceLabel = if (enabled) it.activeSpeakerVoiceLabel else ""
+                    )
+                }
+                if (enabled) {
+                    cachedCastBookId = -1L
+                    cachedCastChapter = -1
+                    cachedAssignments = emptyMap()
+                    cachedCast = emptyList()
+                }
+                if (TtsStateHolder.state.value.isPlaying) speakCurrentSentence()
+            }
+            ACTION_TEST_CHARACTER_VOICE -> {
+                val enginePkg = intent.getStringExtra(EXTRA_ENGINE_LOCAL).orEmpty()
+                val voiceName = intent.getStringExtra(EXTRA_VOICE_LOCAL).orEmpty()
+                val localeTag = intent.getStringExtra(EXTRA_LOCALE).orEmpty()
+                val pitchOffset = intent.getFloatExtra(EXTRA_FLOAT, 1.0f)
+                val rateOffset = intent.getFloatExtra(EXTRA_RATE_OFFSET, 1.0f)
+                serviceScope.launch { auditionCharacterVoice(enginePkg, voiceName, localeTag, pitchOffset, rateOffset) }
+            }
+            ACTION_REANALYZE_CHAPTER_CAST -> {
+                serviceScope.launch { reanalyzeActiveChapterCast() }
+            }
+            ACTION_RELOAD_CAST -> {
+                cachedCastBookId = -1L
+                cachedCastChapter = -1
+                cachedAssignments = emptyMap()
+                cachedCast = emptyList()
+                if (TtsStateHolder.state.value.isPlaying) speakCurrentSentence()
+            }
             ACTION_SET_SLEEP_TIMER -> {
                 val modeName = intent.getStringExtra(EXTRA_STRING) ?: SleepTimerMode.OFF.name
                 val minutes = intent.getIntExtra(EXTRA_INT, 0)
@@ -408,6 +468,25 @@ class TtsPlaybackService : Service() {
                         availableVoices = voices,
                         statusMessage = ""
                     )
+                }
+
+                // Every voice on every installed engine, for the cast picker and for
+                // automatic assignment. The pool drops network-required voices on the way
+                // out, so nothing downstream has to know about them.
+                serviceScope.launch {
+                    val pool = multiEnginePool ?: MultiEngineTtsPool(applicationContext).also {
+                        multiEnginePool = it
+                    }
+                    val all = runCatching {
+                        pool.discoverAllEnginesAndVoices(
+                            primaryEngine = engine,
+                            primaryPackage = resolvedPkg,
+                            installedEngines = engines
+                        )
+                    }.getOrDefault(emptyList())
+                    if (all.isNotEmpty()) {
+                        TtsStateHolder.updateState { it.copy(allMultiEngineVoices = all) }
+                    }
                 }
 
                 if (pendingSpeakAfterInit || TtsStateHolder.state.value.isPlaying) {
@@ -650,6 +729,71 @@ class TtsPlaybackService : Service() {
             // Something is actually being spoken, so the next automatic skip starts
             // from a clean slate.
             skipDirectionBackward = false
+
+            // ---- Character voices -----------------------------------------
+            // Only for an imported book, and only when the switch is on. Everything below
+            // resolves a speaker, then speaks through that character's own engine, voice,
+            // language, pitch and rate. A chapter with no saved script keeps the narrator.
+            if (latestState.multiVoiceEnabled &&
+                latestState.sourceType == TtsSourceType.BOOK &&
+                session.bookId > 0L
+            ) {
+                if (!ensureChapterCastLoaded(session)) return@launch
+                val post = TtsStateHolder.state.value
+                if (!post.isPlaying || post.sentenceIndex != st.sentenceIndex) return@launch
+
+                val assignment = cachedAssignments[sentence.globalIndex]
+                val speaker = resolveCharacterForAssignment(assignment)
+                val speakerName = speaker?.canonicalName ?: CharacterVoiceCatalog.NARRATOR_NAME
+                val voiceLabel = speaker?.localVoiceName?.ifBlank { post.selectedVoiceName }
+                    ?.ifBlank { "Device voice" } ?: "Device voice"
+                TtsStateHolder.updateState {
+                    it.copy(
+                        activeSpeakerName = speakerName,
+                        activeSpeakerGender = speaker?.gender ?: CharacterVoiceCatalog.GENDER_NEUTRAL,
+                        activeSpeakerColorHex = speaker?.colorHex
+                            ?: CharacterVoiceCatalog.pickColorHex(0, isNarrator = true),
+                        activeSpeakerVoiceLabel = voiceLabel,
+                        multiVoiceErrorMessage = ""
+                    )
+                }
+                updateMediaSessionAndNotification()
+
+                val targetEngine = speaker?.localEnginePackage.orEmpty().ifBlank { post.selectedEnginePackage }
+                val targetVoice = speaker?.localVoiceName.orEmpty().ifBlank { post.selectedVoiceName }
+                val targetLocale = speaker?.localLocaleTag.orEmpty().ifBlank { post.selectedLocaleTag }
+                val effectiveRate = (post.speechRate * (speaker?.rateOffset ?: 1f)).coerceIn(0.5f, 3.0f)
+                val effectivePitch = (post.pitch * (speaker?.pitchOffset ?: 1f)).coerceIn(0.5f, 2.0f)
+
+                currentUtteranceId = "utt_${UUID.randomUUID()}"
+                val pool = multiEnginePool
+                val spokeViaPool = pool?.speak(
+                    text = speakableText,
+                    enginePackage = targetEngine,
+                    voiceName = targetVoice,
+                    localeTag = targetLocale,
+                    speechRate = effectiveRate,
+                    pitch = effectivePitch,
+                    utteranceId = currentUtteranceId,
+                    fallbackEngine = engine
+                ) == true
+                if (spokeViaPool) {
+                    updateMediaSessionAndNotification()
+                    return@launch
+                }
+                // Pool unavailable: the primary engine can still carry the character's
+                // offsets, so the narration does not drop out mid-chapter.
+                engine.setSpeechRate(effectiveRate)
+                engine.setPitch(effectivePitch)
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                }
+                val ok = engine.speak(speakableText, TextToSpeech.QUEUE_FLUSH, params, currentUtteranceId) ==
+                    TextToSpeech.SUCCESS
+                if (!ok) reportMultiVoiceFailure("This voice could not start. Falling back to the narrator.")
+                updateMediaSessionAndNotification()
+                return@launch
+            }
 
             // Pre-flight: on several engines a language with no installed voice
             // data produces silence and never fires onError, so the app would look
@@ -964,6 +1108,112 @@ class TtsPlaybackService : Service() {
      * fullwidth brackets carry no sound in a spoken sentence, but a TTS engine fed
      * one will emit a short vowel or click for it. The reader still shows them.
      */
+    /**
+     * Loads the chapter's saved script and cast, or leaves the narrator in place.
+     *
+     * Strictly no analysis here: playback reuses what Analyze Chapter produced. A chapter
+     * nobody has analysed simply reads in the narrator's voice, which is the same result
+     * the reader got before character voices existed.
+     */
+    private suspend fun ensureChapterCastLoaded(session: TtsSessionContent): Boolean {
+        val app = application as? LexiVoiceApplication ?: return false
+        val bookId = session.bookId
+        val chapter = session.currentChapterIndex
+        if (bookId <= 0L) return false
+        if (cachedCastBookId == bookId && cachedCastChapter == chapter && cachedAssignments.isNotEmpty()) {
+            return true
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            val ready = app.characterVoiceRepository.getSavedChapterScriptOrNull(bookId, chapter)
+            ready to app.characterVoiceRepository.getCharactersForBook(bookId)
+        }
+        cachedCastBookId = bookId
+        cachedCastChapter = chapter
+        cachedAssignments = loaded.first?.assignments.orEmpty()
+        cachedCast = loaded.second
+        if (multiEnginePool == null) {
+            multiEnginePool = MultiEngineTtsPool(context = applicationContext)
+        }
+        return true
+    }
+
+    /** The cast row for one assignment, matched on the canonical name the engine emitted. */
+    private fun resolveCharacterForAssignment(assignment: SentenceSpeakerAssignment?): BookCharacterEntity? {
+        val name = assignment?.speakerName?.takeIf { it.isNotBlank() } ?: return null
+        return cachedCast.firstOrNull { it.canonicalName.equals(name, ignoreCase = true) }
+    }
+
+    /**
+     * Speaks one character's sample through that character's own engine, without touching
+     * the book's position or the queue. This is the only way to hear a voice before
+     * committing a whole chapter to it.
+     */
+    private suspend fun auditionCharacterVoice(
+        enginePackage: String,
+        voiceName: String,
+        localeTag: String,
+        pitchOffset: Float,
+        rateOffset: Float
+    ) {
+        val state = TtsStateHolder.state.value
+        val pool = multiEnginePool ?: MultiEngineTtsPool(applicationContext).also { multiEnginePool = it }
+        val sample = "This is how this character will sound."
+        currentUtteranceId = "test_${UUID.randomUUID()}"
+        val spoke = pool.speak(
+            text = sample,
+            enginePackage = enginePackage,
+            voiceName = voiceName,
+            localeTag = localeTag.ifBlank { state.selectedLocaleTag },
+            speechRate = (state.speechRate * rateOffset).coerceIn(0.5f, 3.0f),
+            pitch = (state.pitch * pitchOffset).coerceIn(0.5f, 2.0f),
+            utteranceId = currentUtteranceId,
+            fallbackEngine = tts
+        )
+        if (!spoke) {
+            reportMultiVoiceFailure(
+                "That voice could not start. It may need voice data downloaded, or it may belong to an engine that is no longer installed."
+            )
+        }
+    }
+
+    /** Runs the offline engine on the chapter on screen, then reloads what it produced. */
+    private suspend fun reanalyzeActiveChapterCast() {
+        val app = application as? LexiVoiceApplication ?: return
+        val session = TtsStateHolder.sessionContent ?: return
+        if (session.bookId <= 0L) return
+        TtsStateHolder.updateState { it.copy(isAnalyzingChapter = true, multiVoiceErrorMessage = "") }
+        val result = withContext(Dispatchers.IO) {
+            app.characterVoiceRepository.analyzeChapterManually(
+                bookId = session.bookId,
+                chapterIndex = session.currentChapterIndex,
+                rawXhtml = null,
+                sentences = session.sentences,
+                availableLocalVoices = TtsStateHolder.state.value.allMultiEngineVoices,
+                localeTag = TtsStateHolder.state.value.selectedLocaleTag,
+                forceReanalyze = true
+            )
+        }
+        cachedCastBookId = -1L
+        cachedCastChapter = -1
+        TtsStateHolder.updateState {
+            it.copy(
+                isAnalyzingChapter = false,
+                multiVoiceErrorMessage = when (result) {
+                    is ChapterCastResult.Error -> result.message
+                    is ChapterCastResult.Ready -> ""
+                }
+            )
+        }
+        if (TtsStateHolder.state.value.isPlaying) speakCurrentSentence()
+    }
+
+    /** A cast row for the book on screen; refreshed when the book or chapter changes. */
+    private var cachedCast: List<BookCharacterEntity> = emptyList()
+
+    private fun reportMultiVoiceFailure(message: String) {
+        TtsStateHolder.updateState { it.copy(multiVoiceErrorMessage = message) }
+    }
+
     private fun sanitizeForSpeech(text: String): String {
         if (text.isEmpty()) return text
         val builder = StringBuilder(text.length)
@@ -1146,6 +1396,18 @@ class TtsPlaybackService : Service() {
         const val ACTION_SET_FLOATING_POPUP = "com.example.tts.SET_FLOATING_POPUP"
         const val ACTION_TEMP_HIDE_FLOATING = "com.example.tts.TEMP_HIDE_FLOATING"
         const val ACTION_TEST_SPEAK = "com.example.tts.TEST_SPEAK"
+        /** Turn per-character voices on or off. */
+        const val ACTION_SET_MULTI_VOICE = "com.example.tts.SET_MULTI_VOICE"
+        /** Speak one character's sample through their own engine, without moving the book. */
+        const val ACTION_TEST_CHARACTER_VOICE = "com.example.tts.TEST_CHARACTER_VOICE"
+        /** Run the offline attribution engine on the chapter on screen. */
+        const val ACTION_REANALYZE_CHAPTER_CAST = "com.example.tts.REANALYZE_CHAPTER_CAST"
+        /** Forget the cached script and cast, so the next sentence reloads them. */
+        const val ACTION_RELOAD_CAST = "com.example.tts.RELOAD_CAST"
+
+        const val EXTRA_RATE_OFFSET = "rate_offset"
+        const val EXTRA_VOICE_LOCAL = "voice_local"
+        const val EXTRA_ENGINE_LOCAL = "engine_local"
         const val ACTION_STOP = "com.example.tts.STOP"
 
         const val EXTRA_SENTENCE_INDEX = "sentence_index"

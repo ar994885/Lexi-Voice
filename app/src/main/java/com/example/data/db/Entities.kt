@@ -159,3 +159,63 @@ data class PronunciationRuleEntity(
     /** How many occurrences of the original text precede the anchor in that chapter. */
     val occurrenceIndex: Int = 0
 )
+
+/**
+ * One character in a book's cast. A character met in chapter one keeps their inferred
+ * gender and their assigned local voice in every later chapter, unless the reader edits
+ * them in the Character Voices sheet.
+ *
+ * [geminiVoiceName] is carried over from an earlier design and is never read or written by
+ * anything in this build. It stays so a cloud voice path could be added later without a
+ * migration; every row holds the same default.
+ */
+@Entity(
+    tableName = "book_characters",
+    indices = [
+        Index(value = ["bookId"]),
+        Index(value = ["bookId", "canonicalName"], unique = true)
+    ]
+)
+data class BookCharacterEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val bookId: Long,
+    val canonicalName: String,
+    val aliasesJson: String = "[]",
+    /** MALE, FEMALE or NEUTRAL. */
+    val gender: String = "NEUTRAL",
+    val archetype: String = "",
+    val colorHex: String = "#C96528",
+    val geminiVoiceName: String = "",
+    val localVoiceName: String = "",
+    val localEnginePackage: String = "",
+    val localLocaleTag: String = "",
+    val pitchOffset: Float = 1.0f,
+    val rateOffset: Float = 1.0f,
+    val isUserCustomized: Boolean = false,
+    val firstSeenChapter: Int = 0,
+    val confidence: Float = 1.0f,
+    val mentionCount: Int = 0
+)
+
+/**
+ * The sentence-to-speaker script for one chapter, cached so a chapter is analysed once.
+ * [contentHash] is a hash of the chapter's sentences: if the text changes, the script is
+ * stale and analysis runs again.
+ */
+@Entity(
+    tableName = "chapter_speaker_scripts",
+    indices = [
+        Index(value = ["bookId", "chapterIndex"], unique = true)
+    ]
+)
+data class ChapterSpeakerScriptEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val bookId: Long,
+    val chapterIndex: Int,
+    val contentHash: String,
+    /** JSON array of {"i": sentenceIndex, "s": canonicalSpeakerName, "c": deliveryCue}. */
+    val assignmentsJson: String,
+    val analyzedAt: Long = System.currentTimeMillis()
+)

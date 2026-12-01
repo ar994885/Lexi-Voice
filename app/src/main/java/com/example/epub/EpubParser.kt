@@ -189,6 +189,33 @@ object EpubParser {
      * Prepares a chapter for WebView rendering with full original CSS/images preserved AND
      * every sentence wrapped in `<span class="lexi-s" data-idx="N">` for live highlighting & tapping.
      */
+    /**
+     * The chapter's unmodified XHTML, for the speaker-attribution pre-processor.
+     *
+     * The rendered payload is the wrong input for that job: by the time it reaches the
+     * reader, paragraph structure has been flattened into spans and scene breaks are just
+     * punctuation. Attribution needs the real tags, so it reads the file.
+     */
+    fun loadChapterXhtmlRaw(
+        context: Context,
+        fileKey: String,
+        isDirectPath: Boolean,
+        chapterHref: String
+    ): String? {
+        val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return null
+        val shouldDelete = !isDirectPath
+        return try {
+            ZipFile(localZipFile).use { zip ->
+                val entry = getZipEntryIgnoreCase(zip, chapterHref) ?: return null
+                zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            if (shouldDelete) localZipFile.delete()
+        }
+    }
+
     fun loadChapterForWebView(
         context: Context,
         fileKey: String,

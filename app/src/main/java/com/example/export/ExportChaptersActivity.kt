@@ -406,7 +406,10 @@ private fun ExportChaptersScreen(
             voiceName = ttsState.selectedVoiceName,
             localeTag = ttsState.selectedLocaleTag,
             speechRate = ttsState.speechRate,
-            pitch = ttsState.pitch
+            pitch = ttsState.pitch,
+            // The same switch the reader uses, so one toggle governs both. Chapters with no
+            // saved script export in the single voice above, exactly as before.
+            multiVoiceEnabled = ttsState.multiVoiceEnabled
         )
         AudioExportService.startExport(context, config)
         step = 1

@@ -211,10 +211,10 @@
   /* 4. ENCAPSULATED PAGED & STAGE STYLES                                   */
   /* ====================================================================== */
 
-  var STYLE_ID = 'lexi-paged-engine-style';
+  var STYLE_ID = 'paged-engine-style';
 
   /**
-   * Encapsulates ALL pagination CSS and stage rules strictly inside lexi-paged-engine.js.
+   * Encapsulates ALL pagination CSS and stage rules strictly inside paged-engine.js.
    * Disables native horizontal scrolling (`html { overflow-x: hidden !important }`)
    * and lays out <body> as multi-column pages translated inside the clipped viewport.
    *

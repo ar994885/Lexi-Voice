@@ -15,6 +15,7 @@ import com.example.data.db.LexiDatabase
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.repo.AudiobookRepository
 import com.example.data.repo.BackupSyncRepository
+import com.example.data.repo.CharacterVoiceRepository
 import com.example.data.repo.LibraryRepository
 import com.example.data.repo.PronunciationRepository
 import com.example.library.FolderSyncWorker
@@ -98,6 +99,18 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         PronunciationRepository(
             dao = database.pronunciationRuleDao(),
             onDataChanged = { backupSyncRepository.scheduleAutoMirror() }
+        )
+    }
+
+    /**
+     * The per-book cast and the per-chapter speaker scripts. Offline only: the engine that
+     * fills them is plain Kotlin, and every voice it assigns comes from an engine already
+     * installed on the phone.
+     */
+    val characterVoiceRepository: CharacterVoiceRepository by lazy {
+        CharacterVoiceRepository(
+            dao = database.characterVoiceDao(),
+            context = this
         )
     }
 

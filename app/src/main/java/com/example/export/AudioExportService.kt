@@ -28,9 +28,13 @@ import com.example.audiobook.SyncAlignmentSerializer
 import com.example.audiobook.SyncMapChapterEntry
 import com.example.audiobook.SyncMapSentenceEntry
 import com.example.epub.EpubChapterSummary
+import com.example.data.db.BookCharacterEntity
 import com.example.epub.EpubParser
 import com.example.epub.ReaderSentence
+import com.example.tts.CharacterVoiceCatalog
+import com.example.tts.MultiEngineTtsPool
 import com.example.tts.PronunciationProcessor
+import com.example.tts.SentenceSpeakerAssignment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +62,8 @@ class AudioExportService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var exportJob: Job? = null
     private var tts: TextToSpeech? = null
+    /** Pooled engines, so a chapter that mixes engines does not re-init one per sentence. */
+    private var multiEnginePool: MultiEngineTtsPool? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val pendingSyntheses = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
@@ -264,6 +270,28 @@ class AudioExportService : Service() {
                             )
                         }
 
+                        // Character voices for this chapter, if the reader analysed it and
+                        // turned the switch on. Read from the saved script: exporting a book
+                        // never runs the attribution engine, so a 200-chapter export is not
+                        // 200 analyses.
+                        val useMultiVoiceCast = config.multiVoiceEnabled && matchedBookId != null
+                        val chapterScriptAssignments: Map<Int, SentenceSpeakerAssignment> =
+                            if (useMultiVoiceCast && matchedBookId != null) {
+                                app.characterVoiceRepository.getSavedChapterScriptOrNull(
+                                    bookId = matchedBookId,
+                                    chapterIndex = chapterReq.index
+                                )?.assignments.orEmpty()
+                            } else {
+                                emptyMap()
+                            }
+                        val bookCastByName: Map<String, BookCharacterEntity> =
+                            if (useMultiVoiceCast && matchedBookId != null) {
+                                app.characterVoiceRepository.getCharactersForBook(matchedBookId)
+                                    .associateBy { it.canonicalName.lowercase(Locale.ROOT) }
+                            } else {
+                                emptyMap()
+                            }
+
                         val sentenceWavs = mutableListOf<M4bSentenceWavInput>()
                         val allChapterWavFiles = mutableListOf<File>()
                         val chapterSentenceEntries = mutableListOf<SyncMapSentenceEntry>()
@@ -275,6 +303,13 @@ class AudioExportService : Service() {
                             val chunkWavs = mutableListOf<File>()
                             val sentStartMs = chapterCursorMs
 
+                            val assignment = chapterScriptAssignments[sentence.globalIndex]
+                            val speakerEntity = if (useMultiVoiceCast && bookCastByName.isNotEmpty()) {
+                                val wanted = assignment?.speakerName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                                bookCastByName[wanted]
+                                    ?: bookCastByName[CharacterVoiceCatalog.NARRATOR_NAME.lowercase(Locale.ROOT)]
+                            } else null
+
                             subChunks.forEachIndexed { subIdx, subText ->
                                 awaitUnpaused()
                                 val cleanRaw = subText.trim()
@@ -285,7 +320,16 @@ class AudioExportService : Service() {
                                 ).trim()
                                 if (cleanSpeech.isNotBlank()) {
                                     val wavFile = File(workDir, "c_${batchIdx}_s_${sPos}_$subIdx.wav")
-                                    val ok = synthesizeChunkToWav(cleanSpeech, wavFile)
+                                    val ok = if (speakerEntity != null) {
+                                        synthesizeCharacterChunkToWav(
+                                            text = cleanSpeech,
+                                            outFile = wavFile,
+                                            config = config,
+                                            speaker = speakerEntity
+                                        )
+                                    } else {
+                                        synthesizeChunkToWav(cleanSpeech, wavFile)
+                                    }
                                     if (ok && wavFile.exists() && wavFile.length() > 44L) {
                                         chunkWavs.add(wavFile)
                                         allChapterWavFiles.add(wavFile)
@@ -708,6 +752,7 @@ class AudioExportService : Service() {
                 readyDeferred.complete(false)
             }
         }
+        multiEnginePool = MultiEngineTtsPool(applicationContext)
         tts = if (config.enginePackage.isNotBlank()) {
             TextToSpeech(applicationContext, listener, config.enginePackage)
         } else {
@@ -716,6 +761,58 @@ class AudioExportService : Service() {
         withTimeoutOrNull(15_000L) {
             readyDeferred.await()
         } ?: false
+    }
+
+    /**
+     * Synthesises one sentence through the voice assigned to [speaker].
+     *
+     * Two paths, in this order: the pooled engine for the character's own engine package
+     * (so a book can mix engines), then the export's own engine with the character's voice,
+     * language, rate and pitch applied. A character with no assigned voice falls back to the
+     * export's settings, which is exactly the single-voice export this build had before.
+     */
+    private suspend fun synthesizeCharacterChunkToWav(
+        text: String,
+        outFile: File,
+        config: ExportBatchConfig,
+        speaker: BookCharacterEntity
+    ): Boolean {
+        val targetEnginePkg = speaker.localEnginePackage.ifBlank { config.enginePackage }
+        val targetVoiceName = speaker.localVoiceName.ifBlank { config.voiceName }
+        val targetLocaleTag = speaker.localLocaleTag.ifBlank { config.localeTag }
+        val effectiveRate = (config.speechRate * speaker.rateOffset).coerceIn(0.5f, 3.0f)
+        val effectivePitch = (config.pitch * speaker.pitchOffset).coerceIn(0.5f, 2.0f)
+
+        val pool = multiEnginePool
+        if (pool != null && targetEnginePkg.isNotBlank() && targetEnginePkg != config.enginePackage) {
+            val uttId = "exp_mv_${UUID.randomUUID()}"
+            val poolOk = pool.synthesizeToFile(
+                text = text,
+                enginePackage = targetEnginePkg,
+                voiceName = targetVoiceName,
+                localeTag = targetLocaleTag,
+                speechRate = effectiveRate,
+                pitch = effectivePitch,
+                destFile = outFile,
+                utteranceId = uttId
+            )
+            if (poolOk) return true
+        }
+
+        val engine = tts ?: return false
+        withContext(Dispatchers.Main) {
+            val matchedVoice = if (targetVoiceName.isNotBlank()) {
+                runCatching { engine.voices?.firstOrNull { it.name == targetVoiceName } }.getOrNull()
+            } else null
+            if (matchedVoice != null) {
+                runCatching { engine.voice = matchedVoice }
+            } else if (targetLocaleTag.isNotBlank()) {
+                runCatching { engine.language = Locale.forLanguageTag(targetLocaleTag) }
+            }
+            engine.setSpeechRate(effectiveRate)
+            engine.setPitch(effectivePitch)
+        }
+        return synthesizeChunkToWav(text, outFile)
     }
 
     private suspend fun synthesizeChunkToWav(text: String, outFile: File): Boolean {

@@ -35,7 +35,9 @@ data class TtsVoiceOption(
     val name: String,
     val localeTag: String,
     val displayLocale: String,
-    val isNetworkRequired: Boolean
+    val isNetworkRequired: Boolean,
+    val enginePackage: String = "",
+    val engineLabel: String = ""
 )
 
 data class TtsPlaybackState(
@@ -76,7 +78,19 @@ data class TtsPlaybackState(
      */
     val ttsErrorMessage: String = "",
     /** True when [ttsErrorMessage] means the language has no installed voice data. */
-    val missingVoiceData: Boolean = false
+    val missingVoiceData: Boolean = false,
+    /** True while narration assigns a voice per character. */
+    val multiVoiceEnabled: Boolean = false,
+    /** Who is speaking right now, for the docked bar. */
+    val activeSpeakerName: String = "",
+    val activeSpeakerGender: String = "",
+    val activeSpeakerColorHex: String = "#C96528",
+    val activeSpeakerVoiceLabel: String = "",
+    val isAnalyzingChapter: Boolean = false,
+    /** Set when a character voice could not start, so the sheet can offer a way out. */
+    val multiVoiceErrorMessage: String = "",
+    /** Every voice on every installed engine, for the cast picker. */
+    val allMultiEngineVoices: List<TtsVoiceOption> = emptyList()
 )
 
 data class TtsSessionContent(

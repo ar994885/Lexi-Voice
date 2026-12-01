@@ -42,7 +42,9 @@ data class ExportBatchConfig(
     val voiceName: String = "",
     val localeTag: String = "",
     val speechRate: Float = 1.0f,
-    val pitch: Float = 1.0f
+    val pitch: Float = 1.0f,
+    /** Synthesise each sentence through its character's own voice, when a script exists. */
+    val multiVoiceEnabled: Boolean = false
 )
 
 data class ExportProgressState(

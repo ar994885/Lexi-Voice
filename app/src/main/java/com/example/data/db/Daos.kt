@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
+import androidx.room.Update
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
@@ -444,4 +445,59 @@ interface PronunciationRuleDao {
 
     @Query("DELETE FROM pronunciation_rules WHERE id = :id")
     suspend fun deleteRule(id: Long)
+}
+
+/**
+ * Cast and per-chapter script storage. Deliberately small: the repository owns the
+ * decisions, this owns the SQL.
+ */
+@Dao
+interface CharacterVoiceDao {
+    @Query(
+        """
+        SELECT * FROM book_characters
+        WHERE bookId = :bookId
+        ORDER BY CASE WHEN canonicalName = 'Narrator' THEN 0 ELSE 1 END, firstSeenChapter ASC, canonicalName COLLATE NOCASE ASC
+        """
+    )
+    fun observeCharactersForBook(bookId: Long): Flow<List<BookCharacterEntity>>
+
+    @Query(
+        """
+        SELECT * FROM book_characters
+        WHERE bookId = :bookId
+        ORDER BY CASE WHEN canonicalName = 'Narrator' THEN 0 ELSE 1 END, firstSeenChapter ASC, canonicalName COLLATE NOCASE ASC
+        """
+    )
+    suspend fun getCharactersForBook(bookId: Long): List<BookCharacterEntity>
+
+    @Query("SELECT * FROM book_characters WHERE bookId = :bookId AND canonicalName = :name COLLATE NOCASE LIMIT 1")
+    suspend fun getCharacterByName(bookId: Long, name: String): BookCharacterEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCharacter(character: BookCharacterEntity): Long
+
+    @Update
+    suspend fun updateCharacter(character: BookCharacterEntity)
+
+    @Query("DELETE FROM book_characters WHERE id = :id")
+    suspend fun deleteCharacter(id: Long)
+
+    @Query("DELETE FROM book_characters WHERE bookId = :bookId")
+    suspend fun clearCharactersForBook(bookId: Long)
+
+    @Query("SELECT * FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex LIMIT 1")
+    suspend fun getChapterScript(bookId: Long, chapterIndex: Int): ChapterSpeakerScriptEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex)")
+    fun observeHasChapterScript(bookId: Long, chapterIndex: Int): Flow<Boolean>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChapterScript(script: ChapterSpeakerScriptEntity): Long
+
+    @Query("DELETE FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex")
+    suspend fun deleteChapterScript(bookId: Long, chapterIndex: Int)
+
+    @Query("DELETE FROM chapter_speaker_scripts WHERE bookId = :bookId")
+    suspend fun clearScriptsForBook(bookId: Long)
 }
