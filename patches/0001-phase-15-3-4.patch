@@ -1,0 +1,77 @@
+diff --git a/app/src/main/java/com/example/ui/ReaderViewModel.kt b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+--- a/app/src/main/java/com/example/ui/ReaderViewModel.kt
++++ b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+@@ -361,7 +361,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application)
+     fun openBook(bookId: Long) {
+         observeEditedTerms(bookId)
+         viewModelScope.launch {
+-            _uiState.value = ReaderUiState(isLoading = true)
++            // Re-entering the reader runs this again (ReaderScreen's LaunchedEffect(bookId)),
++            // and wiping the state here nulls webChapterPayload — which drops the WebView out
++            // of the composition, rebuilds it and re-parses the chapter. That is the three
++            // "chapter load" lines the Phase 14B log showed per entry (Phase 15.4). Keep the
++            // chapter that is already on screen while the re-open runs; the payload that
++            // comes back is byte-identical, so the WebView sees the same content key and
++            // does not reload.
++            val previous = _uiState.value
++            _uiState.value = if (previous.book?.id == bookId && previous.webChapterPayload != null) {
++                previous.copy(isLoading = true)
++            } else {
++                ReaderUiState(isLoading = true)
++            }
+             val book = libraryRepo.getBookById(bookId)
+             if (book == null) {
+                 _uiState.value = ReaderUiState(isLoading = false, errorMessage = "Book not found")
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -746,3 +746,49 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+   conditional on testing). No change to the docked bar, the appearance bar or the More menu.
+   The reader still restores by pixel offset on entry (14C); following takes over only once
+   playback starts.
++
++## Phase 15.3 — the docked bar's X stops playback (record written after the fact)
++
++- **Cause.** The X on the reader's docked TTS bar called `onCollapseToAppearance`, which only
++  hid the bar and returned to the appearance bar. Audio kept playing, and the reader had
++  pause but no stop.
++- **Fix, applied as `patches/lexi-voice-clone-stop-tts`.** Not written by the agent; recorded
++  here because this log is the authoritative history and the change touched four files.
++  `ReaderViewModel.stopTtsPlayback()` copies the TTS chapter and sentence into the in-memory
++  book, clears `jumpHighlightSentenceIndex` and sends `TtsPlaybackService.ACTION_STOP`;
++  `ReaderAudioPlayerDockedBar`'s parameter is renamed `onStopAndClose`; `ReaderScreen`'s
++  lambda calls it, clears `followEnabled` and hides the bar; the icon's content description
++  now reads "Stop and close TTS player".
++- **The stop path it lands in, verified by reading** (the service was not modified):
++  `ACTION_STOP` → `stopPlaybackAndService()`, which clears `isActive`, `isPlaying`,
++  `sourceType` and `bookId`, drops the overlay, removes the foreground notification and
++  deactivates the media session. No half-stopped state is left behind.
++- **Deliberately not done.** The position at stop is not written to the database: it reaches
++  the DB only when the reader is left through back, which calls `saveScrollProgress`.
++  Stopping and then killing the process loses it. Recorded, not fixed. The collapse-to-
++  appearance route is now the centre tap alone, which is intended.
++- **Not touched: `patches/patch`.** That one-byte file is the placeholder that keeps the
++  `patches/` folder in git, because git does not track an empty directory. It stays.
++
++## Phase 15.4 — re-entering the reader no longer rebuilds the chapter
++
++- **Cause, from the 14B log.** Every entry printed three `chapter load` lines (`idx=3`,
++  `idx=0`, `idx=3`). The middle one was not a load: `openBook()` starts with
++  `_uiState.value = ReaderUiState(isLoading = true)`, and that nulls `webChapterPayload`. The
++  reader's `webChapterPayload != null` branch then leaves the composition, so the WebView is
++  destroyed, and the chapter is parsed and rebuilt when the payload returns. The 14B log line
++  keyed on `(currentChapterIndex, webChapterPayload)`, so it printed the wipe as if it were a
++  load — that was the instrumentation being too coarse, not a third load.
++- **Fix.** `openBook()` keeps the state it already has when the same book is loaded
++  (`previous.copy(isLoading = true)` instead of a fresh `ReaderUiState`), so the payload
++  survives the re-open and the WebView stays mounted. The payload that comes back is
++  byte-identical, so `contentKey` is unchanged and the WebView does not reload.
++- **Effect.** One entry now costs one `openBook` instead of a WebView teardown and rebuild,
++  and the reading position is no longer thrown away on the way back from Export edited book.
++  14C's density fix stays as the safety net for the paths that do still restore — rotation
++  and a cold open.
++- **Deliberately not done.** `EpubParser.parseBookStructure` still runs on every entry: a full
++  EPUB structure parse, not just a chapter load. Skipping it when the same book is already
++  open is the next step if entry still feels slow, but it changes when the book row is
++  refreshed from the database (finished flag, shelf, title), so it deserves its own patch.
++  Nothing else in `openBook` was reordered, and `patches/patch` is untouched.
