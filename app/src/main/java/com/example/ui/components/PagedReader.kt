@@ -493,6 +493,10 @@ fun PagedReader(
                 // while paged-engine.js owns 100% of pagination CSS & DOM stage rules!
                 wv.evaluateJavascript(buildThemeInjectionScript(readerSettings, forceScrollMode = true), null)
                 wv.evaluateJavascript(buildUserCustomCssScript(readerSettings.customCss), null)
+                // The theme and the custom CSS were appended after the engine's sheet, and
+                // they carry !important rules too. Hand the last word back to the engine and
+                // re-measure, or the column strip becomes a scroller and pages drift.
+                wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.reassertStyles && window.LexiPaged.reassertStyles();", null)
                 val marginPx = readerSettings.horizontalMarginDp.coerceIn(8, 48)
                 val speedMs = readerSettings.pageTurnSpeedMs.coerceIn(150, 600)
                 val animStyle = readerSettings.pageTurnStyle.name
@@ -917,6 +921,7 @@ fun PagedReader(
                                     view?.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName), null)
                                     view?.evaluateJavascript(buildThemeInjectionScript(settingsNow, forceScrollMode = true), null)
                                     view?.evaluateJavascript(buildUserCustomCssScript(settingsNow.customCss), null)
+                view?.evaluateJavascript("window.LexiPaged && window.LexiPaged.reassertStyles && window.LexiPaged.reassertStyles();", null)
 
                                     // 2. Inject and initialize the self-contained the paged reader Paged Engine (`paged-engine.js`)
                                     if (pagedEngineScriptText.isNotBlank()) {

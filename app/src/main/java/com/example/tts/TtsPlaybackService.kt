@@ -59,6 +59,9 @@ class TtsPlaybackService : Service() {
 
     private var currentUtteranceId: String = ""
 
+    /** Mirrors the preference so the TTS init callback can read it without suspending. */
+    @Volatile private var disabledEngines: Set<String> = emptySet()
+
     // ---- Character voices -------------------------------------------------
     /** Sentence index -> speaker for the chapter on screen, loaded from the saved script. */
     private var cachedAssignments: Map<Int, SentenceSpeakerAssignment> = emptyMap()
@@ -173,9 +176,11 @@ class TtsPlaybackService : Service() {
                     selectedLocaleTag = prefs.localeTag,
                     // Read back, not just written. Without this the switch came up off on
                     // every cold start and the sheet disagreed with what playback did.
-                    multiVoiceEnabled = prefs.multiVoiceEnabled
+                    multiVoiceEnabled = prefs.multiVoiceEnabled,
+                    disabledEngines = prefs.disabledEngines
                 )
             }
+            disabledEngines = prefs.disabledEngines
             initTts(prefs.enginePackage.ifBlank { null })
         }
     }
@@ -301,6 +306,15 @@ class TtsPlaybackService : Service() {
                 applyVoiceSelection(voiceName, localeTag)
                 if (TtsStateHolder.state.value.isPlaying) speakCurrentSentence()
             }
+            ACTION_RELOAD_ENGINES -> {
+                serviceScope.launch {
+                    val prefs = (application as LexiVoiceApplication)
+                        .preferencesRepository.ttsSettings.first()
+                    disabledEngines = prefs.disabledEngines
+                    TtsStateHolder.updateState { it.copy(disabledEngines = prefs.disabledEngines) }
+                    initTts(TtsStateHolder.state.value.selectedEnginePackage.ifBlank { null })
+                }
+            }
             ACTION_SET_MULTI_VOICE -> {
                 val enabled = intent.getBooleanExtra(EXTRA_BOOL, false)
                 val app = application as? LexiVoiceApplication
@@ -385,8 +399,14 @@ class TtsPlaybackService : Service() {
         val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts ?: return@OnInitListener
+                val disabled = disabledEngines
                 val engines = runCatching {
-                    engine.engines.map { TtsEngineOption(it.name, it.label) }
+                    engine.engines
+                        // An engine the reader switched off is not offered, not probed for
+                        // voices, and not used for a character. Filtered here, at the one
+                        // place the list is built, so every consumer inherits it.
+                        .filterNot { it.name in disabled }
+                        .map { TtsEngineOption(it.name, it.label) }
                 }.getOrDefault(emptyList())
 
                 val resolvedPkg = activeEnginePackage.ifBlank {
@@ -1442,6 +1462,8 @@ class TtsPlaybackService : Service() {
         const val ACTION_TEST_SPEAK = "com.example.tts.TEST_SPEAK"
         /** Turn per-character voices on or off. */
         const val ACTION_SET_MULTI_VOICE = "com.example.tts.SET_MULTI_VOICE"
+        /** Re-read the disabled-engine list and rebuild the engine list. */
+        const val ACTION_RELOAD_ENGINES = "com.example.tts.RELOAD_ENGINES"
         /** Speak one character's sample through their own engine, without moving the book. */
         const val ACTION_TEST_CHARACTER_VOICE = "com.example.tts.TEST_CHARACTER_VOICE"
         /** Run the offline attribution engine on the chapter on screen. */

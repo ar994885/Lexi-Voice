@@ -391,6 +391,74 @@ fun SettingsScreen(
                     )
                 }
             }
+            if (show_listening) {
+                item {
+                    SettingsGroupHeader(
+                        title = "Speech engines",
+                        explanation = "Engines that ship with the system cannot be uninstalled, so they are switched off here instead. A disabled engine is not offered for narration, not used for a character, and not asked for its voices.",
+                        testTag = "settings_group_engines"
+                    )
+                }
+                item {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_engine_list")
+                    ) {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            val engines = ttsState.availableEngines
+                            if (engines.isEmpty()) {
+                                Text(
+                                    text = "No speech engines reported yet. Open a book and start narration once, then come back.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                )
+                            }
+                            engines.forEach { engine ->
+                                val isDisabled = engine.packageName in ttsState.disabledEngines
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            scope.launch {
+                                                val next = if (isDisabled) {
+                                                    ttsState.disabledEngines - engine.packageName
+                                                } else {
+                                                    ttsState.disabledEngines + engine.packageName
+                                                }
+                                                prefsRepo.updateTtsSettings { it.copy(disabledEngines = next) }
+                                                TtsPlaybackService.sendAction(
+                                                    context,
+                                                    TtsPlaybackService.ACTION_RELOAD_ENGINES
+                                                )
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .testTag("engine_toggle_${engine.packageName}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(engine.label.ifBlank { engine.packageName }, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            text = if (isDisabled) "Off — will not narrate" else engine.packageName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    androidx.compose.material3.Switch(
+                                        checked = !isDisabled,
+                                        onCheckedChange = null
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (show_reading) {
             item {
                 SettingsGroupHeader(

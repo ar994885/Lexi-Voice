@@ -1374,7 +1374,7 @@ internal fun buildThemeInjectionScript(
             width: 100vw !important;
             margin: 0 !important;
             padding: 0 !important;
-            overflow-x: auto !important;
+            overflow-x: ${if (forceScrollMode) "hidden" else "auto"} !important;
             overflow-y: hidden !important;
             scrollbar-width: none !important;
             box-sizing: border-box !important;

@@ -440,13 +440,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 book.currentChapterIndex.coerceIn(0, chapters.lastIndex)
                 }
+                // A sentence index is chapter-relative, so it may only be applied to the
+                // chapter it was saved in. Without this guard a position from chapter 700
+                // was replayed at the same sentence number of whatever chapter opened —
+                // "it opens at the same spot in any chapter".
                 val jumpSentence = if (hasPendingJump) {
                     pendingJumpSentence.coerceAtLeast(0)
-                    } else if (book.currentSentenceIndex > 0) {
-book.currentSentenceIndex
-} else {
--1
-}
+                } else if (book.currentSentenceIndex > 0 &&
+                    book.currentChapterIndex == targetChapterIdx
+                ) {
+                    book.currentSentenceIndex
+                } else {
+                    -1
+                }
 if (hasPendingJump) {
 pendingJumpBookId = -1L
 pendingJumpChapter = -1

@@ -90,7 +90,9 @@ data class TtsPlaybackState(
     /** Set when a character voice could not start, so the sheet can offer a way out. */
     val multiVoiceErrorMessage: String = "",
     /** Every voice on every installed engine, for the cast picker. */
-    val allMultiEngineVoices: List<TtsVoiceOption> = emptyList()
+    val allMultiEngineVoices: List<TtsVoiceOption> = emptyList(),
+    /** Engines the reader has switched off; the Settings list shows them as Off. */
+    val disabledEngines: Set<String> = emptySet()
 )
 
 data class TtsSessionContent(

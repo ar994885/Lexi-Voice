@@ -1151,6 +1151,24 @@
     installed: true,
     version: S.version,
 
+    /**
+     * Put this engine's stylesheet back at the end of <head> and re-measure.
+     *
+     * The reader injects its theme and the reader's custom CSS *after* this script has
+     * styled the page, and those rules are !important too. The theme carries
+     * `html { overflow-x: auto }` for Continuous Flow, which on this surface turns the
+     * column strip into a scroller: the browser moves it and translate3d moves it again,
+     * so pages land blank or half off-screen. Re-appending puts this sheet last, where
+     * `overflow: hidden` wins again.
+     */
+    reassertStyles: function () {
+      var el = document.getElementById(STYLE_ID);
+      if (el && el.parentNode) el.parentNode.appendChild(el);
+      applyModeStyles();
+      if (S.enabled) API.recalc();
+      return API;
+    },
+
     init: function (opts) {
       if (opts) API.configure(opts);
       applyModeStyles();

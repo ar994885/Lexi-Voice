@@ -61,7 +61,7 @@ class MultiEngineTtsPool(
                 getOrInitEngine(pkg)
             } ?: continue
 
-            val engineVoices = runCatching {
+            fun collect(): List<TtsVoiceOption> = runCatching {
                 engine.voices.orEmpty()
                     .sortedWith(compareBy({ it.locale.displayName }, { it.name }))
                     .map { v ->
@@ -75,6 +75,38 @@ class MultiEngineTtsPool(
                         )
                     }
             }.getOrDefault(emptyList())
+
+            var engineVoices = collect()
+
+            // An engine only lists voices for languages it has been asked about. Several
+            // report nothing at all until setLanguage() has succeeded for one of their
+            // languages, which is why a phone with four engines could show one. Walk the
+            // engine's own language list the way the system's TTS settings page does.
+            if (engineVoices.isEmpty()) {
+                runCatching {
+                    engine.availableLanguages.orEmpty().forEach { lang ->
+                        runCatching { engine.setLanguage(lang) }
+                    }
+                }
+                engineVoices = collect()
+            }
+
+            // Still nothing: the engine is installed and initialised, so it belongs in the
+            // list anyway. One entry with an empty voice name means "this engine's default
+            // voice" — setLanguage/voice are left alone at speak time and the engine picks.
+            if (engineVoices.isEmpty()) {
+                engineVoices = listOf(
+                    TtsVoiceOption(
+                        name = "",
+                        localeTag = runCatching { engine.voice?.locale?.toLanguageTag() }
+                            .getOrNull().orEmpty(),
+                        displayLocale = "Default voice",
+                        isNetworkRequired = false,
+                        enginePackage = pkg,
+                        engineLabel = label
+                    )
+                )
+            }
 
             // A voice that needs the network is not a voice this build will ever use. It is
             // dropped here, at the only place voices enter the app, so the cast picker, the
