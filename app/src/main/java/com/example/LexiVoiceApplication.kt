@@ -110,7 +110,10 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
     val characterVoiceRepository: CharacterVoiceRepository by lazy {
         CharacterVoiceRepository(
             dao = database.characterVoiceDao(),
-            context = this
+            context = this,
+            // A whole-book save is one transaction; without the database it could only be
+            // a sequence of writes that a failure part-way would leave half-done.
+            database = database
         )
     }
 

@@ -53,9 +53,21 @@ class CharacterCastJsonStore(private val baseDir: File) {
         }.getOrNull()
     }
 
+    /** Best effort: a failed write is ignored, because nothing depends on it surviving. */
     fun saveScanRecord(bookId: Long, record: CastScanRecord) {
+        runCatching { saveScanRecordStrict(bookId, record) }
+    }
+
+    /**
+     * The same write, but a failure propagates.
+     *
+     * Used from inside the whole-book save's transaction, where a file that could not be
+     * written has to roll the database back rather than leave the UI and export reading two
+     * different books.
+     */
+    fun saveScanRecordStrict(bookId: Long, record: CastScanRecord) {
         if (bookId <= 0L) return
-        runCatching {
+        run {
             val root = JSONObject().apply {
                 put("bookId", bookId)
                 put("completedAt", record.completedAt)
@@ -142,9 +154,15 @@ class CharacterCastJsonStore(private val baseDir: File) {
         }.getOrDefault(CharacterCast(bookId = bookId))
     }
 
+    /** Best effort: a failed write is ignored. */
     fun save(cast: CharacterCast) {
+        runCatching { saveStrict(cast) }
+    }
+
+    /** The same write, but a failure propagates. See [saveScanRecordStrict]. */
+    fun saveStrict(cast: CharacterCast) {
         if (cast.bookId <= 0L) return
-        runCatching {
+        run {
             val root = JSONObject().apply {
                 put("bookId", cast.bookId)
                 put("updatedAt", System.currentTimeMillis())

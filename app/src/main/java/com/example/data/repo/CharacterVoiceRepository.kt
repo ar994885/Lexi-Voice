@@ -6,7 +6,6 @@ import com.example.attribution.CharacterCast
 import com.example.attribution.CastCandidate
 import com.example.attribution.CastReconciliation
 import com.example.attribution.CastScanRecord
-import com.example.attribution.ChapterAttributionResult
 import com.example.attribution.ChapterCastEvidence
 import com.example.attribution.WholeBookScanSession
 import com.example.attribution.CharacterCastJsonStore
@@ -15,7 +14,9 @@ import com.example.attribution.CharacterProfile
 import com.example.attribution.Gender
 import com.example.attribution.SpeakerAttributionEngine
 import com.example.data.db.BookCharacterEntity
+import androidx.room.withTransaction
 import com.example.data.db.ChapterSpeakerScriptEntity
+import com.example.data.db.LexiDatabase
 import com.example.data.db.CharacterVoiceDao
 import com.example.epub.ReaderSentence
 import com.example.tts.CharacterVoiceCatalog
@@ -57,6 +58,12 @@ class CharacterVoiceRepository(
     // A property, not a bare constructor parameter: the whole-book scan reads it from
     // inside a method, and a non-`val` parameter is only in scope in initializers.
     private val context: Context? = null,
+    /**
+     * The database, for one reason: a whole-book save has to be one transaction. Null only
+     * in a harness that has no database, where the save still runs in order but without
+     * the rollback guarantee.
+     */
+    private val database: LexiDatabase? = null,
     private val attributionEngine: SpeakerAttributionEngine = SpeakerAttributionEngine(),
     private val jsonStore: CharacterCastJsonStore? = context?.filesDir?.let { CharacterCastJsonStore(it) }
         ?: runCatching { CharacterCastJsonStore(File(System.getProperty("java.io.tmpdir") ?: ".")) }.getOrNull()
@@ -630,20 +637,33 @@ class CharacterVoiceRepository(
 
             // ---- Pass 3: assign against the final cast, so a late chapter can correct an early one ----
             WholeBookCastStateHolder.phase("Assigning speakers", chapters.size)
-            val finalResults = ArrayList<Pair<LoadedChapter, ChapterAttributionResult>>(loaded.size)
+            val readableChapters = loaded.filterNot { it.unreadable }.map { it.index }.toSet()
+            val clearScriptChapters = loaded
+                .filterNot { it.unreadable }
+                .filter { it.sentences.isEmpty() }
+                .map { it.index }
+                .toSet()
+            val finalResults = ArrayList<WholeBookCommit.ChapterResult>(loaded.size)
             for ((position, chapter) in loaded.withIndex()) {
                 coroutineContext.ensureActive()
-                if (!chapter.unreadable) {
-                    val result = runCatching {
-                        attributionEngine.analyzeChapter(
-                            rawXhtml = chapter.rawXhtml,
-                            sentences = chapter.sentences,
-                            existingCast = reconciliation.profiles,
-                            narrativeConfig = narrativeConfig,
-                            ignoredNames = ignoredNames
+                if (!chapter.unreadable && chapter.sentences.isNotEmpty()) {
+                    // Deliberately not swallowed. A chapter that cannot be re-assigned must
+                    // abort the scan: skipping it would leave its old script in export while
+                    // the book is marked complete.
+                    val result = attributionEngine.analyzeChapter(
+                        rawXhtml = chapter.rawXhtml,
+                        sentences = chapter.sentences,
+                        existingCast = reconciliation.profiles,
+                        narrativeConfig = narrativeConfig,
+                        ignoredNames = ignoredNames
+                    )
+                    finalResults.add(
+                        WholeBookCommit.ChapterResult(
+                            chapterIndex = chapter.index,
+                            contentHash = computeChapterHash(chapter.sentences),
+                            assignmentsJson = serializeAssignmentsJson(result.sentenceSpeakers)
                         )
-                    }.getOrNull()
-                    if (result != null) finalResults.add(chapter to result)
+                    )
                 }
                 WholeBookCastStateHolder.progress(
                     position + 1,
@@ -655,14 +675,6 @@ class CharacterVoiceRepository(
 
             // ---- One save, after every pass has succeeded ----
             WholeBookCastStateHolder.phase("Saving", chapters.size)
-            commitWholeBook(
-                bookId = bookId,
-                results = finalResults,
-                reconciliation = reconciliation,
-                availableLocalVoices = availableLocalVoices,
-                localeTag = localeTag
-            )
-
             val record = CastScanRecord(
                 completedAt = System.currentTimeMillis(),
                 chapterCount = chapters.size,
@@ -670,7 +682,23 @@ class CharacterVoiceRepository(
                 contentSignature = signature,
                 candidates = reconciliation.candidates
             )
-            jsonStore?.saveScanRecord(bookId, record)
+            WholeBookCommit.commit(
+                // Every database write goes through here, so a failure part-way leaves the
+                // previous book untouched instead of half-updated.
+                transactional = { block ->
+                    val db = database
+                    if (db != null) db.withTransaction { block() } else block()
+                },
+                store = castCommitStore(),
+                bookId = bookId,
+                results = finalResults,
+                readableChapters = readableChapters,
+                clearScriptChapters = clearScriptChapters,
+                reconciliation = reconciliation,
+                availableLocalVoices = availableLocalVoices,
+                localeTag = localeTag,
+                record = record
+            )
             WholeBookCastStateHolder.completed(bookId, bookTitle, record)
 
             WholeBookCastOutcome.Completed(
@@ -692,175 +720,42 @@ class CharacterVoiceRepository(
         }
     }
 
-    /**
-     * The only place a whole-book scan writes.
-     *
-     * Called once, after every pass succeeded, so a cancelled run cannot leave export with a
-     * mix of old and new chapter scripts.
-     */
-    private suspend fun commitWholeBook(
-        bookId: Long,
-        results: List<Pair<LoadedChapter, ChapterAttributionResult>>,
-        reconciliation: CastReconciliation,
-        availableLocalVoices: List<TtsVoiceOption>,
-        localeTag: String
-    ) {
-        val existingRows = dao.getCharactersForBook(bookId)
-        val byKey = linkedMapOf<String, BookCharacterEntity>()
-        existingRows.forEach { row -> byKey[row.canonicalName.lowercase(Locale.ROOT)] = row }
-        existingRows.forEach { row ->
-            parseAliasesJson(row.aliasesJson).forEach { alias ->
-                byKey.putIfAbsent(alias.lowercase(Locale.ROOT), row)
-            }
+    /** The database, narrowed to the writes a whole-book save is allowed to make. */
+    private fun castCommitStore(): CastCommitStore = object : CastCommitStore {
+        override suspend fun getCharacters(bookId: Long): List<BookCharacterEntity> =
+            dao.getCharactersForBook(bookId)
+
+        override suspend fun deleteCharacter(id: Long) = dao.deleteCharacter(id)
+
+        override suspend fun updateCharacter(character: BookCharacterEntity) =
+            dao.updateCharacter(character)
+
+        override suspend fun insertCharacter(character: BookCharacterEntity): Long =
+            dao.upsertCharacter(character)
+
+        override suspend fun getChapterScript(
+            bookId: Long,
+            chapterIndex: Int
+        ): ChapterSpeakerScriptEntity? = dao.getChapterScript(bookId, chapterIndex)
+
+        override suspend fun upsertChapterScript(script: ChapterSpeakerScriptEntity) {
+            dao.upsertChapterScript(script)
         }
 
-        val usedVoiceKeys = mutableMapOf<String, Int>()
-        val usedEngines = mutableMapOf<String, Int>()
-        existingRows.forEach { row ->
-            if (row.localVoiceName.isNotBlank()) {
-                val key = CharacterVoiceCatalog.voiceKey(row.localEnginePackage, row.localVoiceName)
-                usedVoiceKeys[key] = (usedVoiceKeys[key] ?: 0) + 1
-            }
-            if (row.localEnginePackage.isNotBlank()) {
-                usedEngines[row.localEnginePackage] = (usedEngines[row.localEnginePackage] ?: 0) + 1
-            }
+        override suspend fun deleteChapterScript(bookId: Long, chapterIndex: Int) =
+            dao.deleteChapterScript(bookId, chapterIndex)
+
+        override fun parseAliases(aliasesJson: String): List<String> =
+            parseAliasesJson(aliasesJson)
+
+        // Strict on purpose: these run inside the save's transaction, so a write that
+        // cannot be completed must roll the database back rather than be swallowed.
+        override suspend fun syncCastSnapshot(bookId: Long) =
+            syncJsonSnapshotFromRoom(bookId, strict = true)
+
+        override fun saveScanRecord(bookId: Long, record: CastScanRecord) {
+            jsonStore?.saveScanRecordStrict(bookId, record)
         }
-
-        // 1. Drop what the book no longer supports. A manual character is never dropped,
-        //    which the reconciler has already guaranteed; this is the belt to that braces.
-        val droppedKeys = reconciliation.droppedNames
-            .map { it.lowercase(Locale.ROOT) }
-            .toSet()
-        val deletedIds = mutableSetOf<Long>()
-        if (droppedKeys.isNotEmpty()) {
-            existingRows
-                .filter { !it.isUserCustomized && it.canonicalName.lowercase(Locale.ROOT) in droppedKeys }
-                .forEach { row ->
-                    if (deletedIds.add(row.id)) dao.deleteCharacter(row.id)
-                }
-        }
-
-        // 2. Upsert the reconciled cast, keeping every field the reader owns.
-        var ordinal = existingRows.count {
-            !it.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)
-        }
-        for (profile in reconciliation.profiles) {
-            val key = profile.canonicalName.lowercase(Locale.ROOT)
-            val existing = byKey[key]
-                ?: profile.aliases.firstNotNullOfOrNull { byKey[it.lowercase(Locale.ROOT)] }
-
-            val detectedGender = when (profile.gender) {
-                Gender.MALE -> CharacterVoiceCatalog.GENDER_MALE
-                Gender.FEMALE -> CharacterVoiceCatalog.GENDER_FEMALE
-                else -> CharacterVoiceCatalog.GENDER_NEUTRAL
-            }
-
-            if (existing != null) {
-                if (existing.id in deletedIds) continue
-                val refinedGender = if (!existing.isUserCustomized &&
-                    detectedGender != CharacterVoiceCatalog.GENDER_NEUTRAL
-                ) {
-                    detectedGender
-                } else {
-                    existing.gender
-                }
-                val mergedAliases = (parseAliasesJson(existing.aliasesJson) + profile.aliases + existing.canonicalName)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() && !it.equals(existing.canonicalName, ignoreCase = true) }
-                    .distinctBy { it.lowercase(Locale.ROOT) }
-
-                val needsVoice = !existing.isUserCustomized && existing.localVoiceName.isBlank()
-                val allocated = if (needsVoice) {
-                    CharacterVoiceCatalog.pickMultiEngineLocalVoice(
-                        gender = refinedGender,
-                        availableVoices = availableLocalVoices,
-                        preferredLocaleTag = localeTag,
-                        alreadyUsedVoiceKeys = usedVoiceKeys,
-                        alreadyUsedEngines = usedEngines,
-                        characterOrdinal = ordinal
-                    )
-                } else {
-                    null
-                }
-
-                val updated = existing.copy(
-                    canonicalName = if (existing.isUserCustomized) existing.canonicalName else profile.canonicalName,
-                    aliasesJson = JSONArray(mergedAliases).toString(),
-                    gender = refinedGender,
-                    archetype = existing.archetype.ifBlank {
-                        profile.archetype.ifBlank { "Speaking character" }
-                    },
-                    localVoiceName = allocated?.voiceName ?: existing.localVoiceName,
-                    localEnginePackage = allocated?.enginePackage ?: existing.localEnginePackage,
-                    localLocaleTag = allocated?.localeTag ?: existing.localLocaleTag,
-                    pitchOffset = allocated?.pitchOffset ?: existing.pitchOffset,
-                    confidence = maxOf(existing.confidence, profile.confidence),
-                    mentionCount = maxOf(existing.mentionCount, profile.mentionCount)
-                )
-                dao.updateCharacter(updated)
-                if (updated.localVoiceName.isNotBlank()) {
-                    val vKey = CharacterVoiceCatalog.voiceKey(updated.localEnginePackage, updated.localVoiceName)
-                    usedVoiceKeys[vKey] = (usedVoiceKeys[vKey] ?: 0) + 1
-                }
-                if (updated.localEnginePackage.isNotBlank()) {
-                    usedEngines[updated.localEnginePackage] =
-                        (usedEngines[updated.localEnginePackage] ?: 0) + 1
-                }
-            } else {
-                val allocated = CharacterVoiceCatalog.pickMultiEngineLocalVoice(
-                    gender = detectedGender,
-                    availableVoices = availableLocalVoices,
-                    preferredLocaleTag = localeTag,
-                    alreadyUsedVoiceKeys = usedVoiceKeys,
-                    alreadyUsedEngines = usedEngines,
-                    characterOrdinal = ordinal
-                )
-                val entity = BookCharacterEntity(
-                    bookId = bookId,
-                    canonicalName = profile.canonicalName,
-                    aliasesJson = JSONArray(profile.aliases).toString(),
-                    gender = detectedGender,
-                    archetype = profile.archetype.ifBlank { "Speaking character" },
-                    colorHex = CharacterVoiceCatalog.pickColorHex(ordinal, isNarrator = false),
-                    localVoiceName = allocated.voiceName,
-                    localEnginePackage = allocated.enginePackage,
-                    localLocaleTag = allocated.localeTag,
-                    confidence = profile.confidence,
-                    mentionCount = profile.mentionCount,
-                    pitchOffset = allocated.pitchOffset,
-                    rateOffset = 1.0f,
-                    isUserCustomized = false,
-                    firstSeenChapter = 0
-                )
-                val insertedId = dao.upsertCharacter(entity)
-                byKey[key] = entity.copy(id = insertedId)
-                if (allocated.voiceName.isNotBlank()) {
-                    val vKey = CharacterVoiceCatalog.voiceKey(allocated.enginePackage, allocated.voiceName)
-                    usedVoiceKeys[vKey] = (usedVoiceKeys[vKey] ?: 0) + 1
-                }
-                if (allocated.enginePackage.isNotBlank()) {
-                    usedEngines[allocated.enginePackage] = (usedEngines[allocated.enginePackage] ?: 0) + 1
-                }
-                ordinal++
-            }
-        }
-
-        // 3. Every chapter script, written together with the cast it was decided against.
-        for ((chapter, result) in results) {
-            val existingScript = dao.getChapterScript(bookId, chapter.index)
-            dao.upsertChapterScript(
-                ChapterSpeakerScriptEntity(
-                    id = existingScript?.id ?: 0L,
-                    bookId = bookId,
-                    chapterIndex = chapter.index,
-                    contentHash = computeChapterHash(chapter.sentences),
-                    assignmentsJson = serializeAssignmentsJson(result.sentenceSpeakers),
-                    analyzedAt = System.currentTimeMillis()
-                )
-            )
-        }
-
-        syncJsonSnapshotFromRoom(bookId)
     }
 
     private companion object {
@@ -1029,7 +924,7 @@ class CharacterVoiceRepository(
         syncJsonSnapshotFromRoom(bookId)
     }
 
-    private suspend fun syncJsonSnapshotFromRoom(bookId: Long) {
+    private suspend fun syncJsonSnapshotFromRoom(bookId: Long, strict: Boolean = false) {
         if (bookId <= 0L || jsonStore == null) return
         val currentConfig = jsonStore.load(bookId).narrativeConfig
         val roomRows = dao.getCharactersForBook(bookId)
@@ -1051,13 +946,18 @@ class CharacterVoiceRepository(
                 colorHex = row.colorHex
             )
         }
-        jsonStore.save(
-            CharacterCast(
-                bookId = bookId,
-                narrativeConfig = currentConfig,
-                characters = profiles
-            )
+        val snapshot = CharacterCast(
+            bookId = bookId,
+            narrativeConfig = currentConfig,
+            characters = profiles
         )
+        if (strict) {
+            // Inside the whole-book save's transaction: a snapshot that cannot be written
+            // must roll the rows back, not be silently skipped.
+            jsonStore.saveStrict(snapshot)
+        } else {
+            jsonStore.save(snapshot)
+        }
     }
 
     private fun mergeRoomAndJsonProfiles(
