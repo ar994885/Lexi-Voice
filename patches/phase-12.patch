@@ -1,0 +1,1355 @@
+diff --git a/app/src/main/assets/paged-engine.js b/app/src/main/assets/paged-engine.js
+index ea6f8b4..34d5090 100644
+--- a/app/src/main/assets/paged-engine.js
++++ b/app/src/main/assets/paged-engine.js
+@@ -234,7 +234,7 @@
+     var gap = m * 2;
+     el.textContent = S.enabled
+       ? 'html{position:relative!important;overflow:hidden!important;overflow-x:hidden!important;overflow-y:hidden!important;' +
+-        'touch-action:pan-y!important;height:100%!important;width:100vw!important;margin:0!important;padding:0!important;' +
++        'touch-action:none!important;height:100%!important;width:100vw!important;margin:0!important;padding:0!important;' +
+         'scrollbar-width:none!important;box-sizing:border-box!important;}' +
+         'html::-webkit-scrollbar{display:none!important;}' +
+         'html,body{overscroll-behavior:none!important;}' +
+@@ -242,6 +242,7 @@
+         'width:100vw!important;height:calc(100vh - 28px)!important;margin:14px 0!important;' +
+         'padding:0 ' + m + 'px!important;box-sizing:border-box!important;' +
+         'overflow:visible!important;overflow-x:visible!important;overflow-y:visible!important;' +
++        'touch-action:none!important;-ms-touch-action:none!important;' +
+         'column-width:calc(100vw - ' + gap + 'px)!important;' +
+         '-webkit-column-width:calc(100vw - ' + gap + 'px)!important;' +
+         'column-gap:' + gap + 'px!important;-webkit-column-gap:' + gap + 'px!important;' +
+@@ -335,6 +336,43 @@
+     if (notify) notifyPageState();
+   }
+ 
++  /**
++   * Re-pins the native scroll offsets to (0, 0) and restores the resting page
++   * transform.
++   *
++   * Paged mode is a translate3d step, never a scroll. Some WebViews still pan the
++   * document on a vertical swipe, because their scrolling is the platform's own
++   * and ignores `overflow:hidden`; the reader then sees the page slide up into
++   * black space. Calling this on every vertical gesture, and on any stray scroll,
++   * puts the page back under the viewport immediately.
++   */
++  function pinScroll() {
++    try {
++      var se = document.scrollingElement || document.documentElement;
++      if (se && (se.scrollTop || se.scrollLeft)) {
++        se.scrollTop = 0;
++        se.scrollLeft = 0;
++      }
++      if (document.documentElement &&
++          (document.documentElement.scrollTop || document.documentElement.scrollLeft)) {
++        document.documentElement.scrollTop = 0;
++        document.documentElement.scrollLeft = 0;
++      }
++      if (document.body && (document.body.scrollTop || document.body.scrollLeft)) {
++        document.body.scrollTop = 0;
++        document.body.scrollLeft = 0;
++      }
++      if (global.scrollY || global.scrollX) {
++        global.scrollTo(0, 0);
++      }
++      // Never fight a turn that is mid-flight; its own renderer owns the transform.
++      if (!S.turn && S.pageW > 0 && document.body) {
++        var x = -Math.round(S.index * S.pageW);
++        document.body.style.setProperty('transform', 'translate3d(' + x + 'px, 0, 0)', 'important');
++      }
++    } catch (e) {}
++  }
++
+   function notifyPageState() {
+     global.__lexiCurrentPage = S.index;
+     global.__lexiTotalPages = S.total;
+@@ -955,12 +993,22 @@
+       var absDy = Math.abs(dy);
+       if (absDx < CFG.tapSlopPx && absDy < CFG.tapSlopPx) return;
+ 
+-      // Long press (> 340 ms) or angle-biased vertical drag (absDy > absDx * 1.4)
+-      // hands off cleanly to native OS text selection.
+-      if (t - G.startT > CFG.longPressMs || absDy > absDx * 1.4) {
++      // A held finger hands off to native text selection. A *swipe* never does:
++      // a vertical swipe used to be treated as selection, which let the platform
++      // pan the page offscreen. It is now swallowed instead, and the page is
++      // re-pinned, so up/down gestures leave the reader exactly where it was.
++      if (t - G.startT > CFG.longPressMs) {
+         G.mode = 'select';
+         return;
+       }
++      // 1.15 rather than 1.0 so a deliberate sideways turn with a little drift
++      // still counts as a turn.
++      if (absDy > absDx * 1.15) {
++        G.mode = 'vertical';
++        pinScroll();
++        if (ev && ev.preventDefault) ev.preventDefault();
++        return;
++      }
+ 
+       var dir = dx < 0 ? 'next' : 'prev';
+       var target = canTurn(dir);
+@@ -980,6 +1028,13 @@
+       }
+     }
+ 
++    if (G.mode === 'vertical') {
++      // Keep swallowing the gesture and keep the page pinned for its whole length.
++      pinScroll();
++      if (ev && ev.preventDefault) ev.preventDefault();
++      return;
++    }
++
+     if (G.mode !== 'curl') return;
+     if (ev && ev.preventDefault) ev.preventDefault();
+ 
+@@ -1007,6 +1062,15 @@
+       return;
+     }
+ 
++    if (G.mode === 'vertical') {
++      // Swallow the synthesized click that follows a swipe, so a vertical drag
++      // never opens a footnote or a link.
++      S.suppressClickUntil = now() + 400;
++      pinScroll();
++      G.mode = 'pending';
++      return;
++    }
++
+     G.mode = 'pending';
+   }
+ 
+@@ -1026,6 +1090,14 @@
+ 
+     global.addEventListener('click', suppressClick, true);
+ 
++    // Belt and braces for the case the gesture path cannot cover: if the WebView
++    // scrolls the document anyway (its scrolling is the platform's own and is not
++    // governed by our CSS), put the page straight back.
++    global.addEventListener('scroll', function () {
++      if (!S.enabled) return;
++      if (global.scrollX || global.scrollY) pinScroll();
++    }, { passive: true });
++
+     if (global.PointerEvent) {
+       document.addEventListener('pointerdown', function (e) {
+         if (e.pointerType === 'mouse' && e.button !== 0) return;
+diff --git a/app/src/main/java/com/example/attribution/BayesianGenderClassifier.kt b/app/src/main/java/com/example/attribution/BayesianGenderClassifier.kt
+index 8a30c4d..e42b088 100644
+--- a/app/src/main/java/com/example/attribution/BayesianGenderClassifier.kt
++++ b/app/src/main/java/com/example/attribution/BayesianGenderClassifier.kt
+@@ -20,8 +20,21 @@ internal class CharacterEvidenceCollector {
+ 
+     private val evidence = linkedMapOf<String, CharacterEvidence>()
+ 
++    /** Names the reader has told this book to forget; they are never registered again. */
++    private val ignored = linkedSetOf<String>()
++
+     fun evidenceMap(): Map<String, CharacterEvidence> = evidence
+ 
++    /** Drops [names] and refuses to re-register them for the rest of the analysis. */
++    fun ignoreNames(names: Collection<String>) {
++        names.mapNotNull { NameLexicon.normalizeCandidateName(it) }.forEach { clean ->
++            ignored.add(NameLexicon.key(clean))
++            evidence.remove(NameLexicon.key(clean))
++        }
++    }
++
++    fun isIgnored(name: String): Boolean = NameLexicon.key(name) in ignored
++
+     fun evidenceFor(name: String): CharacterEvidence? = evidence[NameLexicon.key(name)]
+ 
+     /**
+@@ -83,13 +96,19 @@ internal class CharacterEvidenceCollector {
+     fun registerName(
+         rawName: String,
+         contextText: String,
+-        allNamesInParagraph: List<String> = emptyList()
++        allNamesInParagraph: List<String> = emptyList(),
++        paragraphIndex: Int = -1
+     ): String {
+         val clean = NameLexicon.normalizeCandidateName(rawName) ?: return rawName.trim()
+         val key = NameLexicon.key(clean)
++        if (key in ignored) return clean
+         val ev = evidence.getOrPut(key) { CharacterEvidence(rawName = clean, canonicalName = clean) }
+         ev.mentionCount++
+         NameLexicon.extractLeadingHonorific(clean)?.let { ev.detectedTitles.add(it) }
++        if (ev.firstMentionLine.isBlank()) {
++            ev.firstMentionLine = sentenceContaining(contextText, clean)
++            ev.firstParagraphIndex = paragraphIndex
++        }
+ 
+         accumulatePronounEvidence(ev, key, contextText, allNamesInParagraph)
+         return ev.canonicalName
+@@ -223,6 +242,18 @@ internal class CharacterEvidenceCollector {
+         if (female > 0.0) ev.femalePronounHits += 1
+     }
+ 
++    /** The sentence of [text] that contains [name], for the candidate review list. */
++    private fun sentenceContaining(text: String, name: String): String {
++        val at = text.indexOf(name, ignoreCase = true)
++        if (at < 0) return ""
++        var start = at
++        while (start > 0 && text[start - 1] !in ".!?\n") start--
++        var end = at + name.length
++        while (end < text.length && text[end] !in ".!?\n") end++
++        if (end < text.length) end++
++        return text.substring(start, end).trim().take(240)
++    }
++
+     private companion object {
+         /** Pronouns further than this from the nearest mention are not evidence for anybody. */
+         const val WINDOW_CHARS = 200
+@@ -492,14 +523,23 @@ internal class BayesianGenderClassifier(
+         return aliasToCanon
+     }
+ 
+-    /** Builds the chapter's [CharacterProfile] list, merged with whatever the cast already holds. */
++    /** What one chapter contributes: the cast it earned, and the names it only suspects. */
++    internal data class CastBuild(
++        val profiles: List<CharacterProfile>,
++        val candidates: List<CastCandidate>
++    )
++
++    /**
++     * Builds the chapter's [CharacterProfile] list, merged with whatever the cast already holds,
++     * and the [CastCandidate] list for the names that did not earn a place.
++     */
+     fun buildMergedProfiles(
+         evidenceMap: Map<String, CharacterEvidence>,
+         aliasLookup: Map<String, String>,
+         decisions: Map<String, GenderDecision>,
+         quotes: List<QuoteExtraction>,
+         existingCast: List<CharacterProfile>
+-    ): List<CharacterProfile> {
++    ): CastBuild {
+         val existingByName = existingCast.associateBy { NameLexicon.key(it.canonicalName) }
+         val speakingCounts = quotes.mapNotNull { it.speaker }
+             .groupingBy { NameLexicon.key(aliasLookup[NameLexicon.key(it)] ?: it) }
+@@ -512,6 +552,7 @@ internal class BayesianGenderClassifier(
+         }
+ 
+         val profiles = mutableListOf<CharacterProfile>()
++        val candidates = mutableListOf<CastCandidate>()
+         for ((canonKey, group) in groupedByCanon) {
+             if (canonKey == NameLexicon.key(CharacterVoiceCatalogNames.NARRATOR)) continue
+             val primaryName = group.firstOrNull { NameLexicon.key(it.canonicalName) == canonKey }?.canonicalName
+@@ -524,8 +565,31 @@ internal class BayesianGenderClassifier(
+             val spokeInChapter = (speakingCounts[canonKey] ?: 0) > 0
+             val wasInExistingCast = canonKey in existingByName
+ 
+-            // Characters who spoke, were mentioned twice, or already exist in the cast.
+-            if (!spokeInChapter && mentions < 2 && !wasInExistingCast) continue
++            // Auto-add only a character the chapter proves speaks. Repeated mentions used
++            // to be enough, which is how two chapters produced eighty-three entries —
++            // place names, titles and one-off nouns included. A name that never speaks is
++            // offered as a candidate instead, with the line that triggered it, and the
++            // reader decides.
++            if (!spokeInChapter && !wasInExistingCast) {
++                val suspect = decisions[canonKey]
++                candidates.add(
++                    CastCandidate(
++                        canonicalName = primaryName,
++                        aliases = allAliases,
++                        gender = suspect?.gender ?: Gender.NEUTRAL,
++                        confidence = suspect?.confidence ?: 0.5f,
++                        mentionCount = mentions.coerceAtLeast(1),
++                        triggerLine = group.firstNotNullOfOrNull {
++                            it.firstMentionLine.takeIf { line -> line.isNotBlank() }
++                        }.orEmpty(),
++                        firstParagraphIndex = group
++                            .map { it.firstParagraphIndex }
++                            .filter { it >= 0 }
++                            .minOrNull() ?: -1
++                    )
++                )
++                continue
++            }
+ 
+             val decision = decisions[canonKey]
+             val gender = decision?.gender ?: Gender.NEUTRAL
+@@ -556,10 +620,26 @@ internal class BayesianGenderClassifier(
+             )
+         }
+ 
+-        return profiles.sortedWith(
+-            compareByDescending<CharacterProfile> { speakingCounts[NameLexicon.key(it.canonicalName)] ?: 0 }
+-                .thenByDescending { it.mentionCount }
+-                .thenBy { NameLexicon.key(it.canonicalName) }
++        return CastBuild(
++            profiles = profiles.sortedWith(
++                compareByDescending<CharacterProfile> {
++                    speakingCounts[NameLexicon.key(it.canonicalName)] ?: 0
++                }
++                    .thenByDescending { it.mentionCount }
++                    .thenBy { NameLexicon.key(it.canonicalName) }
++            ),
++            candidates = candidates
++                .distinctBy { NameLexicon.key(it.canonicalName) }
++                .sortedWith(
++                    compareByDescending<CastCandidate> { it.mentionCount }
++                        .thenBy { NameLexicon.key(it.canonicalName) }
++                )
++                .take(MAX_CANDIDATES)
+         )
+     }
++
++    private companion object {
++        /** Enough to review, few enough to read: the tail is never the interesting part. */
++        const val MAX_CANDIDATES = 40
++    }
+ }
+diff --git a/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt b/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
+index 986bdde..01dabf7 100644
+--- a/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
++++ b/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
+@@ -58,10 +58,15 @@ class CharacterCastJsonStore(private val baseDir: File) {
+                     colorHex = o.optString("colorHex", "#C96528")
+                 )
+             }
++            val ignoredArr = root.optJSONArray("ignoredNames") ?: JSONArray()
++            val ignored = (0 until ignoredArr.length()).mapNotNull { idx ->
++                ignoredArr.optString(idx, "").trim().takeIf { it.isNotEmpty() }
++            }
+             CharacterCast(
+                 bookId = bookId,
+                 narrativeConfig = narrativeConfig,
+-                characters = chars
++                characters = chars,
++                ignoredNames = ignored
+             )
+         }.getOrDefault(CharacterCast(bookId = bookId))
+     }
+@@ -80,6 +85,7 @@ class CharacterCastJsonStore(private val baseDir: File) {
+                         put("firstPersonProtagonistGender", cast.narrativeConfig.firstPersonProtagonistGender.name)
+                     }
+                 )
++                put("ignoredNames", JSONArray(cast.ignoredNames))
+                 val charsArr = JSONArray()
+                 cast.characters.forEach { profile ->
+                     charsArr.put(
+diff --git a/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt b/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
+index ca1d827..932fbc3 100644
+--- a/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
++++ b/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
+@@ -33,7 +33,9 @@ class SpeakerAttributionEngine {
+         rawXhtml: String?,
+         sentences: List<ReaderSentence>,
+         existingCast: List<CharacterProfile> = emptyList(),
+-        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig()
++        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
++        /** Names the reader marked "Ignore in this book"; they are never added again. */
++        ignoredNames: Set<String> = emptySet()
+     ): ChapterAttributionResult {
+         val paragraphs = if (!rawXhtml.isNullOrBlank()) {
+             val parsed = XhtmlParagraphPreprocessor.parseXhtml(rawXhtml)
+@@ -45,7 +47,8 @@ class SpeakerAttributionEngine {
+             paragraphs = paragraphs,
+             sentences = sentences,
+             existingCast = existingCast,
+-            narrativeConfig = narrativeConfig
++            narrativeConfig = narrativeConfig,
++            ignoredNames = ignoredNames
+         )
+     }
+ 
+@@ -54,11 +57,16 @@ class SpeakerAttributionEngine {
+         paragraphs: List<ParagraphNode>,
+         sentences: List<ReaderSentence> = emptyList(),
+         existingCast: List<CharacterProfile> = emptyList(),
+-        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig()
++        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
++        ignoredNames: Set<String> = emptySet()
+     ): ChapterAttributionResult {
+         val collector = CharacterEvidenceCollector()
+         val existingGenderMap = linkedMapOf<String, Pair<Gender, Float>>()
+ 
++        // "Ignore in this book" is applied before anything is scanned, so an ignored name
++        // never enters the candidate pool, never speaks, and never comes back.
++        collector.ignoreNames(ignoredNames)
++
+         // Cross-chapter cast: names, aliases, mention history and the genders already decided.
+         collector.seedFromExistingCast(existingCast)
+         for (profile in existingCast) {
+@@ -90,7 +98,7 @@ class SpeakerAttributionEngine {
+             val namesHere = mentions.map { it.first }.distinct()
+             namesHere.forEach { lastMentionIndex[NameLexicon.key(it)] = i }
+             for (mention in mentions) {
+-                collector.registerName(mention.first, p.rawText, namesHere)
++                collector.registerName(mention.first, p.rawText, namesHere, i)
+             }
+         }
+ 
+@@ -157,13 +165,14 @@ class SpeakerAttributionEngine {
+         decisions = classifier.classifyAll(collector.evidenceMap(), existingGenderMap, narrativeConfig)
+         genderOf = { name -> decisions[NameLexicon.key(name)]?.gender ?: classifier.inferImmediateGender(name) }
+ 
+-        val finalProfiles = classifier.buildMergedProfiles(
++        val cast = classifier.buildMergedProfiles(
+             evidenceMap = collector.evidenceMap(),
+             aliasLookup = aliasLookup,
+             decisions = decisions,
+             quotes = quotes,
+             existingCast = existingCast
+         )
++        val finalProfiles = cast.profiles
+         val profileByName = finalProfiles.associateBy { NameLexicon.key(it.canonicalName) }
+ 
+         val segments = buildSegments(
+@@ -184,7 +193,8 @@ class SpeakerAttributionEngine {
+         return ChapterAttributionResult(
+             segments = segments,
+             sentenceSpeakers = sentenceAssignments,
+-            characters = finalProfiles
++            characters = finalProfiles,
++            candidates = cast.candidates
+         )
+     }
+ 
+diff --git a/app/src/main/java/com/example/attribution/SpeakerAttributionModels.kt b/app/src/main/java/com/example/attribution/SpeakerAttributionModels.kt
+index 6a771aa..1a9b2b8 100644
+--- a/app/src/main/java/com/example/attribution/SpeakerAttributionModels.kt
++++ b/app/src/main/java/com/example/attribution/SpeakerAttributionModels.kt
+@@ -74,14 +74,43 @@ data class CastNarrativeConfig(
+ data class CharacterCast(
+     val bookId: Long,
+     val narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
+-    val characters: List<CharacterProfile> = emptyList()
++    val characters: List<CharacterProfile> = emptyList(),
++    /**
++     * Names the reader told the book to forget ("Ignore in this book").
++     *
++     * Persisted with the cast so the next chapter, the next analysis and the next cold
++     * start all agree; without it, ignoring a false positive only lasted until the
++     * engine ran again.
++     */
++    val ignoredNames: List<String> = emptyList()
++)
++
++/**
++ * A name the engine found but did not promote into the cast.
++ *
++ * Candidates exist because a name in the narration is not the same thing as a character
++ * who speaks: two chapters of a busy fantasy novel can produce eighty of them. They are
++ * offered for review, with the line that triggered them, and never voiced until the
++ * reader adds one.
++ */
++data class CastCandidate(
++    val canonicalName: String,
++    val aliases: List<String> = emptyList(),
++    val gender: Gender = Gender.NEUTRAL,
++    val confidence: Float = 0.5f,
++    val mentionCount: Int = 0,
++    /** The sentence the name was first found in. */
++    val triggerLine: String = "",
++    val firstParagraphIndex: Int = -1
+ )
+ 
+ /** Everything one chapter produces. */
+ data class ChapterAttributionResult(
+     val segments: List<DialogueSegment>,
+     val sentenceSpeakers: Map<Int, SentenceSpeakerAssignment>,
+-    val characters: List<CharacterProfile>
++    val characters: List<CharacterProfile>,
++    /** Names that were found but not promoted, for the reader to review. */
++    val candidates: List<CastCandidate> = emptyList()
+ )
+ 
+ // ---------------------------------------------------------------------------------------------
+@@ -137,7 +166,10 @@ internal data class CharacterEvidence(
+     var neutralPronounWeight: Double = 0.0,
+     var malePronounHits: Int = 0,
+     var femalePronounHits: Int = 0,
+-    val detectedTitles: MutableSet<String> = linkedSetOf()
++    val detectedTitles: MutableSet<String> = linkedSetOf(),
++    /** The sentence the name first appeared in, shown when a candidate is reviewed. */
++    var firstMentionLine: String = "",
++    var firstParagraphIndex: Int = -1
+ )
+ 
+ /**
+diff --git a/app/src/main/java/com/example/data/db/Daos.kt b/app/src/main/java/com/example/data/db/Daos.kt
+index 260b4f9..aabd9d0 100644
+--- a/app/src/main/java/com/example/data/db/Daos.kt
++++ b/app/src/main/java/com/example/data/db/Daos.kt
+@@ -492,6 +492,10 @@ interface CharacterVoiceDao {
+     @Query("SELECT * FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex LIMIT 1")
+     suspend fun getChapterScript(bookId: Long, chapterIndex: Int): ChapterSpeakerScriptEntity?
+ 
++    /** Every analyzed chapter of a book, used to tell a character who speaks from one who never did. */
++    @Query("SELECT * FROM chapter_speaker_scripts WHERE bookId = :bookId")
++    suspend fun getAllChapterScripts(bookId: Long): List<ChapterSpeakerScriptEntity>
++
+     @Query("SELECT EXISTS(SELECT 1 FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex)")
+     fun observeHasChapterScript(bookId: Long, chapterIndex: Int): Flow<Boolean>
+ 
+diff --git a/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt b/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
+index 593a5ad..05eef5c 100644
+--- a/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
++++ b/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
+@@ -3,6 +3,7 @@ package com.example.data.repo
+ import android.content.Context
+ import com.example.attribution.CastNarrativeConfig
+ import com.example.attribution.CharacterCast
++import com.example.attribution.CastCandidate
+ import com.example.attribution.CharacterCastJsonStore
+ import com.example.attribution.CharacterProfile
+ import com.example.attribution.Gender
+@@ -27,7 +28,9 @@ sealed interface ChapterCastResult {
+     data class Ready(
+         val cast: List<BookCharacterEntity>,
+         val assignments: Map<Int, SentenceSpeakerAssignment>,
+-        val fromCache: Boolean
++        val fromCache: Boolean,
++        /** Names found but not promoted, with the line that triggered them. */
++        val candidates: List<CastCandidate> = emptyList()
+     ) : ChapterCastResult
+ 
+     data class Error(val message: String) : ChapterCastResult
+@@ -37,8 +40,9 @@ sealed interface ChapterCastResult {
+  * Coordinates persistent per-book character rosters, chapter speaker scripts,
+  * the deterministic 5-pass offline [SpeakerAttributionEngine], per-book `character_cast.json`
+  * persistence, and gender-matched voice allocation across all installed Android TTS engines/locales
+- * Every voice comes from an engine installed on the phone; a network-required voice is
+- * never assigned, never offered and never spoken.
++ * Every voice comes from an engine installed on the phone. Automatic assignment prefers
++ * an offline voice and only falls back to a network one when nothing offline exists; the
++ * picker lists network voices with a "Needs internet" label instead of hiding them.
+  */
+ class CharacterVoiceRepository(
+     private val dao: CharacterVoiceDao,
+@@ -230,7 +234,8 @@ class CharacterVoiceRepository(
+             rawXhtml = rawXhtml,
+             sentences = sentences,
+             existingCast = existingProfiles,
+-            narrativeConfig = jsonSnapshot.narrativeConfig
++            narrativeConfig = jsonSnapshot.narrativeConfig,
++            ignoredNames = jsonSnapshot.ignoredNames.toSet()
+         )
+ 
+         // The cloud column is not used in this build, so nothing tracks it.
+@@ -382,10 +387,63 @@ class CharacterVoiceRepository(
+         ChapterCastResult.Ready(
+             cast = updatedCast,
+             assignments = result.sentenceSpeakers,
+-            fromCache = false
++            fromCache = false,
++            candidates = result.candidates
+         )
+     }
+ 
++    /**
++     * "Ignore in this book": drops a false positive from the cast and from every future
++     * analysis of this book. The name is persisted in the cast snapshot, so it stays gone
++     * across chapters and cold starts, and any character row it had is removed.
++     */
++    suspend fun ignoreCastCandidate(bookId: Long, name: String) = withContext(Dispatchers.IO) {
++        val clean = name.trim()
++        if (bookId <= 0L || clean.isEmpty()) return@withContext
++        val snapshot = jsonStore?.load(bookId) ?: CharacterCast(bookId = bookId)
++        val next = (snapshot.ignoredNames + clean).distinctBy { it.lowercase(Locale.ROOT) }
++        jsonStore?.save(snapshot.copy(ignoredNames = next))
++
++        dao.getCharactersForBook(bookId)
++            .filter { it.canonicalName.equals(clean, ignoreCase = true) && !it.isUserCustomized }
++            .forEach { dao.deleteCharacter(it.id) }
++
++        // Cached scripts still name it; they are re-derived on the next analysis, and
++        // until then the row simply no longer exists.
++        syncJsonSnapshotFromRoom(bookId)
++    }
++
++    /**
++     * Removes auto-detected characters that have never spoken in any analyzed chapter.
++     *
++     * Deliberately conservative: a manual character is never touched, the narrator is
++     * never touched, and a kept character's voice, pitch and rate are left exactly as
++     * they are — cleanup deletes dead entries, it does not re-cast the book.
++     */
++    suspend fun pruneWeakCharacters(bookId: Long): Int = withContext(Dispatchers.IO) {
++        if (bookId <= 0L) return@withContext 0
++        val characters = dao.getCharactersForBook(bookId)
++        if (characters.isEmpty()) return@withContext 0
++
++        val speakers = runCatching {
++            dao.getAllChapterScripts(bookId)
++                .flatMap { script -> parseAssignmentsJson(script.assignmentsJson).values }
++                .map { it.speakerName.trim().lowercase(Locale.ROOT) }
++                .toSet()
++        }.getOrDefault(emptySet())
++
++        var removed = 0
++        for (character in characters) {
++            if (character.isUserCustomized) continue
++            if (character.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) continue
++            if (character.canonicalName.trim().lowercase(Locale.ROOT) in speakers) continue
++            dao.deleteCharacter(character.id)
++            removed++
++        }
++        if (removed > 0) syncJsonSnapshotFromRoom(bookId)
++        removed
++    }
++
+     suspend fun getOrAnalyzeChapterScript(
+         bookId: Long,
+         chapterIndex: Int,
+diff --git a/app/src/main/java/com/example/tts/MultiEngineTtsPool.kt b/app/src/main/java/com/example/tts/MultiEngineTtsPool.kt
+index c704090..43806ff 100644
+--- a/app/src/main/java/com/example/tts/MultiEngineTtsPool.kt
++++ b/app/src/main/java/com/example/tts/MultiEngineTtsPool.kt
+@@ -29,14 +29,30 @@ class MultiEngineTtsPool(
+     private val engineLabels = ConcurrentHashMap<String, String>()
+     private val synthListeners = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+ 
++    /** Voices plus one status row per engine, so the picker can explain an empty engine. */
++    data class Catalog(
++        val voices: List<TtsVoiceOption> = emptyList(),
++        val engines: List<TtsEngineCatalog> = emptyList()
++    )
++
+     suspend fun discoverAllEnginesAndVoices(
+         primaryEngine: TextToSpeech?,
+         primaryPackage: String,
+         installedEngines: List<TtsEngineOption>
+-    ): List<TtsVoiceOption> = withContext(Dispatchers.Main) {
++    ): Catalog = withContext(Dispatchers.Main) {
+         val allVoices = mutableListOf<TtsVoiceOption>()
++        val catalogs = mutableListOf<TtsEngineCatalog>()
++        // Two engines can report the same label ("Marmalade" and its debug build both
++        // say "Marmalade"). Where that happens the package name is appended, so the
++        // picker's chips are never two identical buttons.
++        val labelCounts = installedEngines.groupingBy { it.label.trim() }.eachCount()
++        fun uniqueLabel(opt: TtsEngineOption): String {
++            val raw = opt.label.trim().ifBlank { opt.packageName.substringAfterLast('.') }
++            val shared = (labelCounts[raw] ?: 0) > 1
++            return if (shared) "$raw · ${opt.packageName}" else raw
++        }
+         installedEngines.forEach { opt ->
+-            engineLabels[opt.packageName] = opt.label
++            engineLabels[opt.packageName] = uniqueLabel(opt)
+         }
+ 
+         if (primaryEngine != null && primaryPackage.isNotBlank()) {
+@@ -52,14 +68,28 @@ class MultiEngineTtsPool(
+         }
+ 
+         for (pkg in packagesToProbe) {
++            val option = installedEngines.firstOrNull { it.packageName == pkg }
+             val label = engineLabels[pkg]
+-                ?: installedEngines.firstOrNull { it.packageName == pkg }?.label
++                ?: option?.label
+                 ?: pkg.substringAfterLast('.')
+             val engine = if (pkg == primaryPackage && primaryEngine != null) {
+                 primaryEngine
+             } else {
+                 getOrInitEngine(pkg)
+-            } ?: continue
++            }
++            if (engine == null) {
++                // Installed, enabled, and still unusable. Say so instead of letting the
++                // engine vanish from the picker as if it were not on the device.
++                catalogs.add(
++                    TtsEngineCatalog(
++                        enginePackage = pkg,
++                        engineLabel = label,
++                        errorMessage = "This engine did not start. Open Android's text-to-speech " +
++                            "settings, check that it is installed and not disabled there, then reload."
++                    )
++                )
++                continue
++            }
+ 
+             fun collect(): List<TtsVoiceOption> = runCatching {
+                 engine.voices.orEmpty()
+@@ -108,15 +138,36 @@ class MultiEngineTtsPool(
+                 )
+             }
+ 
+-            // A voice that needs the network is not a voice this build will ever use. It is
+-            // dropped here, at the only place voices enter the app, so the cast picker, the
+-            // automatic assignment, live narration and export all inherit the rule instead
+-            // of each having to remember it. A book read in airplane mode then behaves
+-            // exactly like a book read online.
+-            allVoices.addAll(engineVoices.filterNot { it.isNetworkRequired })
++            // Gemini voices stay out: they are a separate, account-backed service rather
++            // than an on-device engine voice, and this build never offers them.
++            engineVoices = engineVoices.filterNot { voice ->
++                voice.name.contains("gemini", ignoreCase = true) ||
++                    voice.engineLabel.contains("gemini", ignoreCase = true)
++            }
++
++            // A network voice is listed, not dropped: an engine whose only voices need the
++            // network (Edge, for one) then still appears, labelled "Needs internet" in the
++            // picker. Dropping them here is what made that engine disappear entirely.
++            allVoices.addAll(engineVoices)
++            catalogs.add(
++                TtsEngineCatalog(
++                    enginePackage = pkg,
++                    engineLabel = label,
++                    voiceCount = engineVoices.size,
++                    networkVoiceCount = engineVoices.count { it.isNetworkRequired },
++                    errorMessage = if (engineVoices.isEmpty()) {
++                        "This engine is installed but reported no voices for any language."
++                    } else {
++                        ""
++                    }
++                )
++            )
+         }
+ 
+-        allVoices.distinctBy { "${it.enginePackage}::${it.name}" }
++        Catalog(
++            voices = allVoices.distinctBy { "${it.enginePackage}::${it.name}" },
++            engines = catalogs
++        )
+     }
+ 
+     suspend fun getOrInitEngine(enginePackage: String): TextToSpeech? {
+diff --git a/app/src/main/java/com/example/tts/TtsPlaybackService.kt b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+index 93af280..122b616 100644
+--- a/app/src/main/java/com/example/tts/TtsPlaybackService.kt
++++ b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+@@ -394,20 +394,29 @@ class TtsPlaybackService : Service() {
+     private fun initTts(enginePackage: String?) {
+         tts?.stop()
+         tts?.shutdown()
+-        activeEnginePackage = enginePackage.orEmpty()
++
++        // A disabled engine never narrates, so an engine the reader switched off is
++        // resolved to the system default (or the first enabled engine) *before* the
++        // instance is created. The requested package stays in the state untouched, so
++        // switching that engine back on restores the reader's own choice.
++        val requested = enginePackage.orEmpty()
++        val requestedIsDisabled = requested.isNotBlank() && requested in disabledEngines
++        activeEnginePackage = if (requestedIsDisabled) "" else requested
+ 
+         val listener = TextToSpeech.OnInitListener { status ->
+             if (status == TextToSpeech.SUCCESS) {
+                 val engine = tts ?: return@OnInitListener
+                 val disabled = disabledEngines
+-                val engines = runCatching {
+-                    engine.engines
+-                        // An engine the reader switched off is not offered, not probed for
+-                        // voices, and not used for a character. Filtered here, at the one
+-                        // place the list is built, so every consumer inherits it.
+-                        .filterNot { it.name in disabled }
+-                        .map { TtsEngineOption(it.name, it.label) }
++                // Every installed engine is published, carrying its own on/off flag.
++                // Filtering the list here is what made a switched-off engine vanish from
++                // Settings — the one screen where the switch has to stay reachable — so
++                // the filter now happens at the voice-selection consumers instead.
++                val allEngines = runCatching {
++                    engine.engines.map {
++                        TtsEngineOption(it.name, it.label, isEnabled = it.name !in disabled)
++                    }
+                 }.getOrDefault(emptyList())
++                val enabledEngines = allEngines.filter { it.isEnabled }
+ 
+                 val resolvedPkg = activeEnginePackage.ifBlank {
+                     engine.defaultEngine.orEmpty()
+@@ -484,29 +493,37 @@ class TtsPlaybackService : Service() {
+                 TtsStateHolder.updateState {
+                     it.copy(
+                         isEngineReady = true,
+-                        selectedEnginePackage = resolvedPkg,
++                        // The reader's own choice stays in the state even while it is
++                        // switched off, so flipping the switch back on restores that engine
++                        // instead of silently leaving the book on the system default.
++                        selectedEnginePackage = if (requested.isNotBlank()) requested else resolvedPkg,
+                         selectedLocaleTag = resolvedLocaleTag,
+-                        availableEngines = engines,
++                        availableEngines = allEngines,
+                         availableLanguages = languages,
+                         availableVoices = voices,
+                         statusMessage = ""
+                     )
+                 }
+ 
+-                // Every voice on every installed engine, for the cast picker and for
+-                // automatic assignment. The pool drops network-required voices on the way
+-                // out, so nothing downstream has to know about them.
++                // Every voice on every enabled engine, for the cast picker and for
++                // automatic assignment. Network voices are kept and labelled rather than
++                // dropped, so an engine that only offers online voices still appears.
+                 serviceScope.launch {
+                     val pool = pool()
+-                    val all = runCatching {
++                    val catalog = runCatching {
+                         pool.discoverAllEnginesAndVoices(
+                             primaryEngine = engine,
+                             primaryPackage = resolvedPkg,
+-                            installedEngines = engines
++                            installedEngines = enabledEngines
+                         )
+-                    }.getOrDefault(emptyList())
+-                    if (all.isNotEmpty()) {
+-                        TtsStateHolder.updateState { it.copy(allMultiEngineVoices = all) }
++                    }.getOrNull()
++                    if (catalog != null) {
++                        TtsStateHolder.updateState {
++                            it.copy(
++                                allMultiEngineVoices = catalog.voices,
++                                multiEngineCatalogs = catalog.engines
++                            )
++                        }
+                     }
+                 }
+ 
+@@ -530,8 +547,8 @@ class TtsPlaybackService : Service() {
+             }
+         }
+ 
+-        tts = if (!enginePackage.isNullOrBlank()) {
+-            TextToSpeech(applicationContext, listener, enginePackage)
++        tts = if (activeEnginePackage.isNotBlank()) {
++            TextToSpeech(applicationContext, listener, activeEnginePackage)
+         } else {
+             TextToSpeech(applicationContext, listener)
+         }
+diff --git a/app/src/main/java/com/example/tts/TtsStateHolder.kt b/app/src/main/java/com/example/tts/TtsStateHolder.kt
+index 3fc123a..cbd2bfd 100644
+--- a/app/src/main/java/com/example/tts/TtsStateHolder.kt
++++ b/app/src/main/java/com/example/tts/TtsStateHolder.kt
+@@ -22,7 +22,32 @@ enum class TtsSourceType {
+ 
+ data class TtsEngineOption(
+     val packageName: String,
+-    val label: String
++    val label: String,
++    /**
++     * False when the reader switched this engine off in Settings.
++     *
++     * A disabled engine still appears in the Settings list — that is where the switch
++     * lives, so hiding it would make the switch impossible to find again — but it is
++     * never offered as a narration engine and never asked for its voices.
++     */
++    val isEnabled: Boolean = true
++)
++
++/**
++ * What happened when one installed engine was asked for its voices.
++ *
++ * The picker needs this to show an engine that reported nothing: "no voices" and
++ * "could not start" look identical in a voice list, and both used to look like the
++ * engine was never installed at all.
++ */
++data class TtsEngineCatalog(
++    val enginePackage: String,
++    val engineLabel: String,
++    val voiceCount: Int = 0,
++    /** Voices on this engine that need a network connection. */
++    val networkVoiceCount: Int = 0,
++    /** Non-blank when the engine could not be started or refused to list voices. */
++    val errorMessage: String = ""
+ )
+ 
+ data class TtsLanguageOption(
+@@ -91,6 +116,8 @@ data class TtsPlaybackState(
+     val multiVoiceErrorMessage: String = "",
+     /** Every voice on every installed engine, for the cast picker. */
+     val allMultiEngineVoices: List<TtsVoiceOption> = emptyList(),
++    /** One entry per installed engine the picker was built from, with its load status. */
++    val multiEngineCatalogs: List<TtsEngineCatalog> = emptyList(),
+     /** Engines the reader has switched off; the Settings list shows them as Off. */
+     val disabledEngines: Set<String> = emptySet()
+ )
+diff --git a/app/src/main/java/com/example/ui/ReaderViewModel.kt b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+index b4427ac..88c83d5 100644
+--- a/app/src/main/java/com/example/ui/ReaderViewModel.kt
++++ b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+@@ -10,7 +10,9 @@ import com.example.LexiVoiceApplication
+ import com.example.audiobook.M4bPlaybackService
+ import com.example.audiobook.SyncAlignmentSerializer
+ import com.example.data.db.AudiobookEntity
++import com.example.attribution.CastCandidate
+ import com.example.attribution.CastNarrativeConfig
++import com.example.attribution.Gender
+ import com.example.data.db.BookCharacterEntity
+ import com.example.data.db.BookEntity
+ import com.example.data.db.BookmarkEntity
+@@ -21,6 +23,7 @@ import com.example.epub.EpubChapterSummary
+ import com.example.epub.EpubParser
+ import com.example.export.EpubExportResult
+ import com.example.export.EpubExporter
++import com.example.tts.CharacterVoiceCatalog
+ import com.example.tts.TtsPlaybackService
+ import com.example.tts.TtsSessionContent
+ import com.example.tts.TtsSourceType
+@@ -219,6 +222,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application)
+     private val _castingError = MutableStateFlow<String?>(null)
+     val castingError: StateFlow<String?> = _castingError
+ 
++    /**
++     * Names the last analysis found but did not promote: they never speak, so they are
++     * offered for review with the line that triggered them rather than added to the cast.
++     */
++    private val _castCandidates = MutableStateFlow<List<CastCandidate>>(emptyList())
++    val castCandidates: StateFlow<List<CastCandidate>> = _castCandidates
++
+     private val _editedTerms = MutableStateFlow<List<com.example.data.db.PronunciationRuleEntity>>(emptyList())
+     val editedTerms: StateFlow<List<com.example.data.db.PronunciationRuleEntity>> = _editedTerms
+ 
+@@ -923,6 +933,7 @@ customFontName = fontNameWithoutExt
+             when (result) {
+                 is ChapterCastResult.Ready -> {
+                     _castingError.value = null
++                    _castCandidates.value = result.candidates
+                     TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+                 }
+                 is ChapterCastResult.Error -> _castingError.value = result.message
+@@ -983,6 +994,51 @@ customFontName = fontNameWithoutExt
+         }
+     }
+ 
++    /** Promotes a reviewed candidate into the cast, with a voice picked for its gender. */
++    fun promoteCastCandidate(candidate: CastCandidate) {
++        val bookId = _uiState.value.book?.id ?: return
++        viewModelScope.launch {
++            val ttsState = TtsStateHolder.state.value
++            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
++            val gender = when (candidate.gender) {
++                Gender.MALE -> CharacterVoiceCatalog.GENDER_MALE
++                Gender.FEMALE -> CharacterVoiceCatalog.GENDER_FEMALE
++                else -> CharacterVoiceCatalog.GENDER_NEUTRAL
++            }
++            app.characterVoiceRepository.addManualCharacter(
++                bookId = bookId,
++                name = candidate.canonicalName,
++                gender = gender,
++                archetype = "Added from the review list",
++                availableLocalVoices = allVoices,
++                localeTag = ttsState.selectedLocaleTag
++            )
++            _castCandidates.value = _castCandidates.value
++                .filterNot { it.canonicalName.equals(candidate.canonicalName, ignoreCase = true) }
++            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
++        }
++    }
++
++    /** "Ignore in this book": forgets the name now and in every later analysis of this book. */
++    fun ignoreCastCandidate(candidate: CastCandidate) {
++        val bookId = _uiState.value.book?.id ?: return
++        viewModelScope.launch {
++            app.characterVoiceRepository.ignoreCastCandidate(bookId, candidate.canonicalName)
++            _castCandidates.value = _castCandidates.value
++                .filterNot { it.canonicalName.equals(candidate.canonicalName, ignoreCase = true) }
++            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
++        }
++    }
++
++    /** Drops auto-detected characters that never speak; manual ones and their voices stay. */
++    fun pruneWeakCast() {
++        val bookId = _uiState.value.book?.id ?: return
++        viewModelScope.launch {
++            app.characterVoiceRepository.pruneWeakCharacters(bookId)
++            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
++        }
++    }
++
+     fun deleteCharacter(character: BookCharacterEntity) {
+         viewModelScope.launch {
+             app.characterVoiceRepository.deleteCharacter(character)
+diff --git a/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt b/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
+index 3966c5f..9cb02aa 100644
+--- a/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
++++ b/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
+@@ -48,10 +48,12 @@ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.testTag
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
++import com.example.attribution.CastCandidate
+ import com.example.attribution.CastNarrativeConfig
+ import com.example.attribution.Gender
+ import com.example.data.db.BookCharacterEntity
+ import com.example.tts.CharacterVoiceCatalog
++import com.example.tts.TtsEngineCatalog
+ import com.example.tts.TtsVoiceOption
+ import java.util.Locale
+ import kotlin.math.roundToInt
+@@ -60,8 +62,9 @@ import kotlin.math.roundToInt
+  * Character Voices: the cast of the book on screen, and the voice each one speaks in.
+  *
+  * Everything here is local. A voice is an engine, a voice name, a language and a pitch,
+- * all from engines already installed on the phone, and the picker never offers one that
+- * needs the network.
++ * all from engines already installed on the phone. A voice that needs the network is
++ * labelled "Needs internet" rather than hidden, so an engine that only offers online
++ * voices still appears — with the reason it may pause.
+  *
+  * Analysis is a button, never automatic: pressing it runs the offline engine on the
+  * chapter on screen and writes a script the reader and the exporter then reuse.
+@@ -72,6 +75,10 @@ fun CharacterCastSheet(
+     bookTitle: String,
+     characters: List<BookCharacterEntity>,
+     availableVoices: List<TtsVoiceOption>,
++    /** One row per installed engine the picker was built from, with its load status. */
++    catalogs: List<TtsEngineCatalog> = emptyList(),
++    /** Names the last analysis found but did not promote, for review. */
++    candidates: List<CastCandidate> = emptyList(),
+     multiVoiceEnabled: Boolean,
+     /** Who narration is voicing right now, if anything is playing. */
+     activeSpeakerName: String = "",
+@@ -85,6 +92,9 @@ fun CharacterCastSheet(
+     onUpdateCharacter: (BookCharacterEntity) -> Unit,
+     onAddCharacter: (name: String, gender: String, archetype: String) -> Unit,
+     onDeleteCharacter: (BookCharacterEntity) -> Unit,
++    onPromoteCandidate: (CastCandidate) -> Unit = {},
++    onIgnoreCandidate: (CastCandidate) -> Unit = {},
++    onCleanupCast: () -> Unit = {},
+     onTestVoice: (BookCharacterEntity) -> Unit,
+     onDismiss: () -> Unit
+ ) {
+@@ -240,6 +250,84 @@ fun CharacterCastSheet(
+                 )
+             }
+ 
++            if (candidates.isNotEmpty()) {
++                item {
++                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
++                        HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
++                        Row(
++                            modifier = Modifier.fillMaxWidth(),
++                            verticalAlignment = Alignment.CenterVertically
++                        ) {
++                            Text(
++                                text = "Possible characters (${candidates.size})",
++                                style = MaterialTheme.typography.titleSmall,
++                                modifier = Modifier.weight(1f)
++                            )
++                            TextButton(
++                                onClick = onCleanupCast,
++                                modifier = Modifier.testTag("cleanup_cast_button")
++                            ) { Text("Clean up cast") }
++                        }
++                        Text(
++                            text = "Named in the text but never given a line. Nothing here is voiced until " +
++                                "you add it. Clean up removes auto-detected characters that never speak and " +
++                                "leaves your own characters and their voices alone.",
++                            style = MaterialTheme.typography.bodySmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant
++                        )
++                    }
++                }
++
++                items(candidates, key = { "candidate_${it.canonicalName}" }) { candidate ->
++                    Surface(
++                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
++                        shape = RoundedCornerShape(12.dp),
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .testTag("cast_candidate_${candidate.canonicalName}")
++                    ) {
++                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
++                            Row(verticalAlignment = Alignment.CenterVertically) {
++                                Column(Modifier.weight(1f)) {
++                                    Text(
++                                        text = candidate.canonicalName,
++                                        style = MaterialTheme.typography.bodyMedium,
++                                        maxLines = 1,
++                                        overflow = TextOverflow.Ellipsis
++                                    )
++                                    Text(
++                                        text = buildString {
++                                            append("Mentioned ${candidate.mentionCount}×")
++                                            if (candidate.aliases.isNotEmpty()) {
++                                                append(" · also ")
++                                                append(candidate.aliases.take(2).joinToString(", "))
++                                            }
++                                        },
++                                        style = MaterialTheme.typography.labelSmall,
++                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                        maxLines = 1,
++                                        overflow = TextOverflow.Ellipsis
++                                    )
++                                }
++                                TextButton(onClick = { onPromoteCandidate(candidate) }) { Text("Add") }
++                                TextButton(onClick = { onIgnoreCandidate(candidate) }) { Text("Ignore") }
++                            }
++                            // The line that put this name here, so the decision needs no guessing.
++                            if (candidate.triggerLine.isNotBlank()) {
++                                Text(
++                                    text = "“${candidate.triggerLine}”",
++                                    style = MaterialTheme.typography.bodySmall,
++                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                    maxLines = 2,
++                                    overflow = TextOverflow.Ellipsis,
++                                    modifier = Modifier.padding(top = 2.dp)
++                                )
++                            }
++                        }
++                    }
++                }
++            }
++
+             item {
+                 OutlinedButton(
+                     onClick = { addingCharacter = true },
+@@ -259,6 +347,7 @@ fun CharacterCastSheet(
+         LocalVoicePickerDialog(
+             character = target,
+             availableVoices = availableVoices,
++            catalogs = catalogs,
+             onPick = { voice ->
+                 onUpdateCharacter(
+                     target.copy(
+@@ -524,18 +613,34 @@ private fun CharacterCastRow(
+ private fun LocalVoicePickerDialog(
+     character: BookCharacterEntity,
+     availableVoices: List<TtsVoiceOption>,
++    catalogs: List<TtsEngineCatalog>,
+     onPick: (TtsVoiceOption) -> Unit,
+     onDismiss: () -> Unit
+ ) {
+-    // Only engines that are actually installed can appear here, because the list is built
+-    // from the engines the device reported, and the pool already dropped network voices.
+-    val engines = remember(availableVoices) {
+-        availableVoices.map { it.enginePackage to it.engineLabel }.distinct()
++    // The engine list is built from the catalog first and only then from the voices.
++    // Building it from voices alone is why an engine whose voices all need the network,
++    // or one that failed to start, disappeared from this dialog as if it were not
++    // installed: it had no surviving voices to be named by.
++    val engines = remember(availableVoices, catalogs) {
++        (catalogs.map { it.enginePackage to it.engineLabel } +
++            availableVoices.map { it.enginePackage to it.engineLabel })
++            .filter { it.first.isNotBlank() }
++            .distinctBy { it.first }
++            .sortedBy { it.second.lowercase(Locale.ROOT) }
+     }
+     var engineFilter by remember { mutableStateOf<String?>(null) }
+     val visible = remember(availableVoices, engineFilter) {
+-        if (engineFilter == null) availableVoices
++        val list = if (engineFilter == null) availableVoices
+         else availableVoices.filter { it.enginePackage == engineFilter }
++        list.sortedWith(compareBy({ it.localeTag }, { it.name }))
++    }
++    // Engines first, then voices by language, which is the order the review asked for:
++    // "is my engine here?" is the first question, "which voice?" the second.
++    val byLanguage = remember(visible) {
++        visible.groupBy { it.localeTag.ifBlank { "und" } }
++    }
++    val activeCatalog = remember(catalogs, engineFilter) {
++        catalogs.firstOrNull { it.enginePackage == engineFilter }
+     }
+ 
+     AlertDialog(
+@@ -557,25 +662,79 @@ private fun LocalVoicePickerDialog(
+                         )
+                     }
+                 }
++
++                // Why a chosen engine shows nothing. Silence used to be the only signal.
++                val engineNote = when {
++                    activeCatalog == null -> ""
++                    activeCatalog.errorMessage.isNotBlank() -> activeCatalog.errorMessage
++                    activeCatalog.voiceCount == 0 ->
++                        "This engine reported no voices for any language."
++                    else -> ""
++                }
++                if (engineNote.isNotBlank()) {
++                    Text(
++                        text = engineNote,
++                        style = MaterialTheme.typography.bodySmall,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant
++                    )
++                }
++
++                if (visible.isEmpty()) {
++                    Text(
++                        text = if (engines.isEmpty()) {
++                            "No speech engine is enabled. Turn one on in Settings › Speech engines."
++                        } else {
++                            "No voices for this engine. It may need voice data installed in Android's text-to-speech settings."
++                        },
++                        style = MaterialTheme.typography.bodySmall,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant
++                    )
++                }
++
+                 LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+-                    items(visible, key = { "${it.enginePackage}::${it.name}" }) { voice ->
+-                        Row(
+-                            modifier = Modifier
+-                                .fillMaxWidth()
+-                                .padding(vertical = 6.dp),
+-                            verticalAlignment = Alignment.CenterVertically
+-                        ) {
+-                            Column(modifier = Modifier.weight(1f)) {
+-                                Text(voice.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+-                                Text(
+-                                    text = "${voice.displayLocale} · ${voice.engineLabel}",
+-                                    style = MaterialTheme.typography.labelSmall,
+-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                                    maxLines = 1,
+-                                    overflow = TextOverflow.Ellipsis
+-                                )
++                    byLanguage.forEach { (localeTag, voices) ->
++                        item(key = "lang_$localeTag") {
++                            Text(
++                                text = runCatching { java.util.Locale.forLanguageTag(localeTag).displayName }
++                                    .getOrNull().orEmpty().ifBlank { localeTag },
++                                style = MaterialTheme.typography.labelMedium,
++                                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
++                            )
++                        }
++                        items(voices, key = { "${it.enginePackage}::${it.name}" }) { voice ->
++                            Row(
++                                modifier = Modifier
++                                    .fillMaxWidth()
++                                    .padding(vertical = 6.dp),
++                                verticalAlignment = Alignment.CenterVertically
++                            ) {
++                                Column(modifier = Modifier.weight(1f)) {
++                                    Text(
++                                        voice.name.ifBlank { "Engine default" },
++                                        style = MaterialTheme.typography.bodyMedium,
++                                        maxLines = 1
++                                    )
++                                    Text(
++                                        // A network voice is labelled, not hidden. Android engines
++                                        // that only offer online voices still work, and the
++                                        // reader deserves to know why a line may pause.
++                                        text = buildString {
++                                            append(voice.engineLabel)
++                                            if (voice.isNetworkRequired) append(" · Needs internet")
++                                        },
++                                        style = MaterialTheme.typography.labelSmall,
++                                        color = if (voice.isNetworkRequired) {
++                                            MaterialTheme.colorScheme.tertiary
++                                        } else {
++                                            MaterialTheme.colorScheme.onSurfaceVariant
++                                        },
++                                        maxLines = 1,
++                                        overflow = TextOverflow.Ellipsis
++                                    )
++                                }
++                                TextButton(onClick = { onPick(voice) }) { Text("Use") }
+                             }
+-                            TextButton(onClick = { onPick(voice) }) { Text("Use") }
+                         }
+                     }
+                 }
+diff --git a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+index 852c419..941fd52 100644
+--- a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
++++ b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+@@ -571,9 +571,17 @@ fun TtsControlsModalSheet(
+             // Step 1 -> Step 2 -> Step 3: Engine -> Language -> Voice Hierarchy
+             Text("1. Speech Engine", style = MaterialTheme.typography.titleSmall)
+             Spacer(Modifier.height(6.dp))
+-            val selectedEngineLabel = ttsState.availableEngines
++            // A switched-off engine is still named here — the reader chose it, and the
++            // Settings switch that turned it off lives elsewhere — but it is marked, so
++            // the label never claims a silenced engine is the one narrating.
++            val selectedEngine = ttsState.availableEngines
+                 .firstOrNull { it.packageName == ttsState.selectedEnginePackage }
+-                ?.label ?: ttsState.selectedEnginePackage.ifBlank { "System Default TTS Engine" }
++            val selectedEngineLabel = when {
++                selectedEngine == null ->
++                    ttsState.selectedEnginePackage.ifBlank { "System Default TTS Engine" }
++                !selectedEngine.isEnabled -> "${selectedEngine.label} (off)"
++                else -> selectedEngine.label
++            }
+             OutlinedButton(
+                 onClick = {
+                     TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_INIT_ENGINES)
+@@ -780,7 +788,10 @@ fun TtsControlsModalSheet(
+             title = { Text("Select TTS Engine") },
+             text = {
+                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+-                    items(ttsState.availableEngines, key = { it.packageName }) { engine ->
++                    // Only engines that can narrate are offered here. Disabled ones stay
++                    // visible in Settings, where their switch lives, and out of voice
++                    // selection, which is the one place a silent engine would be a trap.
++                    items(ttsState.availableEngines.filter { it.isEnabled }, key = { it.packageName }) { engine ->
+                         val selected = engine.packageName == ttsState.selectedEnginePackage
+                         ListItem(
+                             headlineContent = { Text(engine.label) },
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index 0952b1b..7e905dd 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -184,6 +184,7 @@ fun ReaderScreen(
+     }.collectAsStateWithLifecycle(initialValue = emptyList())
+     val primaryAudiobook = linkedAudiobooks.firstOrNull()
+ 
++    val castCandidates by viewModel.castCandidates.collectAsStateWithLifecycle()
+     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
+@@ -1520,6 +1521,8 @@ fun ReaderScreen(
+             bookTitle = uiState.book?.title.orEmpty(),
+             characters = bookCharacters,
+             availableVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices },
++            catalogs = ttsState.multiEngineCatalogs,
++            candidates = castCandidates,
+             multiVoiceEnabled = ttsState.multiVoiceEnabled,
+             narrativeConfig = narrativeConfig,
+             onSaveNarrativeConfig = { viewModel.saveNarrativeConfig(it) },
+@@ -1538,6 +1541,9 @@ fun ReaderScreen(
+                 viewModel.addManualCharacter(name, gender, archetype)
+             },
+             onDeleteCharacter = { viewModel.deleteCharacter(it) },
++            onPromoteCandidate = { viewModel.promoteCastCandidate(it) },
++            onIgnoreCandidate = { viewModel.ignoreCastCandidate(it) },
++            onCleanupCast = { viewModel.pruneWeakCast() },
+             onTestVoice = { viewModel.testVoice(it) },
+             onDismiss = { showCharacterCastSheet = false }
+         )
+diff --git a/app/src/test/java/com/example/attribution/SpeakerAttributionTest.kt b/app/src/test/java/com/example/attribution/SpeakerAttributionTest.kt
+index 79ca29a..5949689 100644
+--- a/app/src/test/java/com/example/attribution/SpeakerAttributionTest.kt
++++ b/app/src/test/java/com/example/attribution/SpeakerAttributionTest.kt
+@@ -392,6 +392,52 @@ class SpeakerAttributionTest {
+         assertEquals("Narrator", result.sentenceSpeakers[0]?.speakerName)
+     }
+ 
++    // ---------------------------------------------------------------------------------------
++    // Cast admission: a name in the narration is not a character who speaks
++    // ---------------------------------------------------------------------------------------
++
++    @Test
++    fun `a name that never speaks is a candidate, not a cast member`() {
++        val result = analyze(
++            "Chen Yuan walked through the Chaos Gate.",
++            "\u201CWait,\u201D Chen Yuan said."
++        )
++
++        assertEquals(listOf("Chen Yuan"), result.characters.map { it.canonicalName })
++        val chaos = result.candidates.firstOrNull { it.canonicalName.contains("Chaos") }
++        assertNotNull("the place name must still be offered for review", chaos)
++        assertTrue(
++            "the candidate carries the line that triggered it",
++            chaos!!.triggerLine.contains("Chaos", ignoreCase = true)
++        )
++    }
++
++    @Test
++    fun `an ignored name never comes back`() {
++        val paragraphs = listOf(
++            ParagraphNode(0, "Chen Yuan walked through the Chaos Gate."),
++            ParagraphNode(1, "\u201CWait,\u201D Chen Yuan said.")
++        )
++        val first = engine.analyzeParagraphs(paragraphs = paragraphs)
++        assertTrue(first.candidates.any { it.canonicalName.contains("Chaos") })
++
++        val second = engine.analyzeParagraphs(
++            paragraphs = paragraphs,
++            ignoredNames = setOf("Chaos Gate")
++        )
++        assertTrue(second.candidates.none { it.canonicalName.contains("Chaos") })
++        assertTrue(second.characters.none { it.canonicalName.contains("Chaos") })
++    }
++
++    @Test
++    fun `a character who only ever speaks is promoted without any narration mention`() {
++        val result = analyze(
++            "\u201CGet out,\u201D Marcus said."
++        )
++        assertEquals(listOf("Marcus"), result.characters.map { it.canonicalName })
++        assertTrue(result.candidates.none { it.canonicalName.equals("Marcus", ignoreCase = true) })
++    }
++
+     // ---------------------------------------------------------------------------------------
+     // Robustness: text that is not a tidy novel
+     // ---------------------------------------------------------------------------------------
