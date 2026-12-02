@@ -7,6 +7,7 @@
     <string name="notification_channel_export">Audio Export</string>
     <string name="notification_channel_m4b">Audiobook Playback</string>
     <string name="notification_channel_overlay">Floating overlay</string>
+    <string name="notification_channel_cast_scan">Character analysis</string>
     <string name="cancel">Cancel</string>
     <string name="pause">Pause</string>
     <string name="resume">Resume</string>

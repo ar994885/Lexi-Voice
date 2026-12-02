@@ -122,6 +122,26 @@
             android:foregroundServiceType="mediaPlayback" />
 
         <!--
+          A whole-book character scan reads and analyses every chapter twice. On a normal
+          novel that is minutes; on a 5,000-chapter book it is hours, so it cannot use
+          dataSync, which carries a 6-hour-per-24-hour budget on Android 15 and would cut
+          the run off part-way. specialUse has no such budget, and the subtype property is
+          the declaration Play reviews - the same shape as the overlay service above.
+
+          stopWithTask="false" so swiping the app out of Recents does not kill it: the
+          reader is meant to be able to start a scan and go elsewhere.
+        -->
+        <service
+            android:name=".data.repo.WholeBookCastService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Long-running on-device character analysis of a book the user has opened" />
+        </service>
+
+        <!--
           The floating reader overlay must survive while the user is in other
           apps, so it runs as a foreground service. specialUse is the correct
           type for a persistent overlay on API 34+; the subtype property is the

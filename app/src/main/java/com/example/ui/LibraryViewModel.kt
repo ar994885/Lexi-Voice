@@ -14,12 +14,11 @@ import com.example.data.db.PronunciationScope
 import com.example.data.db.ShelfEntity
 import com.example.data.db.WatchedFolderEntity
 import com.example.data.repo.ScanProgressState
-import com.example.data.repo.WholeBookCastOutcome
+import com.example.data.repo.WholeBookCastService
 import com.example.data.repo.WholeBookCastStateHolder
 import com.example.export.EpubExportResult
 import com.example.export.EpubExporter
 import com.example.library.FolderSyncWorker
-import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -57,32 +56,17 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     /**
      * Starts the whole-book character scan for one book, from the Library long-press menu.
      *
-     * Launched in the application scope, not the view-model scope: closing the sheet,
-     * leaving the Library or rotating must not abandon a scan halfway through a book.
-     * The Job is handed to [WholeBookCastStateHolder] so Cancel works from any screen.
+     * The work runs in [WholeBookCastService], a foreground service with a wake lock and a
+     * progress notification: leaving the Library, opening another book or switching apps
+     * must not abandon a scan that is minutes from finishing.
      */
     fun startWholeBookScan(book: BookEntity, forceReanalyze: Boolean = false) {
-        if (WholeBookCastStateHolder.isRunning) return
-        val job = app.appScope.launch {
-            val ttsState = TtsStateHolder.state.value
-            val voices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
-            val outcome = app.characterVoiceRepository.analyzeWholeBook(
-                bookId = book.id,
-                fileKey = book.fileKey,
-                isDirectPath = book.isDirectPath,
-                bookTitle = book.title,
-                availableLocalVoices = voices,
-                localeTag = ttsState.selectedLocaleTag,
-                forceReanalyze = forceReanalyze
-            )
-            if (outcome is WholeBookCastOutcome.Completed && !outcome.upToDate) {
-                TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
-            }
-        }
-        WholeBookCastStateHolder.attach(job)
+        WholeBookCastService.start(app, book, forceReanalyze)
     }
 
-    fun cancelWholeBookScan() = WholeBookCastStateHolder.cancel()
+    fun cancelWholeBookScan() {
+        WholeBookCastService.cancel(app)
+    }
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery

@@ -205,10 +205,23 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
                 setShowBadge(false)
             }
 
+            // A whole-book character scan is long enough that it has to survive the
+            // reader leaving the app, so it runs as a foreground service and reports
+            // here. LOW: visible with a progress bar, silent.
+            val castScanChannel = NotificationChannel(
+                CHANNEL_CHARACTER_SCAN,
+                getString(R.string.notification_channel_cast_scan),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Progress of the whole-book character analysis"
+                setShowBadge(false)
+            }
+
             manager.createNotificationChannel(ttsChannel)
             manager.createNotificationChannel(exportChannel)
             manager.createNotificationChannel(m4bChannel)
             manager.createNotificationChannel(overlayChannel)
+            manager.createNotificationChannel(castScanChannel)
         }
     }
 
@@ -217,6 +230,7 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         const val CHANNEL_AUDIO_EXPORT = "lexivoice_audio_export"
         const val CHANNEL_M4B_PLAYBACK = "lexivoice_m4b_playback"
         const val CHANNEL_OVERLAY = "lexivoice_overlay"
+        const val CHANNEL_CHARACTER_SCAN = "lexivoice_character_scan"
     }
 }
 

@@ -18,7 +18,7 @@ import com.example.data.db.BookEntity
 import com.example.data.db.BookmarkEntity
 import com.example.data.prefs.ReaderFontFamily
 import com.example.data.repo.ChapterCastResult
-import com.example.data.repo.WholeBookCastOutcome
+import com.example.data.repo.WholeBookCastService
 import com.example.data.repo.WholeBookCastStateHolder
 import com.example.data.prefs.ReaderSettings
 import com.example.epub.EpubChapterSummary
@@ -1054,40 +1054,17 @@ customFontName = fontNameWithoutExt
     /**
      * Second entry point to the same whole-book scan the Library menu starts.
      *
-     * Launched in the application scope so leaving the reader does not abandon it; the
-     * progress and the Cancel button live in [WholeBookCastStateHolder], which both
-     * screens read.
+     * Both screens hand it to [WholeBookCastService] rather than running it here, so the
+     * scan survives the reader being closed and reports progress in a notification.
      */
     fun startWholeBookScan(forceReanalyze: Boolean = false) {
         val book = _uiState.value.book ?: return
-        if (WholeBookCastStateHolder.isRunning) return
-        val job = app.appScope.launch {
-            val ttsState = TtsStateHolder.state.value
-            val voices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
-            val outcome = app.characterVoiceRepository.analyzeWholeBook(
-                bookId = book.id,
-                fileKey = book.fileKey,
-                isDirectPath = book.isDirectPath,
-                bookTitle = book.title,
-                availableLocalVoices = voices,
-                localeTag = ttsState.selectedLocaleTag,
-                forceReanalyze = forceReanalyze
-            )
-            when (outcome) {
-                is WholeBookCastOutcome.Completed -> {
-                    _castingError.value = null
-                    if (!outcome.upToDate) {
-                        TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
-                    }
-                }
-                is WholeBookCastOutcome.Failed -> _castingError.value = outcome.message
-                WholeBookCastOutcome.Cancelled -> Unit
-            }
-        }
-        WholeBookCastStateHolder.attach(job)
+        WholeBookCastService.start(app, book, forceReanalyze)
     }
 
-    fun cancelWholeBookScan() = WholeBookCastStateHolder.cancel()
+    fun cancelWholeBookScan() {
+        WholeBookCastService.cancel(app)
+    }
 
     fun deleteCharacter(character: BookCharacterEntity) {
         viewModelScope.launch {
