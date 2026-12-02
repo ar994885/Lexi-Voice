@@ -492,6 +492,10 @@ interface CharacterVoiceDao {
     @Query("SELECT * FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex LIMIT 1")
     suspend fun getChapterScript(bookId: Long, chapterIndex: Int): ChapterSpeakerScriptEntity?
 
+    /** Every analyzed chapter of a book, used to tell a character who speaks from one who never did. */
+    @Query("SELECT * FROM chapter_speaker_scripts WHERE bookId = :bookId")
+    suspend fun getAllChapterScripts(bookId: Long): List<ChapterSpeakerScriptEntity>
+
     @Query("SELECT EXISTS(SELECT 1 FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex)")
     fun observeHasChapterScript(bookId: Long, chapterIndex: Int): Flow<Boolean>
 

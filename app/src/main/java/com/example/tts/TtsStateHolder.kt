@@ -22,7 +22,32 @@ enum class TtsSourceType {
 
 data class TtsEngineOption(
     val packageName: String,
-    val label: String
+    val label: String,
+    /**
+     * False when the reader switched this engine off in Settings.
+     *
+     * A disabled engine still appears in the Settings list — that is where the switch
+     * lives, so hiding it would make the switch impossible to find again — but it is
+     * never offered as a narration engine and never asked for its voices.
+     */
+    val isEnabled: Boolean = true
+)
+
+/**
+ * What happened when one installed engine was asked for its voices.
+ *
+ * The picker needs this to show an engine that reported nothing: "no voices" and
+ * "could not start" look identical in a voice list, and both used to look like the
+ * engine was never installed at all.
+ */
+data class TtsEngineCatalog(
+    val enginePackage: String,
+    val engineLabel: String,
+    val voiceCount: Int = 0,
+    /** Voices on this engine that need a network connection. */
+    val networkVoiceCount: Int = 0,
+    /** Non-blank when the engine could not be started or refused to list voices. */
+    val errorMessage: String = ""
 )
 
 data class TtsLanguageOption(
@@ -91,6 +116,8 @@ data class TtsPlaybackState(
     val multiVoiceErrorMessage: String = "",
     /** Every voice on every installed engine, for the cast picker. */
     val allMultiEngineVoices: List<TtsVoiceOption> = emptyList(),
+    /** One entry per installed engine the picker was built from, with its load status. */
+    val multiEngineCatalogs: List<TtsEngineCatalog> = emptyList(),
     /** Engines the reader has switched off; the Settings list shows them as Off. */
     val disabledEngines: Set<String> = emptySet()
 )

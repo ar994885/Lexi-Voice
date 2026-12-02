@@ -394,20 +394,29 @@ class TtsPlaybackService : Service() {
     private fun initTts(enginePackage: String?) {
         tts?.stop()
         tts?.shutdown()
-        activeEnginePackage = enginePackage.orEmpty()
+
+        // A disabled engine never narrates, so an engine the reader switched off is
+        // resolved to the system default (or the first enabled engine) *before* the
+        // instance is created. The requested package stays in the state untouched, so
+        // switching that engine back on restores the reader's own choice.
+        val requested = enginePackage.orEmpty()
+        val requestedIsDisabled = requested.isNotBlank() && requested in disabledEngines
+        activeEnginePackage = if (requestedIsDisabled) "" else requested
 
         val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts ?: return@OnInitListener
                 val disabled = disabledEngines
-                val engines = runCatching {
-                    engine.engines
-                        // An engine the reader switched off is not offered, not probed for
-                        // voices, and not used for a character. Filtered here, at the one
-                        // place the list is built, so every consumer inherits it.
-                        .filterNot { it.name in disabled }
-                        .map { TtsEngineOption(it.name, it.label) }
+                // Every installed engine is published, carrying its own on/off flag.
+                // Filtering the list here is what made a switched-off engine vanish from
+                // Settings — the one screen where the switch has to stay reachable — so
+                // the filter now happens at the voice-selection consumers instead.
+                val allEngines = runCatching {
+                    engine.engines.map {
+                        TtsEngineOption(it.name, it.label, isEnabled = it.name !in disabled)
+                    }
                 }.getOrDefault(emptyList())
+                val enabledEngines = allEngines.filter { it.isEnabled }
 
                 val resolvedPkg = activeEnginePackage.ifBlank {
                     engine.defaultEngine.orEmpty()
@@ -484,29 +493,37 @@ class TtsPlaybackService : Service() {
                 TtsStateHolder.updateState {
                     it.copy(
                         isEngineReady = true,
-                        selectedEnginePackage = resolvedPkg,
+                        // The reader's own choice stays in the state even while it is
+                        // switched off, so flipping the switch back on restores that engine
+                        // instead of silently leaving the book on the system default.
+                        selectedEnginePackage = if (requested.isNotBlank()) requested else resolvedPkg,
                         selectedLocaleTag = resolvedLocaleTag,
-                        availableEngines = engines,
+                        availableEngines = allEngines,
                         availableLanguages = languages,
                         availableVoices = voices,
                         statusMessage = ""
                     )
                 }
 
-                // Every voice on every installed engine, for the cast picker and for
-                // automatic assignment. The pool drops network-required voices on the way
-                // out, so nothing downstream has to know about them.
+                // Every voice on every enabled engine, for the cast picker and for
+                // automatic assignment. Network voices are kept and labelled rather than
+                // dropped, so an engine that only offers online voices still appears.
                 serviceScope.launch {
                     val pool = pool()
-                    val all = runCatching {
+                    val catalog = runCatching {
                         pool.discoverAllEnginesAndVoices(
                             primaryEngine = engine,
                             primaryPackage = resolvedPkg,
-                            installedEngines = engines
+                            installedEngines = enabledEngines
                         )
-                    }.getOrDefault(emptyList())
-                    if (all.isNotEmpty()) {
-                        TtsStateHolder.updateState { it.copy(allMultiEngineVoices = all) }
+                    }.getOrNull()
+                    if (catalog != null) {
+                        TtsStateHolder.updateState {
+                            it.copy(
+                                allMultiEngineVoices = catalog.voices,
+                                multiEngineCatalogs = catalog.engines
+                            )
+                        }
                     }
                 }
 
@@ -530,8 +547,8 @@ class TtsPlaybackService : Service() {
             }
         }
 
-        tts = if (!enginePackage.isNullOrBlank()) {
-            TextToSpeech(applicationContext, listener, enginePackage)
+        tts = if (activeEnginePackage.isNotBlank()) {
+            TextToSpeech(applicationContext, listener, activeEnginePackage)
         } else {
             TextToSpeech(applicationContext, listener)
         }

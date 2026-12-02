@@ -393,6 +393,52 @@ class SpeakerAttributionTest {
     }
 
     // ---------------------------------------------------------------------------------------
+    // Cast admission: a name in the narration is not a character who speaks
+    // ---------------------------------------------------------------------------------------
+
+    @Test
+    fun `a name that never speaks is a candidate, not a cast member`() {
+        val result = analyze(
+            "Chen Yuan walked through the Chaos Gate.",
+            "\u201CWait,\u201D Chen Yuan said."
+        )
+
+        assertEquals(listOf("Chen Yuan"), result.characters.map { it.canonicalName })
+        val chaos = result.candidates.firstOrNull { it.canonicalName.contains("Chaos") }
+        assertNotNull("the place name must still be offered for review", chaos)
+        assertTrue(
+            "the candidate carries the line that triggered it",
+            chaos!!.triggerLine.contains("Chaos", ignoreCase = true)
+        )
+    }
+
+    @Test
+    fun `an ignored name never comes back`() {
+        val paragraphs = listOf(
+            ParagraphNode(0, "Chen Yuan walked through the Chaos Gate."),
+            ParagraphNode(1, "\u201CWait,\u201D Chen Yuan said.")
+        )
+        val first = engine.analyzeParagraphs(paragraphs = paragraphs)
+        assertTrue(first.candidates.any { it.canonicalName.contains("Chaos") })
+
+        val second = engine.analyzeParagraphs(
+            paragraphs = paragraphs,
+            ignoredNames = setOf("Chaos Gate")
+        )
+        assertTrue(second.candidates.none { it.canonicalName.contains("Chaos") })
+        assertTrue(second.characters.none { it.canonicalName.contains("Chaos") })
+    }
+
+    @Test
+    fun `a character who only ever speaks is promoted without any narration mention`() {
+        val result = analyze(
+            "\u201CGet out,\u201D Marcus said."
+        )
+        assertEquals(listOf("Marcus"), result.characters.map { it.canonicalName })
+        assertTrue(result.candidates.none { it.canonicalName.equals("Marcus", ignoreCase = true) })
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Robustness: text that is not a tidy novel
     // ---------------------------------------------------------------------------------------
 

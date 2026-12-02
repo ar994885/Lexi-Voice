@@ -33,7 +33,9 @@ class SpeakerAttributionEngine {
         rawXhtml: String?,
         sentences: List<ReaderSentence>,
         existingCast: List<CharacterProfile> = emptyList(),
-        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig()
+        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
+        /** Names the reader marked "Ignore in this book"; they are never added again. */
+        ignoredNames: Set<String> = emptySet()
     ): ChapterAttributionResult {
         val paragraphs = if (!rawXhtml.isNullOrBlank()) {
             val parsed = XhtmlParagraphPreprocessor.parseXhtml(rawXhtml)
@@ -45,7 +47,8 @@ class SpeakerAttributionEngine {
             paragraphs = paragraphs,
             sentences = sentences,
             existingCast = existingCast,
-            narrativeConfig = narrativeConfig
+            narrativeConfig = narrativeConfig,
+            ignoredNames = ignoredNames
         )
     }
 
@@ -54,10 +57,15 @@ class SpeakerAttributionEngine {
         paragraphs: List<ParagraphNode>,
         sentences: List<ReaderSentence> = emptyList(),
         existingCast: List<CharacterProfile> = emptyList(),
-        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig()
+        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
+        ignoredNames: Set<String> = emptySet()
     ): ChapterAttributionResult {
         val collector = CharacterEvidenceCollector()
         val existingGenderMap = linkedMapOf<String, Pair<Gender, Float>>()
+
+        // "Ignore in this book" is applied before anything is scanned, so an ignored name
+        // never enters the candidate pool, never speaks, and never comes back.
+        collector.ignoreNames(ignoredNames)
 
         // Cross-chapter cast: names, aliases, mention history and the genders already decided.
         collector.seedFromExistingCast(existingCast)
@@ -90,7 +98,7 @@ class SpeakerAttributionEngine {
             val namesHere = mentions.map { it.first }.distinct()
             namesHere.forEach { lastMentionIndex[NameLexicon.key(it)] = i }
             for (mention in mentions) {
-                collector.registerName(mention.first, p.rawText, namesHere)
+                collector.registerName(mention.first, p.rawText, namesHere, i)
             }
         }
 
@@ -157,13 +165,14 @@ class SpeakerAttributionEngine {
         decisions = classifier.classifyAll(collector.evidenceMap(), existingGenderMap, narrativeConfig)
         genderOf = { name -> decisions[NameLexicon.key(name)]?.gender ?: classifier.inferImmediateGender(name) }
 
-        val finalProfiles = classifier.buildMergedProfiles(
+        val cast = classifier.buildMergedProfiles(
             evidenceMap = collector.evidenceMap(),
             aliasLookup = aliasLookup,
             decisions = decisions,
             quotes = quotes,
             existingCast = existingCast
         )
+        val finalProfiles = cast.profiles
         val profileByName = finalProfiles.associateBy { NameLexicon.key(it.canonicalName) }
 
         val segments = buildSegments(
@@ -184,7 +193,8 @@ class SpeakerAttributionEngine {
         return ChapterAttributionResult(
             segments = segments,
             sentenceSpeakers = sentenceAssignments,
-            characters = finalProfiles
+            characters = finalProfiles,
+            candidates = cast.candidates
         )
     }
 

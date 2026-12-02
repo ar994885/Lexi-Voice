@@ -20,7 +20,20 @@ internal class CharacterEvidenceCollector {
 
     private val evidence = linkedMapOf<String, CharacterEvidence>()
 
+    /** Names the reader has told this book to forget; they are never registered again. */
+    private val ignored = linkedSetOf<String>()
+
     fun evidenceMap(): Map<String, CharacterEvidence> = evidence
+
+    /** Drops [names] and refuses to re-register them for the rest of the analysis. */
+    fun ignoreNames(names: Collection<String>) {
+        names.mapNotNull { NameLexicon.normalizeCandidateName(it) }.forEach { clean ->
+            ignored.add(NameLexicon.key(clean))
+            evidence.remove(NameLexicon.key(clean))
+        }
+    }
+
+    fun isIgnored(name: String): Boolean = NameLexicon.key(name) in ignored
 
     fun evidenceFor(name: String): CharacterEvidence? = evidence[NameLexicon.key(name)]
 
@@ -83,13 +96,19 @@ internal class CharacterEvidenceCollector {
     fun registerName(
         rawName: String,
         contextText: String,
-        allNamesInParagraph: List<String> = emptyList()
+        allNamesInParagraph: List<String> = emptyList(),
+        paragraphIndex: Int = -1
     ): String {
         val clean = NameLexicon.normalizeCandidateName(rawName) ?: return rawName.trim()
         val key = NameLexicon.key(clean)
+        if (key in ignored) return clean
         val ev = evidence.getOrPut(key) { CharacterEvidence(rawName = clean, canonicalName = clean) }
         ev.mentionCount++
         NameLexicon.extractLeadingHonorific(clean)?.let { ev.detectedTitles.add(it) }
+        if (ev.firstMentionLine.isBlank()) {
+            ev.firstMentionLine = sentenceContaining(contextText, clean)
+            ev.firstParagraphIndex = paragraphIndex
+        }
 
         accumulatePronounEvidence(ev, key, contextText, allNamesInParagraph)
         return ev.canonicalName
@@ -221,6 +240,18 @@ internal class CharacterEvidenceCollector {
         ev.neutralPronounWeight += neutral
         if (male > 0.0) ev.malePronounHits += 1
         if (female > 0.0) ev.femalePronounHits += 1
+    }
+
+    /** The sentence of [text] that contains [name], for the candidate review list. */
+    private fun sentenceContaining(text: String, name: String): String {
+        val at = text.indexOf(name, ignoreCase = true)
+        if (at < 0) return ""
+        var start = at
+        while (start > 0 && text[start - 1] !in ".!?\n") start--
+        var end = at + name.length
+        while (end < text.length && text[end] !in ".!?\n") end++
+        if (end < text.length) end++
+        return text.substring(start, end).trim().take(240)
     }
 
     private companion object {
@@ -492,14 +523,23 @@ internal class BayesianGenderClassifier(
         return aliasToCanon
     }
 
-    /** Builds the chapter's [CharacterProfile] list, merged with whatever the cast already holds. */
+    /** What one chapter contributes: the cast it earned, and the names it only suspects. */
+    internal data class CastBuild(
+        val profiles: List<CharacterProfile>,
+        val candidates: List<CastCandidate>
+    )
+
+    /**
+     * Builds the chapter's [CharacterProfile] list, merged with whatever the cast already holds,
+     * and the [CastCandidate] list for the names that did not earn a place.
+     */
     fun buildMergedProfiles(
         evidenceMap: Map<String, CharacterEvidence>,
         aliasLookup: Map<String, String>,
         decisions: Map<String, GenderDecision>,
         quotes: List<QuoteExtraction>,
         existingCast: List<CharacterProfile>
-    ): List<CharacterProfile> {
+    ): CastBuild {
         val existingByName = existingCast.associateBy { NameLexicon.key(it.canonicalName) }
         val speakingCounts = quotes.mapNotNull { it.speaker }
             .groupingBy { NameLexicon.key(aliasLookup[NameLexicon.key(it)] ?: it) }
@@ -512,6 +552,7 @@ internal class BayesianGenderClassifier(
         }
 
         val profiles = mutableListOf<CharacterProfile>()
+        val candidates = mutableListOf<CastCandidate>()
         for ((canonKey, group) in groupedByCanon) {
             if (canonKey == NameLexicon.key(CharacterVoiceCatalogNames.NARRATOR)) continue
             val primaryName = group.firstOrNull { NameLexicon.key(it.canonicalName) == canonKey }?.canonicalName
@@ -524,8 +565,31 @@ internal class BayesianGenderClassifier(
             val spokeInChapter = (speakingCounts[canonKey] ?: 0) > 0
             val wasInExistingCast = canonKey in existingByName
 
-            // Characters who spoke, were mentioned twice, or already exist in the cast.
-            if (!spokeInChapter && mentions < 2 && !wasInExistingCast) continue
+            // Auto-add only a character the chapter proves speaks. Repeated mentions used
+            // to be enough, which is how two chapters produced eighty-three entries —
+            // place names, titles and one-off nouns included. A name that never speaks is
+            // offered as a candidate instead, with the line that triggered it, and the
+            // reader decides.
+            if (!spokeInChapter && !wasInExistingCast) {
+                val suspect = decisions[canonKey]
+                candidates.add(
+                    CastCandidate(
+                        canonicalName = primaryName,
+                        aliases = allAliases,
+                        gender = suspect?.gender ?: Gender.NEUTRAL,
+                        confidence = suspect?.confidence ?: 0.5f,
+                        mentionCount = mentions.coerceAtLeast(1),
+                        triggerLine = group.firstNotNullOfOrNull {
+                            it.firstMentionLine.takeIf { line -> line.isNotBlank() }
+                        }.orEmpty(),
+                        firstParagraphIndex = group
+                            .map { it.firstParagraphIndex }
+                            .filter { it >= 0 }
+                            .minOrNull() ?: -1
+                    )
+                )
+                continue
+            }
 
             val decision = decisions[canonKey]
             val gender = decision?.gender ?: Gender.NEUTRAL
@@ -556,10 +620,26 @@ internal class BayesianGenderClassifier(
             )
         }
 
-        return profiles.sortedWith(
-            compareByDescending<CharacterProfile> { speakingCounts[NameLexicon.key(it.canonicalName)] ?: 0 }
-                .thenByDescending { it.mentionCount }
-                .thenBy { NameLexicon.key(it.canonicalName) }
+        return CastBuild(
+            profiles = profiles.sortedWith(
+                compareByDescending<CharacterProfile> {
+                    speakingCounts[NameLexicon.key(it.canonicalName)] ?: 0
+                }
+                    .thenByDescending { it.mentionCount }
+                    .thenBy { NameLexicon.key(it.canonicalName) }
+            ),
+            candidates = candidates
+                .distinctBy { NameLexicon.key(it.canonicalName) }
+                .sortedWith(
+                    compareByDescending<CastCandidate> { it.mentionCount }
+                        .thenBy { NameLexicon.key(it.canonicalName) }
+                )
+                .take(MAX_CANDIDATES)
         )
+    }
+
+    private companion object {
+        /** Enough to review, few enough to read: the tail is never the interesting part. */
+        const val MAX_CANDIDATES = 40
     }
 }

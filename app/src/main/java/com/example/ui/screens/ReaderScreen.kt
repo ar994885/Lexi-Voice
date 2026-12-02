@@ -184,6 +184,7 @@ fun ReaderScreen(
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val primaryAudiobook = linkedAudiobooks.firstOrNull()
 
+    val castCandidates by viewModel.castCandidates.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
@@ -1520,6 +1521,8 @@ fun ReaderScreen(
             bookTitle = uiState.book?.title.orEmpty(),
             characters = bookCharacters,
             availableVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices },
+            catalogs = ttsState.multiEngineCatalogs,
+            candidates = castCandidates,
             multiVoiceEnabled = ttsState.multiVoiceEnabled,
             narrativeConfig = narrativeConfig,
             onSaveNarrativeConfig = { viewModel.saveNarrativeConfig(it) },
@@ -1538,6 +1541,9 @@ fun ReaderScreen(
                 viewModel.addManualCharacter(name, gender, archetype)
             },
             onDeleteCharacter = { viewModel.deleteCharacter(it) },
+            onPromoteCandidate = { viewModel.promoteCastCandidate(it) },
+            onIgnoreCandidate = { viewModel.ignoreCastCandidate(it) },
+            onCleanupCast = { viewModel.pruneWeakCast() },
             onTestVoice = { viewModel.testVoice(it) },
             onDismiss = { showCharacterCastSheet = false }
         )

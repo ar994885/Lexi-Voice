@@ -3,6 +3,7 @@ package com.example.data.repo
 import android.content.Context
 import com.example.attribution.CastNarrativeConfig
 import com.example.attribution.CharacterCast
+import com.example.attribution.CastCandidate
 import com.example.attribution.CharacterCastJsonStore
 import com.example.attribution.CharacterProfile
 import com.example.attribution.Gender
@@ -27,7 +28,9 @@ sealed interface ChapterCastResult {
     data class Ready(
         val cast: List<BookCharacterEntity>,
         val assignments: Map<Int, SentenceSpeakerAssignment>,
-        val fromCache: Boolean
+        val fromCache: Boolean,
+        /** Names found but not promoted, with the line that triggered them. */
+        val candidates: List<CastCandidate> = emptyList()
     ) : ChapterCastResult
 
     data class Error(val message: String) : ChapterCastResult
@@ -37,8 +40,9 @@ sealed interface ChapterCastResult {
  * Coordinates persistent per-book character rosters, chapter speaker scripts,
  * the deterministic 5-pass offline [SpeakerAttributionEngine], per-book `character_cast.json`
  * persistence, and gender-matched voice allocation across all installed Android TTS engines/locales
- * Every voice comes from an engine installed on the phone; a network-required voice is
- * never assigned, never offered and never spoken.
+ * Every voice comes from an engine installed on the phone. Automatic assignment prefers
+ * an offline voice and only falls back to a network one when nothing offline exists; the
+ * picker lists network voices with a "Needs internet" label instead of hiding them.
  */
 class CharacterVoiceRepository(
     private val dao: CharacterVoiceDao,
@@ -230,7 +234,8 @@ class CharacterVoiceRepository(
             rawXhtml = rawXhtml,
             sentences = sentences,
             existingCast = existingProfiles,
-            narrativeConfig = jsonSnapshot.narrativeConfig
+            narrativeConfig = jsonSnapshot.narrativeConfig,
+            ignoredNames = jsonSnapshot.ignoredNames.toSet()
         )
 
         // The cloud column is not used in this build, so nothing tracks it.
@@ -382,8 +387,61 @@ class CharacterVoiceRepository(
         ChapterCastResult.Ready(
             cast = updatedCast,
             assignments = result.sentenceSpeakers,
-            fromCache = false
+            fromCache = false,
+            candidates = result.candidates
         )
+    }
+
+    /**
+     * "Ignore in this book": drops a false positive from the cast and from every future
+     * analysis of this book. The name is persisted in the cast snapshot, so it stays gone
+     * across chapters and cold starts, and any character row it had is removed.
+     */
+    suspend fun ignoreCastCandidate(bookId: Long, name: String) = withContext(Dispatchers.IO) {
+        val clean = name.trim()
+        if (bookId <= 0L || clean.isEmpty()) return@withContext
+        val snapshot = jsonStore?.load(bookId) ?: CharacterCast(bookId = bookId)
+        val next = (snapshot.ignoredNames + clean).distinctBy { it.lowercase(Locale.ROOT) }
+        jsonStore?.save(snapshot.copy(ignoredNames = next))
+
+        dao.getCharactersForBook(bookId)
+            .filter { it.canonicalName.equals(clean, ignoreCase = true) && !it.isUserCustomized }
+            .forEach { dao.deleteCharacter(it.id) }
+
+        // Cached scripts still name it; they are re-derived on the next analysis, and
+        // until then the row simply no longer exists.
+        syncJsonSnapshotFromRoom(bookId)
+    }
+
+    /**
+     * Removes auto-detected characters that have never spoken in any analyzed chapter.
+     *
+     * Deliberately conservative: a manual character is never touched, the narrator is
+     * never touched, and a kept character's voice, pitch and rate are left exactly as
+     * they are — cleanup deletes dead entries, it does not re-cast the book.
+     */
+    suspend fun pruneWeakCharacters(bookId: Long): Int = withContext(Dispatchers.IO) {
+        if (bookId <= 0L) return@withContext 0
+        val characters = dao.getCharactersForBook(bookId)
+        if (characters.isEmpty()) return@withContext 0
+
+        val speakers = runCatching {
+            dao.getAllChapterScripts(bookId)
+                .flatMap { script -> parseAssignmentsJson(script.assignmentsJson).values }
+                .map { it.speakerName.trim().lowercase(Locale.ROOT) }
+                .toSet()
+        }.getOrDefault(emptySet())
+
+        var removed = 0
+        for (character in characters) {
+            if (character.isUserCustomized) continue
+            if (character.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) continue
+            if (character.canonicalName.trim().lowercase(Locale.ROOT) in speakers) continue
+            dao.deleteCharacter(character.id)
+            removed++
+        }
+        if (removed > 0) syncJsonSnapshotFromRoom(bookId)
+        removed
     }
 
     suspend fun getOrAnalyzeChapterScript(

@@ -74,14 +74,43 @@ data class CastNarrativeConfig(
 data class CharacterCast(
     val bookId: Long,
     val narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
-    val characters: List<CharacterProfile> = emptyList()
+    val characters: List<CharacterProfile> = emptyList(),
+    /**
+     * Names the reader told the book to forget ("Ignore in this book").
+     *
+     * Persisted with the cast so the next chapter, the next analysis and the next cold
+     * start all agree; without it, ignoring a false positive only lasted until the
+     * engine ran again.
+     */
+    val ignoredNames: List<String> = emptyList()
+)
+
+/**
+ * A name the engine found but did not promote into the cast.
+ *
+ * Candidates exist because a name in the narration is not the same thing as a character
+ * who speaks: two chapters of a busy fantasy novel can produce eighty of them. They are
+ * offered for review, with the line that triggered them, and never voiced until the
+ * reader adds one.
+ */
+data class CastCandidate(
+    val canonicalName: String,
+    val aliases: List<String> = emptyList(),
+    val gender: Gender = Gender.NEUTRAL,
+    val confidence: Float = 0.5f,
+    val mentionCount: Int = 0,
+    /** The sentence the name was first found in. */
+    val triggerLine: String = "",
+    val firstParagraphIndex: Int = -1
 )
 
 /** Everything one chapter produces. */
 data class ChapterAttributionResult(
     val segments: List<DialogueSegment>,
     val sentenceSpeakers: Map<Int, SentenceSpeakerAssignment>,
-    val characters: List<CharacterProfile>
+    val characters: List<CharacterProfile>,
+    /** Names that were found but not promoted, for the reader to review. */
+    val candidates: List<CastCandidate> = emptyList()
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -137,7 +166,10 @@ internal data class CharacterEvidence(
     var neutralPronounWeight: Double = 0.0,
     var malePronounHits: Int = 0,
     var femalePronounHits: Int = 0,
-    val detectedTitles: MutableSet<String> = linkedSetOf()
+    val detectedTitles: MutableSet<String> = linkedSetOf(),
+    /** The sentence the name first appeared in, shown when a candidate is reviewed. */
+    var firstMentionLine: String = "",
+    var firstParagraphIndex: Int = -1
 )
 
 /**

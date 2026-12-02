@@ -58,10 +58,15 @@ class CharacterCastJsonStore(private val baseDir: File) {
                     colorHex = o.optString("colorHex", "#C96528")
                 )
             }
+            val ignoredArr = root.optJSONArray("ignoredNames") ?: JSONArray()
+            val ignored = (0 until ignoredArr.length()).mapNotNull { idx ->
+                ignoredArr.optString(idx, "").trim().takeIf { it.isNotEmpty() }
+            }
             CharacterCast(
                 bookId = bookId,
                 narrativeConfig = narrativeConfig,
-                characters = chars
+                characters = chars,
+                ignoredNames = ignored
             )
         }.getOrDefault(CharacterCast(bookId = bookId))
     }
@@ -80,6 +85,7 @@ class CharacterCastJsonStore(private val baseDir: File) {
                         put("firstPersonProtagonistGender", cast.narrativeConfig.firstPersonProtagonistGender.name)
                     }
                 )
+                put("ignoredNames", JSONArray(cast.ignoredNames))
                 val charsArr = JSONArray()
                 cast.characters.forEach { profile ->
                     charsArr.put(

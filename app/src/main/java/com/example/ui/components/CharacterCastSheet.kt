@@ -48,10 +48,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.attribution.CastCandidate
 import com.example.attribution.CastNarrativeConfig
 import com.example.attribution.Gender
 import com.example.data.db.BookCharacterEntity
 import com.example.tts.CharacterVoiceCatalog
+import com.example.tts.TtsEngineCatalog
 import com.example.tts.TtsVoiceOption
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -60,8 +62,9 @@ import kotlin.math.roundToInt
  * Character Voices: the cast of the book on screen, and the voice each one speaks in.
  *
  * Everything here is local. A voice is an engine, a voice name, a language and a pitch,
- * all from engines already installed on the phone, and the picker never offers one that
- * needs the network.
+ * all from engines already installed on the phone. A voice that needs the network is
+ * labelled "Needs internet" rather than hidden, so an engine that only offers online
+ * voices still appears — with the reason it may pause.
  *
  * Analysis is a button, never automatic: pressing it runs the offline engine on the
  * chapter on screen and writes a script the reader and the exporter then reuse.
@@ -72,6 +75,10 @@ fun CharacterCastSheet(
     bookTitle: String,
     characters: List<BookCharacterEntity>,
     availableVoices: List<TtsVoiceOption>,
+    /** One row per installed engine the picker was built from, with its load status. */
+    catalogs: List<TtsEngineCatalog> = emptyList(),
+    /** Names the last analysis found but did not promote, for review. */
+    candidates: List<CastCandidate> = emptyList(),
     multiVoiceEnabled: Boolean,
     /** Who narration is voicing right now, if anything is playing. */
     activeSpeakerName: String = "",
@@ -85,6 +92,9 @@ fun CharacterCastSheet(
     onUpdateCharacter: (BookCharacterEntity) -> Unit,
     onAddCharacter: (name: String, gender: String, archetype: String) -> Unit,
     onDeleteCharacter: (BookCharacterEntity) -> Unit,
+    onPromoteCandidate: (CastCandidate) -> Unit = {},
+    onIgnoreCandidate: (CastCandidate) -> Unit = {},
+    onCleanupCast: () -> Unit = {},
     onTestVoice: (BookCharacterEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -240,6 +250,84 @@ fun CharacterCastSheet(
                 )
             }
 
+            if (candidates.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Possible characters (${candidates.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onCleanupCast,
+                                modifier = Modifier.testTag("cleanup_cast_button")
+                            ) { Text("Clean up cast") }
+                        }
+                        Text(
+                            text = "Named in the text but never given a line. Nothing here is voiced until " +
+                                "you add it. Clean up removes auto-detected characters that never speak and " +
+                                "leaves your own characters and their voices alone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                items(candidates, key = { "candidate_${it.canonicalName}" }) { candidate ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cast_candidate_${candidate.canonicalName}")
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = candidate.canonicalName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("Mentioned ${candidate.mentionCount}×")
+                                            if (candidate.aliases.isNotEmpty()) {
+                                                append(" · also ")
+                                                append(candidate.aliases.take(2).joinToString(", "))
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(onClick = { onPromoteCandidate(candidate) }) { Text("Add") }
+                                TextButton(onClick = { onIgnoreCandidate(candidate) }) { Text("Ignore") }
+                            }
+                            // The line that put this name here, so the decision needs no guessing.
+                            if (candidate.triggerLine.isNotBlank()) {
+                                Text(
+                                    text = "“${candidate.triggerLine}”",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 OutlinedButton(
                     onClick = { addingCharacter = true },
@@ -259,6 +347,7 @@ fun CharacterCastSheet(
         LocalVoicePickerDialog(
             character = target,
             availableVoices = availableVoices,
+            catalogs = catalogs,
             onPick = { voice ->
                 onUpdateCharacter(
                     target.copy(
@@ -524,18 +613,34 @@ private fun CharacterCastRow(
 private fun LocalVoicePickerDialog(
     character: BookCharacterEntity,
     availableVoices: List<TtsVoiceOption>,
+    catalogs: List<TtsEngineCatalog>,
     onPick: (TtsVoiceOption) -> Unit,
     onDismiss: () -> Unit
 ) {
-    // Only engines that are actually installed can appear here, because the list is built
-    // from the engines the device reported, and the pool already dropped network voices.
-    val engines = remember(availableVoices) {
-        availableVoices.map { it.enginePackage to it.engineLabel }.distinct()
+    // The engine list is built from the catalog first and only then from the voices.
+    // Building it from voices alone is why an engine whose voices all need the network,
+    // or one that failed to start, disappeared from this dialog as if it were not
+    // installed: it had no surviving voices to be named by.
+    val engines = remember(availableVoices, catalogs) {
+        (catalogs.map { it.enginePackage to it.engineLabel } +
+            availableVoices.map { it.enginePackage to it.engineLabel })
+            .filter { it.first.isNotBlank() }
+            .distinctBy { it.first }
+            .sortedBy { it.second.lowercase(Locale.ROOT) }
     }
     var engineFilter by remember { mutableStateOf<String?>(null) }
     val visible = remember(availableVoices, engineFilter) {
-        if (engineFilter == null) availableVoices
+        val list = if (engineFilter == null) availableVoices
         else availableVoices.filter { it.enginePackage == engineFilter }
+        list.sortedWith(compareBy({ it.localeTag }, { it.name }))
+    }
+    // Engines first, then voices by language, which is the order the review asked for:
+    // "is my engine here?" is the first question, "which voice?" the second.
+    val byLanguage = remember(visible) {
+        visible.groupBy { it.localeTag.ifBlank { "und" } }
+    }
+    val activeCatalog = remember(catalogs, engineFilter) {
+        catalogs.firstOrNull { it.enginePackage == engineFilter }
     }
 
     AlertDialog(
@@ -557,25 +662,79 @@ private fun LocalVoicePickerDialog(
                         )
                     }
                 }
+
+                // Why a chosen engine shows nothing. Silence used to be the only signal.
+                val engineNote = when {
+                    activeCatalog == null -> ""
+                    activeCatalog.errorMessage.isNotBlank() -> activeCatalog.errorMessage
+                    activeCatalog.voiceCount == 0 ->
+                        "This engine reported no voices for any language."
+                    else -> ""
+                }
+                if (engineNote.isNotBlank()) {
+                    Text(
+                        text = engineNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (visible.isEmpty()) {
+                    Text(
+                        text = if (engines.isEmpty()) {
+                            "No speech engine is enabled. Turn one on in Settings › Speech engines."
+                        } else {
+                            "No voices for this engine. It may need voice data installed in Android's text-to-speech settings."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    items(visible, key = { "${it.enginePackage}::${it.name}" }) { voice ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(voice.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-                                Text(
-                                    text = "${voice.displayLocale} · ${voice.engineLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    byLanguage.forEach { (localeTag, voices) ->
+                        item(key = "lang_$localeTag") {
+                            Text(
+                                text = runCatching { java.util.Locale.forLanguageTag(localeTag).displayName }
+                                    .getOrNull().orEmpty().ifBlank { localeTag },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(voices, key = { "${it.enginePackage}::${it.name}" }) { voice ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        voice.name.ifBlank { "Engine default" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        // A network voice is labelled, not hidden. Android engines
+                                        // that only offer online voices still work, and the
+                                        // reader deserves to know why a line may pause.
+                                        text = buildString {
+                                            append(voice.engineLabel)
+                                            if (voice.isNetworkRequired) append(" · Needs internet")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (voice.isNetworkRequired) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(onClick = { onPick(voice) }) { Text("Use") }
                             }
-                            TextButton(onClick = { onPick(voice) }) { Text("Use") }
                         }
                     }
                 }

@@ -234,7 +234,7 @@
     var gap = m * 2;
     el.textContent = S.enabled
       ? 'html{position:relative!important;overflow:hidden!important;overflow-x:hidden!important;overflow-y:hidden!important;' +
-        'touch-action:pan-y!important;height:100%!important;width:100vw!important;margin:0!important;padding:0!important;' +
+        'touch-action:none!important;height:100%!important;width:100vw!important;margin:0!important;padding:0!important;' +
         'scrollbar-width:none!important;box-sizing:border-box!important;}' +
         'html::-webkit-scrollbar{display:none!important;}' +
         'html,body{overscroll-behavior:none!important;}' +
@@ -242,6 +242,7 @@
         'width:100vw!important;height:calc(100vh - 28px)!important;margin:14px 0!important;' +
         'padding:0 ' + m + 'px!important;box-sizing:border-box!important;' +
         'overflow:visible!important;overflow-x:visible!important;overflow-y:visible!important;' +
+        'touch-action:none!important;-ms-touch-action:none!important;' +
         'column-width:calc(100vw - ' + gap + 'px)!important;' +
         '-webkit-column-width:calc(100vw - ' + gap + 'px)!important;' +
         'column-gap:' + gap + 'px!important;-webkit-column-gap:' + gap + 'px!important;' +
@@ -333,6 +334,43 @@
       }
     } catch (e) {}
     if (notify) notifyPageState();
+  }
+
+  /**
+   * Re-pins the native scroll offsets to (0, 0) and restores the resting page
+   * transform.
+   *
+   * Paged mode is a translate3d step, never a scroll. Some WebViews still pan the
+   * document on a vertical swipe, because their scrolling is the platform's own
+   * and ignores `overflow:hidden`; the reader then sees the page slide up into
+   * black space. Calling this on every vertical gesture, and on any stray scroll,
+   * puts the page back under the viewport immediately.
+   */
+  function pinScroll() {
+    try {
+      var se = document.scrollingElement || document.documentElement;
+      if (se && (se.scrollTop || se.scrollLeft)) {
+        se.scrollTop = 0;
+        se.scrollLeft = 0;
+      }
+      if (document.documentElement &&
+          (document.documentElement.scrollTop || document.documentElement.scrollLeft)) {
+        document.documentElement.scrollTop = 0;
+        document.documentElement.scrollLeft = 0;
+      }
+      if (document.body && (document.body.scrollTop || document.body.scrollLeft)) {
+        document.body.scrollTop = 0;
+        document.body.scrollLeft = 0;
+      }
+      if (global.scrollY || global.scrollX) {
+        global.scrollTo(0, 0);
+      }
+      // Never fight a turn that is mid-flight; its own renderer owns the transform.
+      if (!S.turn && S.pageW > 0 && document.body) {
+        var x = -Math.round(S.index * S.pageW);
+        document.body.style.setProperty('transform', 'translate3d(' + x + 'px, 0, 0)', 'important');
+      }
+    } catch (e) {}
   }
 
   function notifyPageState() {
@@ -955,10 +993,20 @@
       var absDy = Math.abs(dy);
       if (absDx < CFG.tapSlopPx && absDy < CFG.tapSlopPx) return;
 
-      // Long press (> 340 ms) or angle-biased vertical drag (absDy > absDx * 1.4)
-      // hands off cleanly to native OS text selection.
-      if (t - G.startT > CFG.longPressMs || absDy > absDx * 1.4) {
+      // A held finger hands off to native text selection. A *swipe* never does:
+      // a vertical swipe used to be treated as selection, which let the platform
+      // pan the page offscreen. It is now swallowed instead, and the page is
+      // re-pinned, so up/down gestures leave the reader exactly where it was.
+      if (t - G.startT > CFG.longPressMs) {
         G.mode = 'select';
+        return;
+      }
+      // 1.15 rather than 1.0 so a deliberate sideways turn with a little drift
+      // still counts as a turn.
+      if (absDy > absDx * 1.15) {
+        G.mode = 'vertical';
+        pinScroll();
+        if (ev && ev.preventDefault) ev.preventDefault();
         return;
       }
 
@@ -978,6 +1026,13 @@
         G.active = false;
         return;
       }
+    }
+
+    if (G.mode === 'vertical') {
+      // Keep swallowing the gesture and keep the page pinned for its whole length.
+      pinScroll();
+      if (ev && ev.preventDefault) ev.preventDefault();
+      return;
     }
 
     if (G.mode !== 'curl') return;
@@ -1007,6 +1062,15 @@
       return;
     }
 
+    if (G.mode === 'vertical') {
+      // Swallow the synthesized click that follows a swipe, so a vertical drag
+      // never opens a footnote or a link.
+      S.suppressClickUntil = now() + 400;
+      pinScroll();
+      G.mode = 'pending';
+      return;
+    }
+
     G.mode = 'pending';
   }
 
@@ -1025,6 +1089,14 @@
     S.bound = true;
 
     global.addEventListener('click', suppressClick, true);
+
+    // Belt and braces for the case the gesture path cannot cover: if the WebView
+    // scrolls the document anyway (its scrolling is the platform's own and is not
+    // governed by our CSS), put the page straight back.
+    global.addEventListener('scroll', function () {
+      if (!S.enabled) return;
+      if (global.scrollX || global.scrollY) pinScroll();
+    }, { passive: true });
 
     if (global.PointerEvent) {
       document.addEventListener('pointerdown', function (e) {

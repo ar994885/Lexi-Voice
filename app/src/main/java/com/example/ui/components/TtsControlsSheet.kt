@@ -571,9 +571,17 @@ fun TtsControlsModalSheet(
             // Step 1 -> Step 2 -> Step 3: Engine -> Language -> Voice Hierarchy
             Text("1. Speech Engine", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
-            val selectedEngineLabel = ttsState.availableEngines
+            // A switched-off engine is still named here — the reader chose it, and the
+            // Settings switch that turned it off lives elsewhere — but it is marked, so
+            // the label never claims a silenced engine is the one narrating.
+            val selectedEngine = ttsState.availableEngines
                 .firstOrNull { it.packageName == ttsState.selectedEnginePackage }
-                ?.label ?: ttsState.selectedEnginePackage.ifBlank { "System Default TTS Engine" }
+            val selectedEngineLabel = when {
+                selectedEngine == null ->
+                    ttsState.selectedEnginePackage.ifBlank { "System Default TTS Engine" }
+                !selectedEngine.isEnabled -> "${selectedEngine.label} (off)"
+                else -> selectedEngine.label
+            }
             OutlinedButton(
                 onClick = {
                     TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_INIT_ENGINES)
@@ -780,7 +788,10 @@ fun TtsControlsModalSheet(
             title = { Text("Select TTS Engine") },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(ttsState.availableEngines, key = { it.packageName }) { engine ->
+                    // Only engines that can narrate are offered here. Disabled ones stay
+                    // visible in Settings, where their switch lives, and out of voice
+                    // selection, which is the one place a silent engine would be a trap.
+                    items(ttsState.availableEngines.filter { it.isEnabled }, key = { it.packageName }) { engine ->
                         val selected = engine.packageName == ttsState.selectedEnginePackage
                         ListItem(
                             headlineContent = { Text(engine.label) },

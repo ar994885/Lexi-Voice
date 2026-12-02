@@ -10,7 +10,9 @@ import com.example.LexiVoiceApplication
 import com.example.audiobook.M4bPlaybackService
 import com.example.audiobook.SyncAlignmentSerializer
 import com.example.data.db.AudiobookEntity
+import com.example.attribution.CastCandidate
 import com.example.attribution.CastNarrativeConfig
+import com.example.attribution.Gender
 import com.example.data.db.BookCharacterEntity
 import com.example.data.db.BookEntity
 import com.example.data.db.BookmarkEntity
@@ -21,6 +23,7 @@ import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
 import com.example.export.EpubExportResult
 import com.example.export.EpubExporter
+import com.example.tts.CharacterVoiceCatalog
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsSessionContent
 import com.example.tts.TtsSourceType
@@ -218,6 +221,13 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _castingError = MutableStateFlow<String?>(null)
     val castingError: StateFlow<String?> = _castingError
+
+    /**
+     * Names the last analysis found but did not promote: they never speak, so they are
+     * offered for review with the line that triggered them rather than added to the cast.
+     */
+    private val _castCandidates = MutableStateFlow<List<CastCandidate>>(emptyList())
+    val castCandidates: StateFlow<List<CastCandidate>> = _castCandidates
 
     private val _editedTerms = MutableStateFlow<List<com.example.data.db.PronunciationRuleEntity>>(emptyList())
     val editedTerms: StateFlow<List<com.example.data.db.PronunciationRuleEntity>> = _editedTerms
@@ -923,6 +933,7 @@ customFontName = fontNameWithoutExt
             when (result) {
                 is ChapterCastResult.Ready -> {
                     _castingError.value = null
+                    _castCandidates.value = result.candidates
                     TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
                 }
                 is ChapterCastResult.Error -> _castingError.value = result.message
@@ -979,6 +990,51 @@ customFontName = fontNameWithoutExt
                 availableLocalVoices = allVoices,
                 localeTag = ttsState.selectedLocaleTag
             )
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /** Promotes a reviewed candidate into the cast, with a voice picked for its gender. */
+    fun promoteCastCandidate(candidate: CastCandidate) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            val gender = when (candidate.gender) {
+                Gender.MALE -> CharacterVoiceCatalog.GENDER_MALE
+                Gender.FEMALE -> CharacterVoiceCatalog.GENDER_FEMALE
+                else -> CharacterVoiceCatalog.GENDER_NEUTRAL
+            }
+            app.characterVoiceRepository.addManualCharacter(
+                bookId = bookId,
+                name = candidate.canonicalName,
+                gender = gender,
+                archetype = "Added from the review list",
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag
+            )
+            _castCandidates.value = _castCandidates.value
+                .filterNot { it.canonicalName.equals(candidate.canonicalName, ignoreCase = true) }
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /** "Ignore in this book": forgets the name now and in every later analysis of this book. */
+    fun ignoreCastCandidate(candidate: CastCandidate) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            app.characterVoiceRepository.ignoreCastCandidate(bookId, candidate.canonicalName)
+            _castCandidates.value = _castCandidates.value
+                .filterNot { it.canonicalName.equals(candidate.canonicalName, ignoreCase = true) }
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /** Drops auto-detected characters that never speak; manual ones and their voices stay. */
+    fun pruneWeakCast() {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            app.characterVoiceRepository.pruneWeakCharacters(bookId)
             TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
         }
     }

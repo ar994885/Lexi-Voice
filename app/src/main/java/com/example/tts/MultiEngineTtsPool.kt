@@ -29,14 +29,30 @@ class MultiEngineTtsPool(
     private val engineLabels = ConcurrentHashMap<String, String>()
     private val synthListeners = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
+    /** Voices plus one status row per engine, so the picker can explain an empty engine. */
+    data class Catalog(
+        val voices: List<TtsVoiceOption> = emptyList(),
+        val engines: List<TtsEngineCatalog> = emptyList()
+    )
+
     suspend fun discoverAllEnginesAndVoices(
         primaryEngine: TextToSpeech?,
         primaryPackage: String,
         installedEngines: List<TtsEngineOption>
-    ): List<TtsVoiceOption> = withContext(Dispatchers.Main) {
+    ): Catalog = withContext(Dispatchers.Main) {
         val allVoices = mutableListOf<TtsVoiceOption>()
+        val catalogs = mutableListOf<TtsEngineCatalog>()
+        // Two engines can report the same label ("Marmalade" and its debug build both
+        // say "Marmalade"). Where that happens the package name is appended, so the
+        // picker's chips are never two identical buttons.
+        val labelCounts = installedEngines.groupingBy { it.label.trim() }.eachCount()
+        fun uniqueLabel(opt: TtsEngineOption): String {
+            val raw = opt.label.trim().ifBlank { opt.packageName.substringAfterLast('.') }
+            val shared = (labelCounts[raw] ?: 0) > 1
+            return if (shared) "$raw · ${opt.packageName}" else raw
+        }
         installedEngines.forEach { opt ->
-            engineLabels[opt.packageName] = opt.label
+            engineLabels[opt.packageName] = uniqueLabel(opt)
         }
 
         if (primaryEngine != null && primaryPackage.isNotBlank()) {
@@ -52,14 +68,28 @@ class MultiEngineTtsPool(
         }
 
         for (pkg in packagesToProbe) {
+            val option = installedEngines.firstOrNull { it.packageName == pkg }
             val label = engineLabels[pkg]
-                ?: installedEngines.firstOrNull { it.packageName == pkg }?.label
+                ?: option?.label
                 ?: pkg.substringAfterLast('.')
             val engine = if (pkg == primaryPackage && primaryEngine != null) {
                 primaryEngine
             } else {
                 getOrInitEngine(pkg)
-            } ?: continue
+            }
+            if (engine == null) {
+                // Installed, enabled, and still unusable. Say so instead of letting the
+                // engine vanish from the picker as if it were not on the device.
+                catalogs.add(
+                    TtsEngineCatalog(
+                        enginePackage = pkg,
+                        engineLabel = label,
+                        errorMessage = "This engine did not start. Open Android's text-to-speech " +
+                            "settings, check that it is installed and not disabled there, then reload."
+                    )
+                )
+                continue
+            }
 
             fun collect(): List<TtsVoiceOption> = runCatching {
                 engine.voices.orEmpty()
@@ -108,15 +138,36 @@ class MultiEngineTtsPool(
                 )
             }
 
-            // A voice that needs the network is not a voice this build will ever use. It is
-            // dropped here, at the only place voices enter the app, so the cast picker, the
-            // automatic assignment, live narration and export all inherit the rule instead
-            // of each having to remember it. A book read in airplane mode then behaves
-            // exactly like a book read online.
-            allVoices.addAll(engineVoices.filterNot { it.isNetworkRequired })
+            // Gemini voices stay out: they are a separate, account-backed service rather
+            // than an on-device engine voice, and this build never offers them.
+            engineVoices = engineVoices.filterNot { voice ->
+                voice.name.contains("gemini", ignoreCase = true) ||
+                    voice.engineLabel.contains("gemini", ignoreCase = true)
+            }
+
+            // A network voice is listed, not dropped: an engine whose only voices need the
+            // network (Edge, for one) then still appears, labelled "Needs internet" in the
+            // picker. Dropping them here is what made that engine disappear entirely.
+            allVoices.addAll(engineVoices)
+            catalogs.add(
+                TtsEngineCatalog(
+                    enginePackage = pkg,
+                    engineLabel = label,
+                    voiceCount = engineVoices.size,
+                    networkVoiceCount = engineVoices.count { it.isNetworkRequired },
+                    errorMessage = if (engineVoices.isEmpty()) {
+                        "This engine is installed but reported no voices for any language."
+                    } else {
+                        ""
+                    }
+                )
+            )
         }
 
-        allVoices.distinctBy { "${it.enginePackage}::${it.name}" }
+        Catalog(
+            voices = allVoices.distinctBy { "${it.enginePackage}::${it.name}" },
+            engines = catalogs
+        )
     }
 
     suspend fun getOrInitEngine(enginePackage: String): TextToSpeech? {
