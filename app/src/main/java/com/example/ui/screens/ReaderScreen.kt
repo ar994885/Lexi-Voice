@@ -102,6 +102,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
+import com.example.data.repo.WholeBookCastStateHolder
 import com.example.export.ExportChaptersActivity
 import com.example.export.ExportStateHolder
 import com.example.tts.TtsPlaybackService
@@ -185,6 +186,7 @@ fun ReaderScreen(
     val primaryAudiobook = linkedAudiobooks.firstOrNull()
 
     val castCandidates by viewModel.castCandidates.collectAsStateWithLifecycle()
+    val wholeBookScan by WholeBookCastStateHolder.state.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
@@ -1522,7 +1524,15 @@ fun ReaderScreen(
             characters = bookCharacters,
             availableVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices },
             catalogs = ttsState.multiEngineCatalogs,
-            candidates = castCandidates,
+            // The chapter's own review list plus the whole-book one, newest evidence first.
+            candidates = (castCandidates + wholeBookScan.candidates)
+                .distinctBy { it.canonicalName.lowercase(java.util.Locale.ROOT) },
+            isScanningWholeBook = wholeBookScan.isRunning,
+            wholeBookProgressLabel = listOf(wholeBookScan.phaseLabel, wholeBookScan.progressLabel)
+                .filter { it.isNotBlank() }
+                .joinToString(" · "),
+            wholeBookMessage = wholeBookScan.message,
+            wholeBookError = wholeBookScan.errorMessage,
             multiVoiceEnabled = ttsState.multiVoiceEnabled,
             narrativeConfig = narrativeConfig,
             onSaveNarrativeConfig = { viewModel.saveNarrativeConfig(it) },
@@ -1535,6 +1545,9 @@ fun ReaderScreen(
                 }
             },
             onAnalyzeChapter = { viewModel.analyzeCurrentChapterCast(forceReanalyze = true) },
+            onAnalyzeWholeBook = { viewModel.startWholeBookScan(forceReanalyze = false) },
+            onReanalyzeWholeBook = { viewModel.startWholeBookScan(forceReanalyze = true) },
+            onCancelWholeBookScan = { viewModel.cancelWholeBookScan() },
             onAutoReassignVoices = { viewModel.autoReassignVoices() },
             onUpdateCharacter = { viewModel.updateCharacter(it) },
             onAddCharacter = { name, gender, archetype ->

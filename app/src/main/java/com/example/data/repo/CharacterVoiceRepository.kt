@@ -4,7 +4,13 @@ import android.content.Context
 import com.example.attribution.CastNarrativeConfig
 import com.example.attribution.CharacterCast
 import com.example.attribution.CastCandidate
+import com.example.attribution.CastReconciliation
+import com.example.attribution.CastScanRecord
+import com.example.attribution.ChapterAttributionResult
+import com.example.attribution.ChapterCastEvidence
+import com.example.attribution.WholeBookScanSession
 import com.example.attribution.CharacterCastJsonStore
+import com.example.epub.EpubParser
 import com.example.attribution.CharacterProfile
 import com.example.attribution.Gender
 import com.example.attribution.SpeakerAttributionEngine
@@ -23,6 +29,9 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 
 sealed interface ChapterCastResult {
     data class Ready(
@@ -443,6 +452,461 @@ class CharacterVoiceRepository(
         if (removed > 0) syncJsonSnapshotFromRoom(bookId)
         removed
     }
+
+    /** One chapter, read once and reused by both analysis passes. */
+    private data class LoadedChapter(
+        val index: Int,
+        val href: String,
+        val title: String,
+        val rawXhtml: String?,
+        val sentences: List<ReaderSentence>,
+        val contentHash: String,
+        /** True when the chapter could not be read at all, which makes absence of evidence meaningless. */
+        val unreadable: Boolean
+    )
+
+    /**
+     * Analyses every chapter of a book and decides the cast from all of them at once.
+     *
+     * Three passes, then one save:
+     *
+     *  1. **Read.** Every chapter is read and hashed by its actual text, so the "already
+     *     analysed" check notices an edit that happens to keep the file the same size.
+     *  2. **Evidence.** Each chapter is analysed on its own, with only the reader's own
+     *     gender decisions as a prior. Nothing is written.
+     *  3. **Reconcile, then assign.** [CastReconciler] decides the book's cast from the
+     *     union of that evidence, and then every chapter is analysed *again* against the
+     *     final cast — which is what lets chapter 12 correct an assignment chapter 1 made
+     *     before it knew who anybody was.
+     *
+     * Only then does anything reach the database, in one block: cast rows, every chapter
+     * script, the JSON snapshot and the scan record. Cancelling anywhere before that leaves
+     * the previous cast and the previous scripts exactly as they were, so export can never
+     * read a half-updated book.
+     */
+    suspend fun analyzeWholeBook(
+        bookId: Long,
+        fileKey: String,
+        isDirectPath: Boolean,
+        bookTitle: String,
+        availableLocalVoices: List<TtsVoiceOption> = emptyList(),
+        localeTag: String = "",
+        forceReanalyze: Boolean = false
+    ): WholeBookCastOutcome = withContext(Dispatchers.IO) {
+        val ctx = context
+            ?: return@withContext WholeBookCastOutcome.Failed("This build cannot open the book file.")
+        if (bookId <= 0L || fileKey.isBlank()) {
+            return@withContext WholeBookCastOutcome.Failed("Open a book before analysing it.")
+        }
+
+        val structure = runCatching {
+            EpubParser.parseBookStructure(ctx, fileKey, isDirectPath, bookTitle)
+        }.getOrNull()
+            ?: return@withContext WholeBookCastOutcome.Failed("Could not read this book's chapters.")
+        val chapters = structure.chapters
+        if (chapters.isEmpty()) {
+            return@withContext WholeBookCastOutcome.Failed("This book has no chapters to analyse.")
+        }
+
+        val snapshot = jsonStore?.load(bookId) ?: CharacterCast(bookId = bookId)
+        val narrativeConfig = snapshot.narrativeConfig
+        val ignoredNames = snapshot.ignoredNames.toSet()
+
+        val savedRows = dao.getCharactersForBook(bookId)
+        val userOwnedNames = savedRows
+            .filter { it.isUserCustomized }
+            .map { it.canonicalName }
+            .toSet()
+        val savedProfiles = mergeRoomAndJsonProfiles(savedRows, snapshot.characters)
+
+        WholeBookCastStateHolder.start(bookId, bookTitle)
+        WholeBookCastStateHolder.phase("Reading chapters", chapters.size)
+
+        try {
+            // ---- Pass 1: read and hash every chapter by its real content ----
+            val loaded = ArrayList<LoadedChapter>(chapters.size)
+            for ((index, summary) in chapters.withIndex()) {
+                coroutineContext.ensureActive()
+                val rawXhtml = runCatching {
+                    EpubParser.loadChapterXhtmlRaw(
+                        context = ctx,
+                        fileKey = fileKey,
+                        isDirectPath = isDirectPath,
+                        chapterHref = summary.href
+                    )
+                }.getOrNull()
+                val sentences = runCatching {
+                    EpubParser.loadChapterForWebView(
+                        context = ctx,
+                        fileKey = fileKey,
+                        isDirectPath = isDirectPath,
+                        chapterIndex = index,
+                        chapterHref = summary.href,
+                        chapterTitle = summary.title,
+                        visualRules = emptyList(),
+                        bookId = bookId
+                    ).sentences
+                }.getOrDefault(emptyList())
+
+                loaded.add(
+                    LoadedChapter(
+                        index = index,
+                        href = summary.href,
+                        title = summary.title,
+                        rawXhtml = rawXhtml,
+                        sentences = sentences,
+                        contentHash = chapterContentHash(rawXhtml, sentences),
+                        unreadable = rawXhtml.isNullOrBlank() && sentences.isEmpty()
+                    )
+                )
+                WholeBookCastStateHolder.progress(index + 1, chapters.size, countCast(bookId), 0)
+            }
+
+            val signature = bookSignature(bookId, loaded)
+            val previous = jsonStore?.loadScanRecord(bookId)
+            if (!forceReanalyze && previous != null && previous.contentSignature == signature) {
+                WholeBookCastStateHolder.upToDate(bookId, bookTitle, previous)
+                return@withContext WholeBookCastOutcome.Completed(
+                    characters = previous.characterCount,
+                    candidates = previous.candidates.size,
+                    chapters = previous.chapterCount,
+                    upToDate = true
+                )
+            }
+
+            // ---- Pass 2: evidence only. Nothing is written. ----
+            WholeBookCastStateHolder.phase("Finding characters", chapters.size)
+            // The reader's own decisions are the only prior: a stale auto entry must not be
+            // able to argue for its own survival.
+            val pinnedPrior = savedProfiles.filter { profile ->
+                userOwnedNames.any { it.equals(profile.canonicalName, ignoreCase = true) }
+            }
+            val session = WholeBookScanSession(chapters.size)
+            for ((position, chapter) in loaded.withIndex()) {
+                coroutineContext.ensureActive()
+                if (!chapter.unreadable) {
+                    val result = runCatching {
+                        attributionEngine.analyzeChapter(
+                            rawXhtml = chapter.rawXhtml,
+                            sentences = chapter.sentences,
+                            existingCast = pinnedPrior,
+                            narrativeConfig = narrativeConfig,
+                            ignoredNames = ignoredNames
+                        )
+                    }.getOrNull()
+                    if (result != null) {
+                        session.record(
+                            ChapterCastEvidence(
+                                chapterIndex = chapter.index,
+                                characters = result.characters,
+                                candidates = result.candidates,
+                                speakingNames = result.segments
+                                    .filter { segment ->
+                                        segment.isDialogue &&
+                                            segment.speaker.isNotBlank() &&
+                                            !segment.speaker.equals(
+                                                CharacterVoiceCatalog.NARRATOR_NAME,
+                                                ignoreCase = true
+                                            )
+                                    }
+                                    .map { it.speaker }
+                                    .toSet()
+                            )
+                        )
+                    }
+                }
+                WholeBookCastStateHolder.progress(position + 1, chapters.size, countCast(bookId), 0)
+            }
+
+            val readableEveryChapter = loaded.none { it.unreadable }
+            // Null means the scan was cancelled or never finished: nothing is written.
+            val reconciliation = session.plan(
+                savedCast = savedProfiles,
+                userOwnedNames = userOwnedNames,
+                ignoredNames = ignoredNames,
+                trustChapterCoverage = readableEveryChapter
+            ) ?: return@withContext WholeBookCastOutcome.Cancelled
+
+            // ---- Pass 3: assign against the final cast, so a late chapter can correct an early one ----
+            WholeBookCastStateHolder.phase("Assigning speakers", chapters.size)
+            val finalResults = ArrayList<Pair<LoadedChapter, ChapterAttributionResult>>(loaded.size)
+            for ((position, chapter) in loaded.withIndex()) {
+                coroutineContext.ensureActive()
+                if (!chapter.unreadable) {
+                    val result = runCatching {
+                        attributionEngine.analyzeChapter(
+                            rawXhtml = chapter.rawXhtml,
+                            sentences = chapter.sentences,
+                            existingCast = reconciliation.profiles,
+                            narrativeConfig = narrativeConfig,
+                            ignoredNames = ignoredNames
+                        )
+                    }.getOrNull()
+                    if (result != null) finalResults.add(chapter to result)
+                }
+                WholeBookCastStateHolder.progress(
+                    position + 1,
+                    chapters.size,
+                    reconciliation.profiles.size,
+                    reconciliation.candidates.size
+                )
+            }
+
+            // ---- One save, after every pass has succeeded ----
+            WholeBookCastStateHolder.phase("Saving", chapters.size)
+            commitWholeBook(
+                bookId = bookId,
+                results = finalResults,
+                reconciliation = reconciliation,
+                availableLocalVoices = availableLocalVoices,
+                localeTag = localeTag
+            )
+
+            val record = CastScanRecord(
+                completedAt = System.currentTimeMillis(),
+                chapterCount = chapters.size,
+                characterCount = reconciliation.profiles.size,
+                contentSignature = signature,
+                candidates = reconciliation.candidates
+            )
+            jsonStore?.saveScanRecord(bookId, record)
+            WholeBookCastStateHolder.completed(bookId, bookTitle, record)
+
+            WholeBookCastOutcome.Completed(
+                characters = reconciliation.profiles.size,
+                candidates = reconciliation.candidates.size,
+                chapters = chapters.size,
+                upToDate = false
+            )
+        } catch (cancelled: CancellationException) {
+            // Nothing was written: the previous cast, the previous scripts and the previous
+            // record are all still exactly as they were.
+            WholeBookCastStateHolder.cancel()
+            throw cancelled
+        } catch (error: Exception) {
+            val message = error.message?.takeIf { it.isNotBlank() }
+                ?: "The scan stopped unexpectedly. Nothing was changed."
+            WholeBookCastStateHolder.failed(bookId, bookTitle, message)
+            WholeBookCastOutcome.Failed(message)
+        }
+    }
+
+    /**
+     * The only place a whole-book scan writes.
+     *
+     * Called once, after every pass succeeded, so a cancelled run cannot leave export with a
+     * mix of old and new chapter scripts.
+     */
+    private suspend fun commitWholeBook(
+        bookId: Long,
+        results: List<Pair<LoadedChapter, ChapterAttributionResult>>,
+        reconciliation: CastReconciliation,
+        availableLocalVoices: List<TtsVoiceOption>,
+        localeTag: String
+    ) {
+        val existingRows = dao.getCharactersForBook(bookId)
+        val byKey = linkedMapOf<String, BookCharacterEntity>()
+        existingRows.forEach { row -> byKey[row.canonicalName.lowercase(Locale.ROOT)] = row }
+        existingRows.forEach { row ->
+            parseAliasesJson(row.aliasesJson).forEach { alias ->
+                byKey.putIfAbsent(alias.lowercase(Locale.ROOT), row)
+            }
+        }
+
+        val usedVoiceKeys = mutableMapOf<String, Int>()
+        val usedEngines = mutableMapOf<String, Int>()
+        existingRows.forEach { row ->
+            if (row.localVoiceName.isNotBlank()) {
+                val key = CharacterVoiceCatalog.voiceKey(row.localEnginePackage, row.localVoiceName)
+                usedVoiceKeys[key] = (usedVoiceKeys[key] ?: 0) + 1
+            }
+            if (row.localEnginePackage.isNotBlank()) {
+                usedEngines[row.localEnginePackage] = (usedEngines[row.localEnginePackage] ?: 0) + 1
+            }
+        }
+
+        // 1. Drop what the book no longer supports. A manual character is never dropped,
+        //    which the reconciler has already guaranteed; this is the belt to that braces.
+        val droppedKeys = reconciliation.droppedNames
+            .map { it.lowercase(Locale.ROOT) }
+            .toSet()
+        val deletedIds = mutableSetOf<Long>()
+        if (droppedKeys.isNotEmpty()) {
+            existingRows
+                .filter { !it.isUserCustomized && it.canonicalName.lowercase(Locale.ROOT) in droppedKeys }
+                .forEach { row ->
+                    if (deletedIds.add(row.id)) dao.deleteCharacter(row.id)
+                }
+        }
+
+        // 2. Upsert the reconciled cast, keeping every field the reader owns.
+        var ordinal = existingRows.count {
+            !it.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)
+        }
+        for (profile in reconciliation.profiles) {
+            val key = profile.canonicalName.lowercase(Locale.ROOT)
+            val existing = byKey[key]
+                ?: profile.aliases.firstNotNullOfOrNull { byKey[it.lowercase(Locale.ROOT)] }
+
+            val detectedGender = when (profile.gender) {
+                Gender.MALE -> CharacterVoiceCatalog.GENDER_MALE
+                Gender.FEMALE -> CharacterVoiceCatalog.GENDER_FEMALE
+                else -> CharacterVoiceCatalog.GENDER_NEUTRAL
+            }
+
+            if (existing != null) {
+                if (existing.id in deletedIds) continue
+                val refinedGender = if (!existing.isUserCustomized &&
+                    detectedGender != CharacterVoiceCatalog.GENDER_NEUTRAL
+                ) {
+                    detectedGender
+                } else {
+                    existing.gender
+                }
+                val mergedAliases = (parseAliasesJson(existing.aliasesJson) + profile.aliases + existing.canonicalName)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !it.equals(existing.canonicalName, ignoreCase = true) }
+                    .distinctBy { it.lowercase(Locale.ROOT) }
+
+                val needsVoice = !existing.isUserCustomized && existing.localVoiceName.isBlank()
+                val allocated = if (needsVoice) {
+                    CharacterVoiceCatalog.pickMultiEngineLocalVoice(
+                        gender = refinedGender,
+                        availableVoices = availableLocalVoices,
+                        preferredLocaleTag = localeTag,
+                        alreadyUsedVoiceKeys = usedVoiceKeys,
+                        alreadyUsedEngines = usedEngines,
+                        characterOrdinal = ordinal
+                    )
+                } else {
+                    null
+                }
+
+                val updated = existing.copy(
+                    canonicalName = if (existing.isUserCustomized) existing.canonicalName else profile.canonicalName,
+                    aliasesJson = JSONArray(mergedAliases).toString(),
+                    gender = refinedGender,
+                    archetype = existing.archetype.ifBlank {
+                        profile.archetype.ifBlank { "Speaking character" }
+                    },
+                    localVoiceName = allocated?.voiceName ?: existing.localVoiceName,
+                    localEnginePackage = allocated?.enginePackage ?: existing.localEnginePackage,
+                    localLocaleTag = allocated?.localeTag ?: existing.localLocaleTag,
+                    pitchOffset = allocated?.pitchOffset ?: existing.pitchOffset,
+                    confidence = maxOf(existing.confidence, profile.confidence),
+                    mentionCount = maxOf(existing.mentionCount, profile.mentionCount)
+                )
+                dao.updateCharacter(updated)
+                if (updated.localVoiceName.isNotBlank()) {
+                    val vKey = CharacterVoiceCatalog.voiceKey(updated.localEnginePackage, updated.localVoiceName)
+                    usedVoiceKeys[vKey] = (usedVoiceKeys[vKey] ?: 0) + 1
+                }
+                if (updated.localEnginePackage.isNotBlank()) {
+                    usedEngines[updated.localEnginePackage] =
+                        (usedEngines[updated.localEnginePackage] ?: 0) + 1
+                }
+            } else {
+                val allocated = CharacterVoiceCatalog.pickMultiEngineLocalVoice(
+                    gender = detectedGender,
+                    availableVoices = availableLocalVoices,
+                    preferredLocaleTag = localeTag,
+                    alreadyUsedVoiceKeys = usedVoiceKeys,
+                    alreadyUsedEngines = usedEngines,
+                    characterOrdinal = ordinal
+                )
+                val entity = BookCharacterEntity(
+                    bookId = bookId,
+                    canonicalName = profile.canonicalName,
+                    aliasesJson = JSONArray(profile.aliases).toString(),
+                    gender = detectedGender,
+                    archetype = profile.archetype.ifBlank { "Speaking character" },
+                    colorHex = CharacterVoiceCatalog.pickColorHex(ordinal, isNarrator = false),
+                    localVoiceName = allocated.voiceName,
+                    localEnginePackage = allocated.enginePackage,
+                    localLocaleTag = allocated.localeTag,
+                    confidence = profile.confidence,
+                    mentionCount = profile.mentionCount,
+                    pitchOffset = allocated.pitchOffset,
+                    rateOffset = 1.0f,
+                    isUserCustomized = false,
+                    firstSeenChapter = 0
+                )
+                val insertedId = dao.upsertCharacter(entity)
+                byKey[key] = entity.copy(id = insertedId)
+                if (allocated.voiceName.isNotBlank()) {
+                    val vKey = CharacterVoiceCatalog.voiceKey(allocated.enginePackage, allocated.voiceName)
+                    usedVoiceKeys[vKey] = (usedVoiceKeys[vKey] ?: 0) + 1
+                }
+                if (allocated.enginePackage.isNotBlank()) {
+                    usedEngines[allocated.enginePackage] = (usedEngines[allocated.enginePackage] ?: 0) + 1
+                }
+                ordinal++
+            }
+        }
+
+        // 3. Every chapter script, written together with the cast it was decided against.
+        for ((chapter, result) in results) {
+            val existingScript = dao.getChapterScript(bookId, chapter.index)
+            dao.upsertChapterScript(
+                ChapterSpeakerScriptEntity(
+                    id = existingScript?.id ?: 0L,
+                    bookId = bookId,
+                    chapterIndex = chapter.index,
+                    contentHash = computeChapterHash(chapter.sentences),
+                    assignmentsJson = serializeAssignmentsJson(result.sentenceSpeakers),
+                    analyzedAt = System.currentTimeMillis()
+                )
+            )
+        }
+
+        syncJsonSnapshotFromRoom(bookId)
+    }
+
+    private companion object {
+        /** The review list is a shortlist, not a dump: the tail is never the interesting part. */
+        const val MAX_SAVED_CANDIDATES = 60
+    }
+
+    /** Characters in the saved cast, narrator excluded. */
+    private suspend fun countCast(bookId: Long): Int = dao.getCharactersForBook(bookId)
+        .count { !it.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true) }
+
+    /**
+     * A hash of the chapter's actual text.
+     *
+     * Sizes were a guess: an edit that keeps the file the same length — a name changed for
+     * one of equal length, a line replaced — slipped through and the book looked unchanged.
+     */
+    private fun chapterContentHash(rawXhtml: String?, sentences: List<ReaderSentence>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        if (!rawXhtml.isNullOrBlank()) {
+            digest.update(rawXhtml.toByteArray(Charsets.UTF_8))
+        } else {
+            sentences.forEach { sentence ->
+                digest.update(sentence.globalIndex.toString().toByteArray(Charsets.UTF_8))
+                digest.update(':'.code.toByte())
+                digest.update(sentence.text.toByteArray(Charsets.UTF_8))
+                digest.update('\n'.code.toByte())
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    /** The book's signature: every chapter, in order, by content hash. */
+    private fun bookSignature(bookId: Long, chapters: List<LoadedChapter>): String {
+        val digest = MessageDigest.getInstance("SHA-1")
+        digest.update(bookId.toString().toByteArray(Charsets.UTF_8))
+        chapters.forEach { chapter ->
+            digest.update('|'.code.toByte())
+            digest.update(chapter.href.toByteArray(Charsets.UTF_8))
+            digest.update(':'.code.toByte())
+            digest.update(chapter.contentHash.toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** The saved whole-book result for a book, if it finished. */
+    fun loadWholeBookScan(bookId: Long): CastScanRecord? = jsonStore?.loadScanRecord(bookId)
 
     suspend fun getOrAnalyzeChapterScript(
         bookId: Long,

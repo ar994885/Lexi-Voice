@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Headphones
@@ -117,6 +118,7 @@ import com.example.ui.components.LexiBookCard
 import com.example.ui.components.LexiBookRow
 import com.example.ui.components.LexiChip
 import com.example.ui.components.LexiEmptyState
+import com.example.data.repo.WholeBookCastStateHolder
 import com.example.ui.components.LexiProgressRow
 import java.io.File
 import kotlin.math.roundToInt
@@ -144,6 +146,9 @@ fun LibraryScreen(
     onExportEditedBook: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    // The whole-book character scan is started from this screen and observed here, so the
+    // reader can be left alone while it runs.
+    val wholeBookScan by WholeBookCastStateHolder.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val books by viewModel.libraryBooks.collectAsStateWithLifecycle()
     val recentBooks by viewModel.recentBooks.collectAsStateWithLifecycle()
@@ -449,6 +454,45 @@ fun LibraryScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                         .testTag("library_search_input")
                 )
+            }
+
+            AnimatedVisibility(visible = wholeBookScan.isRunning) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("library_character_scan_progress")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Finding the characters in ${wholeBookScan.bookTitle}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    if (wholeBookScan.phaseLabel.isNotBlank()) {
+                                        append(wholeBookScan.phaseLabel)
+                                        append(" · ")
+                                    }
+                                    append(wholeBookScan.progressLabel)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        TextButton(
+                            onClick = { viewModel.cancelWholeBookScan() },
+                            modifier = Modifier.testTag("library_character_scan_cancel")
+                        ) { Text("Cancel") }
+                    }
+                }
             }
 
             AnimatedVisibility(visible = scanProgress.isScanning) {
@@ -931,6 +975,31 @@ fun LibraryScreen(
                             onOpenBook(id)
                         }
                         .testTag("book_action_read")
+                )
+
+                // Analysis is an explicit action, never a side effect of opening the menu:
+                // this row only starts the scan when it is tapped, and only for this book.
+                ListItem(
+                    headlineContent = { Text("Analyse characters in book") },
+                    supportingContent = {
+                        Text(
+                            when {
+                                wholeBookScan.isRunning && wholeBookScan.bookId == actionBook.id ->
+                                    "Analysing · ${wholeBookScan.progressLabel}"
+                                else ->
+                                    "Find who speaks, in every chapter. Nothing is scanned until you tap this."
+                            }
+                        )
+                    },
+                    leadingContent = {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            selectedBookForAction = null
+                            viewModel.startWholeBookScan(actionBook)
+                        }
+                        .testTag("book_action_analyse_characters")
                 )
 
                 val linkedAudiobook = audiobooks.firstOrNull { it.sourceEpubKey == actionBook.fileKey }

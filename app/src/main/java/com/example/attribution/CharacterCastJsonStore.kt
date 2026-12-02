@@ -16,6 +16,77 @@ class CharacterCastJsonStore(private val baseDir: File) {
 
     private fun fileForBook(bookId: Long): File = File(castDir, "book_${bookId}_character_cast.json")
 
+    private fun scanFileForBook(bookId: Long): File = File(castDir, "book_${bookId}_whole_book_scan.json")
+
+    /**
+     * The record that says this book was analysed from the first chapter to the last.
+     *
+     * Written only on completion, so its presence is the answer to "has this book been
+     * analysed?" — a cancelled or crashed scan leaves no record behind.
+     */
+    fun loadScanRecord(bookId: Long): CastScanRecord? {
+        val file = scanFileForBook(bookId)
+        if (!file.exists()) return null
+        return runCatching {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val candidatesArr = root.optJSONArray("candidates") ?: JSONArray()
+            val candidates = (0 until candidatesArr.length()).mapNotNull { index ->
+                val entry = candidatesArr.optJSONObject(index) ?: return@mapNotNull null
+                val name = entry.optString("name", "").trim()
+                if (name.isEmpty()) return@mapNotNull null
+                CastCandidate(
+                    canonicalName = name,
+                    gender = runCatching { Gender.valueOf(entry.optString("gender", "NEUTRAL")) }
+                        .getOrDefault(Gender.NEUTRAL),
+                    confidence = entry.optDouble("confidence", 0.5).toFloat().coerceIn(0f, 1f),
+                    mentionCount = entry.optInt("mentionCount", 1).coerceAtLeast(1),
+                    triggerLine = entry.optString("triggerLine", "")
+                )
+            }
+            CastScanRecord(
+                completedAt = root.optLong("completedAt", 0L),
+                chapterCount = root.optInt("chapterCount", 0),
+                characterCount = root.optInt("characterCount", 0),
+                contentSignature = root.optString("contentSignature", ""),
+                candidates = candidates
+            )
+        }.getOrNull()
+    }
+
+    fun saveScanRecord(bookId: Long, record: CastScanRecord) {
+        if (bookId <= 0L) return
+        runCatching {
+            val root = JSONObject().apply {
+                put("bookId", bookId)
+                put("completedAt", record.completedAt)
+                put("chapterCount", record.chapterCount)
+                put("characterCount", record.characterCount)
+                put("contentSignature", record.contentSignature)
+                put(
+                    "candidates",
+                    JSONArray().apply {
+                        record.candidates.forEach { candidate ->
+                            put(
+                                JSONObject().apply {
+                                    put("name", candidate.canonicalName)
+                                    put("gender", candidate.gender.name)
+                                    put("confidence", candidate.confidence.toDouble())
+                                    put("mentionCount", candidate.mentionCount)
+                                    put("triggerLine", candidate.triggerLine)
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+            scanFileForBook(bookId).writeText(root.toString(), Charsets.UTF_8)
+        }
+    }
+
+    fun clearScanRecord(bookId: Long) {
+        runCatching { scanFileForBook(bookId).delete() }
+    }
+
     fun load(bookId: Long): CharacterCast {
         val file = fileForBook(bookId)
         if (!file.exists()) return CharacterCast(bookId = bookId)

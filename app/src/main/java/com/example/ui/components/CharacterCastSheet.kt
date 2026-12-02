@@ -84,10 +84,18 @@ fun CharacterCastSheet(
     activeSpeakerName: String = "",
     isAnalyzing: Boolean,
     errorMessage: String,
+    /** True while a whole-book scan is running, from either entry point. */
+    isScanningWholeBook: Boolean = false,
+    wholeBookProgressLabel: String = "",
+    wholeBookMessage: String = "",
+    wholeBookError: String = "",
     narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
     onToggleMultiVoice: (Boolean) -> Unit,
     onSaveNarrativeConfig: (CastNarrativeConfig) -> Unit = {},
     onAnalyzeChapter: () -> Unit,
+    onAnalyzeWholeBook: () -> Unit = {},
+    onReanalyzeWholeBook: () -> Unit = {},
+    onCancelWholeBookScan: () -> Unit = {},
     onAutoReassignVoices: () -> Unit,
     onUpdateCharacter: (BookCharacterEntity) -> Unit,
     onAddCharacter: (name: String, gender: String, archetype: String) -> Unit,
@@ -221,12 +229,68 @@ fun CharacterCastSheet(
             }
 
             item {
-                Text(
-                    text = "A chapter is analysed when you ask. Until then it reads in the narrator's voice, and a saved analysis is reused every time after.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isScanningWholeBook) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Analysing the whole book", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = wholeBookProgressLabel.ifBlank { "Reading chapters…" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = onCancelWholeBookScan,
+                                modifier = Modifier.testTag("cancel_whole_book_button")
+                            ) { Text("Cancel") }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = if (wholeBookMessage.isBlank()) onAnalyzeWholeBook else onReanalyzeWholeBook,
+                            enabled = !isAnalyzing,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("analyze_whole_book_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (wholeBookMessage.isBlank()) "Analyze Whole Book" else "Re-analyse whole book",
+                                modifier = Modifier.padding(start = 8.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (wholeBookError.isNotBlank()) {
+                        Text(
+                            text = wholeBookError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (wholeBookMessage.isNotBlank() && !isScanningWholeBook) {
+                        Text(
+                            text = wholeBookMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = "A chapter is analysed when you ask. The whole book is only scanned when you " +
+                            "press the button above — never on import, on open, or on export. Until then it " +
+                            "reads in the narrator's voice, and a saved analysis is reused every time after.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+                }
             }
 
             if (characters.isEmpty()) {

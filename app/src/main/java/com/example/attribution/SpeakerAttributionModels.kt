@@ -86,6 +86,27 @@ data class CharacterCast(
 )
 
 /**
+ * Persisted proof that a book was analysed from the first chapter to the last.
+ *
+ * Written only when a scan reaches the end, so its presence answers "has this book been
+ * analysed?" — a cancelled or crashed scan leaves no record behind.
+ */
+data class CastScanRecord(
+    val completedAt: Long = 0L,
+    val chapterCount: Int = 0,
+    val characterCount: Int = 0,
+    /** Chapter list plus sizes: the same signature means the file has not changed. */
+    val contentSignature: String = "",
+    /**
+     * Every name the scan found but did not promote, from all chapters.
+     *
+     * Stored with the record because the review list is a property of the whole book, not
+     * of whichever chapter happened to be analysed last.
+     */
+    val candidates: List<CastCandidate> = emptyList()
+)
+
+/**
  * A name the engine found but did not promote into the cast.
  *
  * Candidates exist because a name in the narration is not the same thing as a character
