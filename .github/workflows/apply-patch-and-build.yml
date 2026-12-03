@@ -141,6 +141,16 @@ jobs:
           git push --force origin "HEAD:refs/heads/${TARGET}"
           echo "Pushed to ${TARGET} at $(git rev-parse --short HEAD)"
 
+      # Runners have 16 GB; the committed gradle.properties is sized for 2 GB.
+      # Guarded because a patch applied to an older base may not carry the
+      # profile yet.
+      - name: Apply CI Gradle profile
+        run: |
+          if [ -f gradle/profiles/ci.properties ]; then
+            mkdir -p "$HOME/.gradle"
+            cp gradle/profiles/ci.properties "$HOME/.gradle/gradle.properties"
+          fi
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
@@ -163,21 +173,26 @@ jobs:
       - name: Decode Keystore
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.jks
 
+      # Test APKs, not releases: the `fast` build type keeps release signing but
+      # turns R8 and resource shrinking off. This workflow exists to produce an
+      # installable APK from a patch quickly, and R8 is the single most expensive
+      # step of a release build.
       - name: Build Signed APKs (both editions)
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/release.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle assembleStandardRelease assembleProRelease \
+          ./gradlew assembleStandardFast assembleProFast \
+            --build-cache --configuration-cache --parallel \
             -Plexivoice.versionCode=${{ steps.ver.outputs.code }} \
             -Plexivoice.versionName=${{ steps.ver.outputs.name }}
 
       - name: Rename APKs
         run: |
-          cp app/build/outputs/apk/standard/release/app-standard-release.apk \
+          cp app/build/outputs/apk/standard/fast/app-standard-fast.apk \
              "LexiVoice-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
-          cp app/build/outputs/apk/pro/release/app-pro-release.apk \
+          cp app/build/outputs/apk/pro/fast/app-pro-fast.apk \
              "LexiVoice-Pro-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
           ls -lh LexiVoice*.apk
 
