@@ -39,6 +39,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.withFrameNanos
+import com.example.audiobook.WordTimingEstimator
+import com.example.ui.components.KaraokeLine
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -84,6 +87,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -316,6 +320,49 @@ fun M4bPlayerScreen(
     val liveSubtitleText = remember(loadedWebPayload, activeParagraphIdx, playerState.activeSyncText) {
         val paraText = loadedWebPayload?.paragraphs?.getOrNull(activeParagraphIdx)?.text?.trim()
         paraText?.takeIf { it.isNotBlank() } ?: playerState.activeSyncText.trim()
+    }
+
+    // The spoken sentence inside the live subtitle box, with its word timings.
+    //
+    // Computed once per sentence, not per frame: the word timeline is a few dozen longs
+    // and rebuilding it on every position tick would allocate for no reason. Old files
+    // carry no word offsets at all, and WordTimingEstimator computes the same estimate
+    // from the sentence's own duration, so karaoke works on every book already exported.
+    val activeKaraokeSegment = remember(chapterSyncSegments, playerState.activeSyncSentenceIndex) {
+        chapterSyncSegments.firstOrNull { it.sentenceIndex == playerState.activeSyncSentenceIndex }
+    }
+    val karaokeTimings = remember(activeKaraokeSegment) {
+        activeKaraokeSegment?.let {
+            WordTimingEstimator.timingsFor(
+                text = it.text,
+                startMs = it.startMs,
+                endMs = it.endMs,
+                storedOffsets = it.wordOffsetsMs
+            )
+        }.orEmpty()
+    }
+
+    // A clock that runs between position polls, so a word lights on its real onset
+    // rather than on the next tick of the poller. It re-anchors on every poll and on
+    // every speed change, and it stops dead when playback pauses.
+    val karaokeClockMs by produceState(
+        initialValue = playerState.currentPositionMs,
+        playerState.currentPositionMs,
+        playerState.isPlaying,
+        playerState.playbackSpeed
+    ) {
+        value = playerState.currentPositionMs
+        if (!playerState.isPlaying) return@produceState
+        var base = playerState.currentPositionMs
+        var lastFrame = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                val elapsedNs = now - lastFrame
+                lastFrame = now
+                base += ((elapsedNs / 1_000_000L) * playerState.playbackSpeed).toLong()
+                value = base
+            }
+        }
     }
 
     Scaffold(
@@ -720,22 +767,38 @@ fun M4bPlayerScreen(
                                 .fillMaxWidth()
                                 .testTag("m4b_live_subtitle_box")
                         ) {
+                            // The box keeps its bounds, corner radius, background and
+                            // padding. Only the words inside it are new: the spoken
+                            // sentence is laid out word by word so each word can carry
+                            // its own colour and lift.
                             AnimatedContent(
-                                targetState = liveSubtitleText,
+                                targetState = karaokeTimings.isEmpty() to liveSubtitleText,
                                 transitionSpec = { fadeIn() togetherWith fadeOut() },
                                 label = "live_subtitle_crossfade"
-                            ) { currentLine ->
-                                Text(
-                                    text = currentLine,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 5,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp)
-                                )
+                            ) { _ ->
+                                if (karaokeTimings.isNotEmpty() && activeKaraokeSegment != null) {
+                                    KaraokeLine(
+                                        text = activeKaraokeSegment.text,
+                                        timings = karaokeTimings,
+                                        clockMs = karaokeClockMs,
+                                        isPlaying = playerState.isPlaying,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = liveSubtitleText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 5,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp)
+                                    )
+                                }
                             }
                         }
                     }

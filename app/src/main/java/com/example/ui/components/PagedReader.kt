@@ -358,6 +358,8 @@ fun PagedReader(
     onExternalLinkClicked: (String) -> Unit = {},
     onInternalLinkClicked: (String) -> Unit = {},
     onHighlightTapped: (Long) -> Unit = {},
+    /** The word being spoken, painted over the sentence highlight. See EpubWebView. */
+    wordPaint: com.example.tts.WordPaintFrame? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -527,6 +529,16 @@ fun PagedReader(
                 )
                 wv.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
             }
+        }
+    }
+
+    // Word paint goes through the same four functions as the scroll reader. The paged
+    // engine rebuilds the range itself after a clone or a commit, so re-sending the same
+    // frame after a page load is all that is needed here.
+    LaunchedEffect(wordPaint, pageLoadedKey, isLifecycleResumed) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+            runCatching { wv.evaluateJavascript(buildWordPaintScript(wordPaint), null) }
         }
     }
 

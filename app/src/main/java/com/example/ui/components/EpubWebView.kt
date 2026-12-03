@@ -638,6 +638,12 @@ fun EpubWebView(
     onExternalLinkClicked: (String) -> Unit = {},
     onInternalLinkClicked: (String) -> Unit = {},
     onHighlightTapped: (Long) -> Unit = {},
+    /**
+     * The word being spoken, painted on top of the sentence highlight. Null or a clear
+     * frame removes it. Additive and defaulted: a caller that knows nothing about TTS
+     * word paint behaves exactly as before.
+     */
+    wordPaint: com.example.tts.WordPaintFrame? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -789,6 +795,12 @@ null
 )
 }
 }
+}
+LaunchedEffect(wordPaint, pageLoadedKey, isLifecycleResumed) {
+    val wv = webViewRef ?: return@LaunchedEffect
+    if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+        runCatching { wv.evaluateJavascript(buildWordPaintScript(wordPaint), null) }
+    }
 }
 LaunchedEffect(followTrigger, pageLoadedKey, isLifecycleResumed) {
 val trigger = followTrigger ?: return@LaunchedEffect

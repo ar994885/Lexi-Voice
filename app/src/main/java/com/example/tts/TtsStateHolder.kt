@@ -134,9 +134,40 @@ data class TtsSessionContent(
     val sentences: List<ReaderSentence>
 )
 
+/**
+ * One word paint instruction for the reader.
+ *
+ * [start]..[end] are character offsets inside the sentence span's textContent, in
+ * UTF-16 units. A frame with [start] below zero means "clear the word paint"; the
+ * sentence highlight is unaffected.
+ */
+data class WordPaintFrame(
+    val sentenceIndex: Int,
+    val start: Int,
+    val end: Int,
+    /** Playback generation this frame belongs to, so a stale frame can be dropped. */
+    val generation: Int = 0
+) {
+    val isClear: Boolean get() = sentenceIndex < 0 || start < 0 || end <= start
+
+    companion object {
+        val CLEAR = WordPaintFrame(-1, -1, -1, 0)
+    }
+}
+
 object TtsStateHolder {
     private val _state = MutableStateFlow(TtsPlaybackState())
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
+
+    /**
+     * Word paint runs on its own conflated stream.
+     *
+     * Putting it in [TtsPlaybackState] would emit a whole playback state — and with it a
+     * notification rebuild and every Compose reader of the state — up to fifteen times a
+     * second while a sentence is read.
+     */
+    private val _wordPaint = MutableStateFlow<WordPaintFrame?>(null)
+    val wordPaint: StateFlow<WordPaintFrame?> = _wordPaint.asStateFlow()
 
     @Volatile
     var sessionContent: TtsSessionContent? = null
@@ -148,5 +179,13 @@ object TtsStateHolder {
 
     fun setSessionContent(content: TtsSessionContent) {
         sessionContent = content
+    }
+
+    fun setWordPaint(frame: WordPaintFrame?) {
+        _wordPaint.value = frame
+    }
+
+    fun clearWordPaint() {
+        _wordPaint.value = null
     }
 }

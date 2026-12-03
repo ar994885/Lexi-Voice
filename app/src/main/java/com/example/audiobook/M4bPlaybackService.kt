@@ -30,6 +30,7 @@ import com.example.MainActivity
 import com.example.data.db.AudiobookEntity
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
+import com.example.tts.MediaSessionArbiter
 import com.example.tts.SleepTimerMode
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
@@ -94,6 +95,27 @@ object M4bPlayerStateHolder {
 
 class M4bPlaybackService : Service() {
 
+    /*
+     * ============================================================================
+     *  DO NOT REMOVE. HEADPHONE / BLUETOOTH MEDIA KEYS LIVE HERE TOO.
+     * ============================================================================
+     *  One phone, one set of media keys: Android sends them to exactly ONE active
+     *  MediaSession, the highest ranked one. This service and TtsPlaybackService
+     *  each own a session, so a session left active here takes the earphone button
+     *  away from the reader (or the other way round).
+     *
+     *  Rules, same as the TTS service:
+     *   1. handleIntent() is the only dispatcher for a key-down. Do not add a raw
+     *      ACTION_MEDIA_BUTTON block beside it.
+     *   2. Acquire the keys through MediaSessionArbiter.acquire(OWNER_AUDIOBOOK)
+     *      before setActive(true) and before publishing STATE_PLAYING.
+     *   3. Never publish STATE_PLAYING while paused; deactivate on stop/destroy.
+     *   4. Do not create a second session for a new feature - the mini player, the
+     *      overlay and the notification all reuse this one.
+     * ============================================================================
+     */
+
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var exoPlayer: ExoPlayer? = null
     private lateinit var mediaSession: MediaSessionCompat
@@ -130,8 +152,11 @@ class M4bPlaybackService : Service() {
                 override fun onSeekTo(pos: Long) = seekToGlobal(pos)
                 override fun onStop() = stopAndDismiss()
             })
-            isActive = true
+            // Not active until this player actually starts: see the block comment at the
+            // top of the class. Ownership is taken in updateMediaSessionAndNotification().
+            isActive = false
         }
+        MediaSessionArbiter.register(MediaSessionArbiter.OWNER_AUDIOBOOK) { mediaSession }
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -874,6 +899,7 @@ class M4bPlaybackService : Service() {
         // idle audiobook player claiming PLAYING and taking the headset button from
         // the TTS reader.
         runCatching { mediaSession.isActive = false }
+        MediaSessionArbiter.release(MediaSessionArbiter.OWNER_AUDIOBOOK)
         // TtsPlaybackService has always cleared this on stop; the audiobook did not, so a
         // stopped audiobook left cfg.isVisible true and the bubble service flagged visible
         // with nothing playing (11C, bug 1).
@@ -885,6 +911,12 @@ class M4bPlaybackService : Service() {
 
     private fun updateMediaSessionAndNotification() {
         val st = M4bPlayerStateHolder.state.value
+        if (st.isPlaying) {
+            // Take the keys, then publish PLAYING. Recency and the playing state are both
+            // part of how Android ranks the two sessions.
+            MediaSessionArbiter.acquire(MediaSessionArbiter.OWNER_AUDIOBOOK)
+            if (!mediaSession.isActive) mediaSession.isActive = true
+        }
         val stateCode = if (st.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
         val pbState = PlaybackStateCompat.Builder()
             .setActions(
@@ -987,6 +1019,8 @@ class M4bPlaybackService : Service() {
         bookObserverJob?.cancel()
         exoPlayer?.release()
         exoPlayer = null
+        runCatching { mediaSession.isActive = false }
+        MediaSessionArbiter.unregister(MediaSessionArbiter.OWNER_AUDIOBOOK)
         mediaSession.release()
         releaseWakeLock()
         serviceScope.cancel()

@@ -27,6 +27,9 @@ import com.example.audiobook.BookSyncMap
 import com.example.audiobook.SyncAlignmentSerializer
 import com.example.audiobook.SyncMapChapterEntry
 import com.example.audiobook.SyncMapSentenceEntry
+import com.example.audiobook.WordSyncMethod
+import com.example.audiobook.WordTimingEstimator
+import com.example.tts.SpokenTextBuilder
 import com.example.epub.EpubChapterSummary
 import com.example.data.db.BookCharacterEntity
 import com.example.epub.EpubParser
@@ -313,11 +316,17 @@ class AudioExportService : Service() {
                             subChunks.forEachIndexed { subIdx, subText ->
                                 awaitUnpaused()
                                 val cleanRaw = subText.trim()
-                                val cleanSpeech = PronunciationProcessor.applyAudioRules(
-                                    rawText = cleanRaw,
-                                    rules = activeRules,
-                                    bookId = matchedBookId
-                                ).trim()
+                                // One preparation function for live playback and export, so
+                                // a rule can never apply on one side only. sanitize = false
+                                // keeps export's bytes exactly as they were: it has never
+                                // stripped brackets or collapsed whitespace, and changing
+                                // that now would alter audio for every book already exported.
+                                val cleanSpeech = SpokenTextBuilder.build(
+                                    display = cleanRaw,
+                                    rules = PronunciationProcessor.mappingRulesFor(activeRules, matchedBookId),
+                                    buildMap = false,
+                                    sanitize = false
+                                ).text.trim()
                                 if (cleanSpeech.isNotBlank()) {
                                     val wavFile = File(workDir, "c_${batchIdx}_s_${sPos}_$subIdx.wav")
                                     val ok = if (speakerEntity != null) {
@@ -341,12 +350,24 @@ class AudioExportService : Service() {
                             }
 
                             val sentEndMs = chapterCursorMs.coerceAtLeast(sentStartMs + 50L)
+                            // Word timings are written here because this is the only
+                            // place the sentence's real audio duration is known. The
+                            // offsets are additive: the sentence entry keeps its exact
+                            // shape, and a build that predates them reads the file as
+                            // before. They are relative to offsetMs and start at zero.
+                            val wordOffsets = WordTimingEstimator.offsetsMsFor(
+                                text = sentence.text,
+                                startMs = sentStartMs,
+                                endMs = sentEndMs
+                            )
                             chapterSentenceEntries.add(
                                 SyncMapSentenceEntry(
                                     sentenceIndex = sentence.globalIndex,
                                     text = sentence.text,
                                     offsetMs = sentStartMs,
-                                    endOffsetMs = sentEndMs
+                                    endOffsetMs = sentEndMs,
+                                    wordOffsetsMs = wordOffsets,
+                                    wordMethod = WordSyncMethod.ESTIMATED
                                 )
                             )
 
@@ -449,11 +470,12 @@ class AudioExportService : Service() {
                         chunks.forEachIndexed { chunkIdx, chunkText ->
                             if (isCancelledFlag) throw CancellationException("Cancelled by user")
                             awaitUnpaused()
-                            val spokenChunk = PronunciationProcessor.applyAudioRules(
-                                rawText = chunkText,
-                                rules = activeRules,
-                                bookId = matchedBookId
-                            ).ifBlank { chunkText }
+                            val spokenChunk = SpokenTextBuilder.build(
+                                display = chunkText,
+                                rules = PronunciationProcessor.mappingRulesFor(activeRules, matchedBookId),
+                                buildMap = false,
+                                sanitize = false
+                            ).text.ifBlank { chunkText }
                             val wavFile = File(workDir, "c_${batchIdx}_k_${chunkIdx}.wav")
                             val ok = synthesizeChunkToWav(spokenChunk, wavFile)
                             if (ok && wavFile.exists() && wavFile.length() > 44L) {

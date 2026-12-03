@@ -18,7 +18,10 @@ object PronunciationProcessor {
 
     private data class CompiledRule(
         val regex: Regex,
-        val replacement: String
+        /** Escaped for Regex.replace, i.e. what the chained substitutions use. */
+        val replacement: String,
+        /** The rule's replacement as the user typed it, for the mapping builder. */
+        val literal: String
     )
 
     fun applyRules(
@@ -120,9 +123,26 @@ object PronunciationProcessor {
             val options = if (rule.matchCase) emptySet() else setOf(RegexOption.IGNORE_CASE)
             CompiledRule(
                 regex = Regex(pattern, options),
-                replacement = Regex.escapeReplacement(rule.replaceWith)
+                replacement = Regex.escapeReplacement(rule.replaceWith),
+                literal = rule.replaceWith
             )
         }
+    }
+
+    /**
+     * The playback rules as compiled mappings, for [SpokenTextBuilder].
+     *
+     * Same filter, same order, same regexes as [applyAudioRules] — this is not a second
+     * implementation of the rules, it is the same one handed over in a form that can
+     * record where each substitution landed. Live playback, the queue path and export
+     * therefore cannot disagree about what the engine is given.
+     */
+    fun mappingRulesFor(
+        rules: List<PronunciationRuleEntity>,
+        bookId: Long? = null
+    ): List<MappingRule> {
+        val activeOrdered = filterAndOrder(rules, bookId) { it.applyToAudio }
+        return compileRules(activeOrdered).map { MappingRule(it.regex, it.literal) }
     }
 
     private fun applyCompiled(rawText: String, compiled: List<CompiledRule>): String {

@@ -27,14 +27,25 @@ data class SyncAlignmentSegment(
     val sentenceIndex: Int,
     val text: String,
     val startMs: Long,
-    val endMs: Long
+    val endMs: Long,
+    /**
+     * Word start offsets relative to [startMs], one per segmented word, ascending,
+     * first entry zero. Empty on every file written before word sync existed; the
+     * player then estimates from [text] and the sentence duration.
+     */
+    val wordOffsetsMs: List<Int> = emptyList(),
+    /** "estimated" or "aligned". Absent in old files, which means "estimated". */
+    val wordMethod: String = WordSyncMethod.ESTIMATED
 )
 
 data class SyncMapSentenceEntry(
     val sentenceIndex: Int,
     val text: String,
     val offsetMs: Long,
-    val endOffsetMs: Long
+    val endOffsetMs: Long,
+    /** Optional, additive: word offsets relative to [offsetMs]. See [SyncAlignmentSegment]. */
+    val wordOffsetsMs: List<Int> = emptyList(),
+    val wordMethod: String = WordSyncMethod.ESTIMATED
 )
 
 data class SyncMapChapterEntry(
@@ -65,6 +76,12 @@ data class FlattenedSyncTimeline(
     val chapterFiles: List<Mp3ChapterFileMeta>,
     val totalDurationMs: Long
 )
+
+/** How a sentence's word offsets were produced. Stored per sentence, defaults to estimated. */
+object WordSyncMethod {
+    const val ESTIMATED = "estimated"
+    const val ALIGNED = "aligned"
+}
 
 object SyncAlignmentSerializer {
 
@@ -174,6 +191,18 @@ object SyncAlignmentSerializer {
                                     put("text", s.text)
                                     put("offsetMs", s.offsetMs)
                                     put("endOffsetMs", s.endOffsetMs)
+                                    // Additive only: written when present, never required.
+                                    // An older build ignores unknown keys because this codec
+                                    // reads fields explicitly, so its files keep working.
+                                    if (s.wordOffsetsMs.isNotEmpty()) {
+                                        put("wordOffsetsMs", JSONArray(s.wordOffsetsMs))
+                                        // "estimated" is the default and is not written:
+                                        // an absent method already means estimated, and
+                                        // one fewer key per sentence keeps the file small.
+                                        if (s.wordMethod != WordSyncMethod.ESTIMATED) {
+                                            put("wordMethod", s.wordMethod)
+                                        }
+                                    }
                                 }
                             )
                         }
@@ -183,7 +212,28 @@ object SyncAlignmentSerializer {
             }
             put("chapters", chArr)
         }
-        return root.toString(2)
+        // Pretty-printed like every map written before this, except for the word arrays.
+        // One integer per line would cost more than the timings themselves, so those
+        // arrays are collapsed onto a single line; nothing else about the file changes.
+        return compactWordArrays(root.toString(2))
+    }
+
+    /**
+     * Puts each `"wordOffsetsMs": [...]` array on one line.
+     *
+     * Only arrays of non-negative integers are touched, and only the ones this writer
+     * produced, so no existing key, value or layout is affected.
+     */
+    private fun compactWordArrays(json: String): String {
+        val pattern = Regex("\"wordOffsetsMs\":\\s*\\[([0-9,\\s]*)\\]")
+        return pattern.replace(json) { match ->
+            val numbers = match.groupValues[1]
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(",")
+            "\"wordOffsetsMs\": [$numbers]"
+        }
     }
 
     fun decodeBookSyncMap(raw: String): BookSyncMap? {
@@ -200,7 +250,10 @@ object SyncAlignmentSerializer {
                         sentenceIndex = sObj.optInt("sentenceIndex", j),
                         text = sObj.optString("text", ""),
                         offsetMs = sObj.optLong("offsetMs", 0L),
-                        endOffsetMs = sObj.optLong("endOffsetMs", 0L)
+                        endOffsetMs = sObj.optLong("endOffsetMs", 0L),
+                        wordOffsetsMs = readWordOffsets(sObj.optJSONArray("wordOffsetsMs")),
+                        wordMethod = sObj.optString("wordMethod", WordSyncMethod.ESTIMATED)
+                            .ifBlank { WordSyncMethod.ESTIMATED }
                     )
                 }
                 SyncMapChapterEntry(
@@ -302,7 +355,9 @@ object SyncAlignmentSerializer {
                         sentenceIndex = s.sentenceIndex,
                         text = s.text,
                         startMs = segStart,
-                        endMs = segEnd
+                        endMs = segEnd,
+                        wordOffsetsMs = s.wordOffsetsMs,
+                        wordMethod = s.wordMethod
                     )
                 )
             }
@@ -335,7 +390,11 @@ object SyncAlignmentSerializer {
                         sentenceIndex = s.sentenceIndex,
                         text = s.text,
                         startMs = segStart,
-                        endMs = segEnd
+                        endMs = segEnd,
+                        // Relative to the sentence, so an M4B offset remap carries them
+                        // through untouched.
+                        wordOffsetsMs = s.wordOffsetsMs,
+                        wordMethod = s.wordMethod
                     )
                 )
             }
@@ -354,6 +413,10 @@ object SyncAlignmentSerializer {
                     put("text", seg.text)
                     put("startMs", seg.startMs)
                     put("endMs", seg.endMs)
+                    if (seg.wordOffsetsMs.isNotEmpty()) {
+                        put("wordOffsetsMs", JSONArray(seg.wordOffsetsMs))
+                        put("wordMethod", seg.wordMethod)
+                    }
                 }
             )
         }
@@ -379,7 +442,10 @@ object SyncAlignmentSerializer {
                         sentenceIndex = obj.optInt("sentenceIndex", 0),
                         text = obj.optString("text", ""),
                         startMs = obj.optLong("startMs", 0L),
-                        endMs = obj.optLong("endMs", 0L)
+                        endMs = obj.optLong("endMs", 0L),
+                        wordOffsetsMs = readWordOffsets(obj.optJSONArray("wordOffsetsMs")),
+                        wordMethod = obj.optString("wordMethod", WordSyncMethod.ESTIMATED)
+                            .ifBlank { WordSyncMethod.ESTIMATED }
                     )
                 }
             } else if (text.startsWith("{")) {
@@ -390,6 +456,21 @@ object SyncAlignmentSerializer {
                 emptyList()
             }
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Reads an optional word-offset array. Anything malformed becomes an empty list,
+     * which the player treats as "estimate it", never as an error.
+     */
+    private fun readWordOffsets(arr: JSONArray?): List<Int> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<Int>(arr.length())
+        for (i in 0 until arr.length()) {
+            val value = arr.optInt(i, -1)
+            if (value < 0) return emptyList()
+            out.add(value)
+        }
+        return out
     }
 
     /**

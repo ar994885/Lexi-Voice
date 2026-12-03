@@ -486,6 +486,17 @@ fun ReaderScreen(
         ttsState.sourceType == TtsSourceType.BOOK &&
         ttsState.bookId == bookId
 
+    // Word paint is only meaningful on the surface showing the book that is being read,
+    // in the chapter that is being read, while it is actually playing. Everything else —
+    // another book, another chapter, a paused player — keeps the sentence highlight and
+    // nothing more.
+    val liveWordPaint by TtsStateHolder.wordPaint.collectAsStateWithLifecycle()
+    val wordPaintFrame = liveWordPaint?.takeIf {
+        isTtsPlayingThisBook &&
+            ttsState.isPlaying &&
+            ttsState.chapterIndex == uiState.currentChapterIndex
+    }
+
     // The follow/stop rule (Phase 15.2): following is on while TTS reads this chapter in
     // the reader, off when playback stops, and re-armed by a chapter change. A manual
     // scroll turns it off until one of those happens.
@@ -686,6 +697,7 @@ fun ReaderScreen(
                                 hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
                                 chapterHighlights = chapterHighlights,
                                 anchoredTerms = editedTerms,
+                                wordPaint = wordPaintFrame,
                                 enableSentenceTap = false,
                                 onSentenceTapped = { _ -> },
                                 onPrevChapterRequested = {
@@ -769,6 +781,7 @@ fun ReaderScreen(
                                 hasPrevChapter = uiState.currentChapterIndex > 0,
                                 hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
                                 chapterHighlights = chapterHighlights,
+                                wordPaint = wordPaintFrame,
                                 enableSentenceTap = false,
                                 onSentenceTapped = { _ -> },
                                 onPullPrevChapter = {

@@ -567,6 +567,75 @@ object EpubParser {
                         }
                       };
 
+                      // ---- TTS word paint --------------------------------------
+                      // The spoken word is a character range inside one sentence span,
+                      // painted through the CSS Custom Highlight API exactly like a user
+                      // highlight. No DOM nodes are wrapped and no class is added to a
+                      // text node: the paginator measures layout from the DOM, and a
+                      // wrapped word would move the page under the reader.
+                      //
+                      // Every function degrades to a no-op when CSS.highlights is
+                      // missing, so an older WebView keeps its sentence highlight and
+                      // nothing else.
+                      window.__lexiWordPaint = null;
+
+                      window.lexiWordPaintSupported = function() {
+                        return !!(window.CSS && window.CSS.highlights && window.Highlight);
+                      };
+
+                      window.lexiWordPaintBegin = function(sentIdx) {
+                        if (!(sentIdx >= 0)) { window.lexiWordPaintClear(); return; }
+                        if (window.CSS && window.CSS.highlights) {
+                          window.CSS.highlights.delete('lexi-tts-word');
+                        }
+                        window.__lexiWordPaint = { sentIdx: sentIdx, start: -1, end: -1 };
+                      };
+
+                      window.lexiWordPaintRange = function(sentIdx, start, end) {
+                        var last = window.__lexiWordPaint;
+                        // A repeat of the same range is ignored: an engine can report the
+                        // same word twice, and repainting costs a full range rebuild.
+                        if (last && last.sentIdx === sentIdx &&
+                            last.start === start && last.end === end) return;
+                        window.__lexiWordPaint = { sentIdx: sentIdx, start: start, end: end };
+                        window.lexiRepaintWordHighlight();
+                      };
+
+                      window.lexiWordPaintClear = function() {
+                        window.__lexiWordPaint = null;
+                        if (window.CSS && window.CSS.highlights) {
+                          window.CSS.highlights.delete('lexi-tts-word');
+                        }
+                      };
+
+                      window.lexiRepaintWordHighlight = function() {
+                        if (!window.lexiWordPaintSupported()) return;
+                        var state = window.__lexiWordPaint;
+                        if (!state || state.start < 0 || state.end <= state.start) {
+                          window.CSS.highlights.delete('lexi-tts-word');
+                          return;
+                        }
+                        var hl = new Highlight();
+                        var count = 0;
+                        var spans = document.querySelectorAll('.lexi-s[data-idx="' + state.sentIdx + '"]');
+                        for (var i = 0; i < spans.length; i++) {
+                          var span = spans[i];
+                          // A neighbouring chapter's clone carries its own data-idx
+                          // numbering; painting this chapter's word on it would light the
+                          // wrong line on the page being turned to.
+                          if (span.closest && span.closest('[data-lexi-clone^="neighbor-"]')) continue;
+                          var range = window.lexiRangeWithin
+                            ? window.lexiRangeWithin(span, state.start, state.end, null)
+                            : null;
+                          if (range) { hl.add(range); count++; }
+                        }
+                        if (count === 0) {
+                          window.CSS.highlights.delete('lexi-tts-word');
+                          return;
+                        }
+                        window.CSS.highlights.set('lexi-tts-word', hl);
+                      };
+
                       // ---- user highlights -------------------------------------
                       // A highlight is a character range inside one sentence span, not
                       // the whole span: selecting a word must not paint the line. Ranges

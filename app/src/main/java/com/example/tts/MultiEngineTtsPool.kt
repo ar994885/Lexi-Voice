@@ -22,7 +22,14 @@ import java.util.concurrent.ConcurrentHashMap
 class MultiEngineTtsPool(
     private val context: Context,
     private val onUtteranceDone: ((String) -> Unit)? = null,
-    private val onUtteranceError: ((String, Int) -> Unit)? = null
+    private val onUtteranceError: ((String, Int) -> Unit)? = null,
+    /**
+     * Called when a pooled engine actually starts speaking an utterance. The live queue
+     * needs this because submitting an utterance says nothing about when it is heard.
+     */
+    private val onUtteranceStarted: ((String) -> Unit)? = null,
+    /** Engine-reported word ranges, for engines speaking through the pool. */
+    private val onRangeStart: ((String, Int, Int) -> Unit)? = null
 ) {
     private val poolMutex = Mutex()
     private val instances = ConcurrentHashMap<String, TextToSpeech>()
@@ -226,7 +233,19 @@ class MultiEngineTtsPool(
 
     private fun attachProgressListener(engine: TextToSpeech) {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
+            override fun onStart(utteranceId: String?) {
+                val id = utteranceId ?: return
+                onUtteranceStarted?.invoke(id)
+            }
+
+            /**
+             * Binder thread, offsets into the text this engine was given. Handed
+             * straight to the service, which maps and coalesces on the main thread.
+             */
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                val id = utteranceId ?: return
+                onRangeStart?.invoke(id, start, end)
+            }
 
             override fun onDone(utteranceId: String?) {
                 val id = utteranceId ?: return
@@ -257,7 +276,18 @@ class MultiEngineTtsPool(
         speechRate: Float,
         pitch: Float,
         utteranceId: String,
-        fallbackEngine: TextToSpeech? = null
+        fallbackEngine: TextToSpeech? = null,
+        /**
+         * QUEUE_FLUSH (default, unchanged) or QUEUE_ADD for a run of identical voice
+         * configuration. A run only ever ADDs to an engine it already configured.
+         */
+        queueMode: Int = TextToSpeech.QUEUE_FLUSH,
+        /**
+         * False for utterances queued behind others of the same run: setting voice, rate
+         * or pitch flushes the engine's queue, which is exactly what gapless playback is
+         * trying to avoid.
+         */
+        configureVoice: Boolean = true
     ): Boolean {
         val engine = (if (enginePackage.isNotBlank()) getOrInitEngine(enginePackage) else null)
             ?: fallbackEngine
@@ -265,13 +295,15 @@ class MultiEngineTtsPool(
             ?: return false
 
         return withContext(Dispatchers.Main) {
-            configureVoiceAndLocale(engine, voiceName, localeTag)
-            engine.setSpeechRate(speechRate.coerceIn(0.5f, 3.0f))
-            engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+            if (configureVoice) {
+                configureVoiceAndLocale(engine, voiceName, localeTag)
+                engine.setSpeechRate(speechRate.coerceIn(0.5f, 3.0f))
+                engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+            }
             val params = Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
             }
-            val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            val res = engine.speak(text, queueMode, params, utteranceId)
             res == TextToSpeech.SUCCESS
         }
     }

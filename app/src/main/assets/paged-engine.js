@@ -528,6 +528,8 @@
       neighborPrev: null
     };
     S.stageStale = false;
+    // Fresh clones of the live chapter: give them the current word paint too.
+    if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
     return stage;
   }
 
@@ -839,6 +841,9 @@
     jumpTo(S.index, false);
     hideStage();
     S.turn = null;
+    // The turn worked on clones. They are detached now, so the paint has to be rebuilt
+    // against the live nodes or the lit word is left on a page that no longer exists.
+    if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
     notifyPageState();
   }
 
@@ -1539,6 +1544,66 @@
         var targetPage = API.pageForElement(anchor);
         API.goToPage(targetPage, false);
       }
+    };
+
+    /* ---- TTS word paint ------------------------------------------------
+     * Same contract as the injected reader helpers, re-installed here because this file
+     * overrides the globals. The paint is a character range inside a sentence span, held
+     * in the CSS Custom Highlight API and rebuilt after every clone/commit, because the
+     * page-curl stage works on copies of the DOM: a Range points at one node, and a
+     * cloned node is a different node.
+     */
+    global.__lexiWordPaint = global.__lexiWordPaint || null;
+
+    global.lexiWordPaintSupported = function () {
+      return !!(global.CSS && global.CSS.highlights && global.Highlight);
+    };
+
+    global.lexiWordPaintBegin = function (sentIdx) {
+      if (!(sentIdx >= 0)) { global.lexiWordPaintClear(); return; }
+      if (global.CSS && global.CSS.highlights) {
+        global.CSS.highlights.delete('lexi-tts-word');
+      }
+      global.__lexiWordPaint = { sentIdx: sentIdx, start: -1, end: -1 };
+    };
+
+    global.lexiWordPaintRange = function (sentIdx, start, end) {
+      var last = global.__lexiWordPaint;
+      if (last && last.sentIdx === sentIdx && last.start === start && last.end === end) return;
+      global.__lexiWordPaint = { sentIdx: sentIdx, start: start, end: end };
+      global.lexiRepaintWordHighlight();
+    };
+
+    global.lexiWordPaintClear = function () {
+      global.__lexiWordPaint = null;
+      if (global.CSS && global.CSS.highlights) {
+        global.CSS.highlights.delete('lexi-tts-word');
+      }
+    };
+
+    global.lexiRepaintWordHighlight = function () {
+      if (!global.lexiWordPaintSupported()) return;
+      var state = global.__lexiWordPaint;
+      if (!state || state.start < 0 || state.end <= state.start) {
+        global.CSS.highlights.delete('lexi-tts-word');
+        return;
+      }
+      var hl = new Highlight();
+      var count = 0;
+      var spans = document.querySelectorAll('.lexi-s[data-idx="' + state.sentIdx + '"]');
+      for (var i = 0; i < spans.length; i++) {
+        var span = spans[i];
+        if (span.closest && span.closest('[data-lexi-clone^="neighbor-"]')) continue;
+        var range = global.lexiRangeWithin
+          ? global.lexiRangeWithin(span, state.start, state.end, null)
+          : null;
+        if (range) { hl.add(range); count++; }
+      }
+      if (count === 0) {
+        global.CSS.highlights.delete('lexi-tts-word');
+        return;
+      }
+      global.CSS.highlights.set('lexi-tts-word', hl);
     };
 
     global.lexiHighlightSentence = function (idx, shouldScroll) {
