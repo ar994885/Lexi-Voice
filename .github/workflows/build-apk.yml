@@ -1,31 +1,231 @@
-name: Build & Publish Signed Release APKs
+name: Build & Publish Signed APKs
+
+# Manual only. Every run answers five questions on the "Run workflow" form:
+#
+#   tag          — the tag to create. Leave it blank and the workflow works out
+#                  the next free number from the tags already in the repository
+#                  (v0.0.6-157 exists, so a blank run proposes v0.0.6-158).
+#   release_type — normal release or pre-release.
+#   apk_type     — release, alpha, beta or debug.
+#   abi          — all four variants, or just one of them.
+#   publish      — publish a GitHub Release, or leave the APKs as artifacts.
+#
+# What a run produces: both editions (standard and pro), each split into four
+# APKs — universal, arm64-v8a, armeabi-v7a, x86_64 — so eight installables. The
+# ABI split comes from `splits { abi { ... } }` in app/build.gradle.kts; see
+# abi-splits.patch. Without that block the workflow still works and simply
+# publishes the single universal APK per edition.
+#
+# alpha and beta are the release build type: same R8, same signing key, same
+# applicationId. They differ only in that the published release is marked
+# pre-release, so they never look like a stable download. debug is a real debug
+# build: no R8, debug signing, so it will not install over a release build.
+
+run-name: Build ${{ inputs.apk_type }} APKs · ${{ inputs.tag || 'next free tag' }}
 
 on:
-  # Manual only: run it from the Actions tab when a batch of changes is ready.
-  # Building on every push to main published a release per commit, which meant a
-  # full build and a new tag for work that was still in progress.
-  #
-  # To publish by tagging instead, replace this block with:
-  #   on:
-  #     push:
-  #       tags: [ 'v*' ]
-  #     workflow_dispatch:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to create, e.g. v0.0.6-158. Leave blank for the next free number.'
+        required: false
+        default: ''
+        type: string
+      release_type:
+        description: 'Publish as a normal release or as a pre-release'
+        required: true
+        default: release
+        type: choice
+        options:
+          - release
+          - prerelease
+      apk_type:
+        description: 'Which build to produce (alpha and beta are release builds, marked pre-release)'
+        required: true
+        default: release
+        type: choice
+        options:
+          - release
+          - alpha
+          - beta
+          - debug
+      abi:
+        description: 'Which ABI variants to keep'
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - universal
+          - arm64-v8a
+          - armeabi-v7a
+          - x86_64
+      publish:
+        description: 'Publish a GitHub Release, or leave the APKs in Artifacts'
+        required: true
+        default: artifact
+        type: choice
+        options:
+          - artifact
+          - release
 
 permissions:
   contents: write
 
+# Serialised, never cancelled: two runs must not race for the same tag number,
+# and a half-finished release build should not be killed by a newer click.
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
+
 env:
-  # Bump this on each release. The build falls back to it when the Gradle
-  # property is not supplied, so local and CI builds stay in step.
+  # Bumped by hand when the version name changes. The tag number continues from
+  # whatever is already in the repository.
   VERSION_NAME: '0.0.6'
 
 jobs:
-  build:
+  # Resolves the tag once, so both matrix jobs and the publish job agree on it.
+  prepare:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      build_type: ${{ steps.meta.outputs.build_type }}
+      gradle_task: ${{ steps.meta.outputs.gradle_task }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      # Full history and tags: the next tag number is derived from them.
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag and version
+        id: meta
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+          APK_TYPE: ${{ inputs.apk_type }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          set -euo pipefail
+
+          # Highest numeric suffix across every v<name>-<n> tag in the repo.
+          global_max=$(git tag -l 'v*-*' | sed -n 's/.*-\([0-9]\+\)$/\1/p' | sort -n | tail -1)
+          global_max=${global_max:-0}
+
+          if [ -n "${TAG_INPUT}" ]; then
+            tag="${TAG_INPUT}"
+            echo "Tag supplied by the run: ${tag}"
+          else
+            # Continue the current VERSION_NAME series; if it has no tags yet,
+            # continue from the highest number anywhere in the repository.
+            series_max=$(git tag -l "v${VERSION_NAME}-*" \
+              | sed -n "s/^v${VERSION_NAME}-\([0-9]\+\)\$/\1/p" | sort -n | tail -1)
+            base=${series_max:-${global_max}}
+            tag="v${VERSION_NAME}-$((base + 1))"
+            echo "No tag supplied. Highest existing number is ${base}; proposing ${tag}."
+          fi
+
+          # A tag that already exists would silently overwrite a published
+          # release, so refuse before spending any build minutes.
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::error::Tag '${tag}' already exists. Pick a different tag, or leave the field blank for the next free number."
+            exit 1
+          fi
+
+          # versionCode: the tag's own number when it has one, otherwise an
+          # offset run number. It must exceed every code already released, or
+          # Android refuses to install the APK over the installed build.
+          suffix=$(printf '%s' "${tag}" | sed -n 's/.*-\([0-9]\+\)$/\1/p')
+          if [ -n "${suffix}" ]; then
+            code="${suffix}"
+          else
+            code=$((100 + GITHUB_RUN_NUMBER))
+          fi
+          if [ "${code}" -le "${global_max}" ]; then
+            echo "::error::versionCode ${code} from tag '${tag}' is not above the highest already released (${global_max}). Use a higher number."
+            exit 1
+          fi
+
+          # v0.0.6-158 -> 0.0.6 ; v1.0.0 -> 1.0.0
+          vname=$(printf '%s' "${tag}" | sed -E 's/^v//; s/-[0-9]+$//')
+
+          case "${APK_TYPE}" in
+            debug) build_type=debug; gradle_task=Debug ;;
+            *)     build_type=release; gradle_task=Release ;;
+          esac
+
+          if [ "${RELEASE_TYPE}" = "prerelease" ] || [ "${APK_TYPE}" = "alpha" ] || [ "${APK_TYPE}" = "beta" ]; then
+            prerelease=true
+          else
+            prerelease=false
+          fi
+
+          {
+            echo "tag=${tag}"
+            echo "version_name=${vname}"
+            echo "version_code=${code}"
+            echo "build_type=${build_type}"
+            echo "gradle_task=${gradle_task}"
+            echo "prerelease=${prerelease}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VNAME: ${{ steps.meta.outputs.version_name }}
+          CODE: ${{ steps.meta.outputs.version_code }}
+          BT: ${{ steps.meta.outputs.build_type }}
+          PRE: ${{ steps.meta.outputs.prerelease }}
+          PUB: ${{ inputs.publish }}
+          ABI: ${{ inputs.abi }}
+        run: |
+          {
+            echo "### This run will produce"
+            echo ""
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Tag | \`${TAG}\` |"
+            echo "| versionName | \`${VNAME}\` |"
+            echo "| versionCode | \`${CODE}\` |"
+            echo "| Build type | \`${BT}\` |"
+            echo "| Pre-release | \`${PRE}\` |"
+            echo "| ABI variants | \`${ABI}\` |"
+            echo "| Output | $([ "${PUB}" = "release" ] && echo 'GitHub Release' || echo 'workflow artifacts only') |"
+            echo ""
+            echo "Editions: standard and pro, each built separately."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    strategy:
+      # One job per edition: same Kotlin source set, so building them in one job
+      # meant compiling, R8-ing and resource-compiling everything twice.
+      fail-fast: false
+      matrix:
+        include:
+          - edition: standard
+            task: Standard
+          - edition: pro
+            task: Pro
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      # The committed gradle.properties is sized for a 2 GB laptop. Runners have
+      # 16 GB, so the bigger profile is applied in GRADLE_USER_HOME, where it
+      # overrides the project file without editing it.
+      - name: Apply CI Gradle profile
+        run: |
+          if [ -f gradle/profiles/ci.properties ]; then
+            mkdir -p "$HOME/.gradle"
+            cp gradle/profiles/ci.properties "$HOME/.gradle/gradle.properties"
+            cat "$HOME/.gradle/gradle.properties"
+          else
+            echo "No gradle/profiles/ci.properties; using the committed settings."
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -33,68 +233,146 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      # The wrapper pins Gradle 9.3.1, so ./gradlew is used rather than a
+      # separately downloaded distribution.
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
         with:
-          gradle-version: '9.3.1'
+          gradle-home-cache-cleanup: true
 
-      # versionCode must strictly increase for every artifact that reaches a
-      # device, or the package manager refuses to install it over an older build.
-      # GITHUB_RUN_NUMBER is monotonic per repository, so offsetting it keeps the
-      # value above any locally built APK (the local fallback is 3).
-      - name: Compute version
-        id: ver
-        run: |
-          echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
-          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Building versionName=${VERSION_NAME} versionCode=$((100 + GITHUB_RUN_NUMBER))"
-
-      - name: Decode Keystore
+      - name: Decode release keystore
+        if: needs.prepare.outputs.build_type == 'release'
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.jks
 
-      # Both editions are built and both are lint-checked, so a policy or
-      # resource problem fails here rather than at upload time.
-      #   standard -> LexiVoice      (no All Files Access, Play-compliant)
-      #   pro      -> LexiVoice Pro  (MANAGE_EXTERNAL_STORAGE, sideload)
-      - name: Build Signed Release APKs (both editions)
+      # app/build.gradle.kts points the debug signing config at
+      # rootDir/debug.keystore, which is not committed. Create it if absent.
+      - name: Ensure debug keystore
+        if: needs.prepare.outputs.build_type == 'debug'
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build ${{ needs.prepare.outputs.build_type }} APK (${{ matrix.edition }})
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/release.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle assembleStandardRelease assembleProRelease \
-                 lintVitalStandardRelease lintVitalProRelease \
-            -Plexivoice.versionCode=${{ steps.ver.outputs.code }} \
-            -Plexivoice.versionName=${{ steps.ver.outputs.name }}
+          set -euo pipefail
+          tasks="assemble${{ matrix.task }}${{ needs.prepare.outputs.gradle_task }}"
+          # lintVital only fails on fatal issues, which is what a release needs.
+          if [ "${{ needs.prepare.outputs.build_type }}" = "release" ]; then
+            tasks="$tasks lintVital${{ matrix.task }}${{ needs.prepare.outputs.gradle_task }}"
+          fi
+          ./gradlew $tasks \
+            --build-cache --configuration-cache --parallel \
+            -Plexivoice.versionCode=${{ needs.prepare.outputs.version_code }} \
+            -Plexivoice.versionName=${{ needs.prepare.outputs.version_name }}
 
-      # Name each artifact from its real edition and version, so the download
-      # filename always identifies which app it is and which build it came from.
-      - name: Rename APKs
+      # ABI splits name their outputs app-<edition>-<type>-<abi>.apk; without the
+      # splits block there is one plain app-<edition>-<type>.apk, treated as
+      # universal. Everything is renamed to one predictable scheme and filtered
+      # down to the ABI variants this run asked for.
+      - name: Collect and name APKs
+        env:
+          EDITION: ${{ matrix.edition }}
+          BT: ${{ needs.prepare.outputs.build_type }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          WANT_ABI: ${{ inputs.abi }}
         run: |
-          cp app/build/outputs/apk/standard/release/app-standard-release.apk \
-             "LexiVoice-v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}.apk"
-          cp app/build/outputs/apk/pro/release/app-pro-release.apk \
-             "LexiVoice-Pro-v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}.apk"
-          ls -lh LexiVoice*.apk
+          set -euo pipefail
+          shopt -s nullglob
+          out="app/build/outputs/apk/${EDITION}/${BT}"
+          files=("$out"/*.apk)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No APK found in $out"
+            exit 1
+          fi
+
+          mkdir -p dist
+          kept=0
+          for f in "${files[@]}"; do
+            base=$(basename "$f" .apk)
+            case "$base" in
+              *-arm64-v8a)    abi=arm64-v8a ;;
+              *-armeabi-v7a)  abi=armeabi-v7a ;;
+              *-x86_64)       abi=x86_64 ;;
+              *)              abi=universal ;;
+            esac
+            if [ "$WANT_ABI" != "all" ] && [ "$WANT_ABI" != "$abi" ]; then
+              continue
+            fi
+            name="LexiVoice-${EDITION}-${BT}-${abi}-${TAG}.apk"
+            cp "$f" "dist/$name"
+            echo "$name  ($(du -h "$f" | cut -f1))"
+            kept=$((kept + 1))
+          done
+
+          if [ "$kept" -eq 0 ]; then
+            echo "::error::No APK matched ABI '${WANT_ABI}'. Found:"
+            ls -1 "$out"
+            echo "::error::If only the universal APK exists, the ABI splits block is missing from app/build.gradle.kts."
+            exit 1
+          fi
+
+      - name: Upload APKs as artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.edition }}
+          path: dist/*.apk
+          retention-days: 30
+          if-no-files-found: error
+
+  # Runs only when the run asked for a release. Waits for both editions, so a
+  # release is never published with one of them missing.
+  publish:
+    needs: [prepare, build]
+    if: inputs.publish == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download APKs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: apk-*
+          merge-multiple: true
+
+      - name: Show what will be published
+        run: ls -lh LexiVoice-*.apk
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}
-          name: LexiVoice v${{ steps.ver.outputs.name }} (${{ steps.ver.outputs.code }})
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: LexiVoice ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          generate_release_notes: ${{ inputs.apk_type == 'release' && inputs.release_type == 'release' }}
           body: |
-            ## LexiVoice ${{ steps.ver.outputs.name }} (${{ steps.ver.outputs.code }})
-
-            Two editions, same codebase:
+            LexiVoice ${{ needs.prepare.outputs.tag }} — ${{ inputs.apk_type }} build
+            (${{ needs.prepare.outputs.build_type }} type, versionCode ${{ needs.prepare.outputs.version_code }}).
 
             | APK | Edition | Notes |
             | --- | --- | --- |
-            | `LexiVoice-v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}.apk` | LexiVoice | No All Files Access. Play-compliant as-is. |
-            | `LexiVoice-Pro-v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}.apk` | LexiVoice Pro | Adds All Files Access for automatic whole-device EPUB discovery. |
+            | `LexiVoice-standard-*` | LexiVoice | No All Files Access. Play-compliant as-is. |
+            | `LexiVoice-pro-*` | LexiVoice Pro | Adds All Files Access for automatic whole-device EPUB discovery. |
 
-            The two editions have different application IDs, so they install side by
-            side — and keep separate libraries and reading progress.
-          files: |
-            LexiVoice-v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}.apk
-            LexiVoice-Pro-v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}.apk
-          generate_release_notes: true
+            Each edition ships as four APKs. Install the one that matches the
+            device, or the `universal` one if unsure:
+
+            | Suffix | Use |
+            | --- | --- |
+            | `-universal` | Any device. Largest file, always works. |
+            | `-arm64-v8a` | Every phone from roughly 2016 onwards. |
+            | `-armeabi-v7a` | Older 32-bit devices. |
+            | `-x86_64` | Emulators and x86 tablets. |
+
+            The two editions have different application IDs, so they install side
+            by side — and keep separate libraries and reading progress.
+
+            ${{ inputs.apk_type == 'debug' && 'This is a **debug** build: no R8, debug signing. It will not install over an installed release build — uninstall first.' || '' }}
+            ${{ (inputs.apk_type == 'alpha' || inputs.apk_type == 'beta') && 'This is a **pre-release** build: same code and signing as a release, but it is not the stable download.' || '' }}
+          files: LexiVoice-*.apk
+          fail_on_unmatched_files: true
