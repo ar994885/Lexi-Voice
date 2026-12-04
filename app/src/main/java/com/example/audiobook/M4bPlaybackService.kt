@@ -149,6 +149,7 @@ class M4bPlaybackService : Service() {
     private var sleepTimerMinutes: Int = 0
     private var lastSavedTick: Long = 0L
     private var wasPausedByUser: Boolean = false
+    private var loggedSessionActive: Boolean? = null
 
     private var loadedBookId: Long = -1L
     private var isPlaylistMode: Boolean = false
@@ -164,14 +165,26 @@ class M4bPlaybackService : Service() {
 
         mediaSession = MediaSessionCompat(this, "LexiVoiceM4bSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() = resumePlayback()
-                override fun onPause() = pausePlayback()
+                // The mirror of the TTS log: a press that reaches the audiobook while the
+                // reader is speaking is the bug, and this line says so out loud.
+                override fun onPlay() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onPlay from a key (ttsPlaying=${TtsStateHolder.state.value.isPlaying})")
+                    resumePlayback()
+                }
+
+                override fun onPause() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onPause from a key")
+                    pausePlayback()
+                }
                 override fun onSkipToNext() = jumpRelativeChapterAsync(1)
                 override fun onSkipToPrevious() = jumpRelativeChapterAsync(-1)
                 override fun onFastForward() = skipBy(30_000L)
                 override fun onRewind() = skipBy(-15_000L)
                 override fun onSeekTo(pos: Long) = seekToGlobal(pos)
-                override fun onStop() = stopAndDismiss()
+                override fun onStop() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onStop from a key")
+                    stopAndDismiss()
+                }
             })
             // Not active until this player actually starts: see the block comment at the
             // top of the class. Ownership is taken in updateMediaSessionAndNotification().
@@ -976,6 +989,8 @@ class M4bPlaybackService : Service() {
             .setState(stateCode, st.currentPositionMs, st.playbackSpeed)
             .build()
         mediaSession.setPlaybackState(pbState)
+        // After the state is published, so the line matches what Android ranks on.
+        logSessionActiveOnce(st.isPlaying)
 
         val chapterName = st.chapters.getOrNull(st.currentChapterIndex)?.title ?: st.author
         val meta = MediaMetadataCompat.Builder()
@@ -987,6 +1002,18 @@ class M4bPlaybackService : Service() {
 
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    /** One line per transition, so the dump and the log can be read together. */
+    private fun logSessionActiveOnce(playing: Boolean) {
+        val active = mediaSession.isActive
+        if (loggedSessionActive == active) return
+        loggedSessionActive = active
+        Log.i(
+            MediaSessionArbiter.LOG_TAG,
+            "audiobook: session active=$active playing=$playing ttsPlaying=" +
+                "${TtsStateHolder.state.value.isPlaying} owner=${MediaSessionArbiter.currentOwner()}"
+        )
     }
 
     private fun buildNotification(): Notification {

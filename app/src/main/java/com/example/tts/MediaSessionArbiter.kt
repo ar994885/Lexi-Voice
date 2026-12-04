@@ -20,6 +20,17 @@ object MediaSessionArbiter {
     const val OWNER_TTS = "tts"
     const val OWNER_AUDIOBOOK = "audiobook"
 
+    /**
+     * One log tag for everything about the media keys, so a single
+     * `adb logcat -s LexiMediaKeys` shows the whole handoff: who took the keys, which
+     * session is active, and which player a press actually reached.
+     *
+     * Deliberately low volume — one line per key press or ownership change, never per
+     * sentence — because this is the one part of the app that cannot be tested without a
+     * device in hand.
+     */
+    const val LOG_TAG = "LexiMediaKeys"
+
     private val providers = LinkedHashMap<String, () -> MediaSessionCompat?>()
 
     @Volatile
@@ -36,6 +47,7 @@ object MediaSessionArbiter {
      */
     fun acquire(ownerName: String) {
         synchronized(providers) {
+            val previous = owner
             providers.forEach { (name, provider) ->
                 if (name != ownerName) {
                     runCatching { provider()?.isActive = false }
@@ -43,13 +55,19 @@ object MediaSessionArbiter {
                 }
             }
             owner = ownerName
+            if (previous != ownerName) {
+                Log.i(LOG_TAG, "keys: $ownerName acquired (was '${previous.ifEmpty { "none" }}')")
+            }
         }
     }
 
     /** Gives the keys back when a player stops, without touching the other player. */
     fun release(ownerName: String) {
         synchronized(providers) {
-            if (owner == ownerName) owner = ""
+            if (owner == ownerName) {
+                owner = ""
+                Log.i(LOG_TAG, "keys: $ownerName released")
+            }
         }
     }
 
@@ -66,7 +84,11 @@ object MediaSessionArbiter {
      */
     fun mayActivate(ownerName: String): Boolean {
         val current = owner
-        return current.isEmpty() || current == ownerName
+        val allowed = current.isEmpty() || current == ownerName
+        if (!allowed) {
+            Log.i(LOG_TAG, "keys: $ownerName refused activation, '$current' owns them")
+        }
+        return allowed
     }
 
     fun unregister(ownerName: String) {

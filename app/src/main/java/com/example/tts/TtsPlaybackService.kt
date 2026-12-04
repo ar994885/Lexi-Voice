@@ -157,6 +157,8 @@ class TtsPlaybackService : Service() {
      * engine's ranges or the estimator drove the highlight, and whether it changed. Logged
      * once per source per run, at most twice, never per word and never with any text.
      */
+    private var loggedSessionActive: Boolean? = null
+
     private var loggedPaintSource: String = ""
     private var paintSourceLogCount: Int = 0
 
@@ -207,11 +209,24 @@ class TtsPlaybackService : Service() {
                     MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
             )
             setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() = resumePlayback()
-                override fun onPause() = pausePlayback()
+                // These four lines are the whole diagnosis for a dead earphone button:
+                // they say whether the press reached THIS player at all.
+                override fun onPlay() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "tts: onPlay from a key")
+                    resumePlayback()
+                }
+
+                override fun onPause() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "tts: onPause from a key")
+                    pausePlayback()
+                }
+
                 override fun onSkipToNext() = nextSentence()
                 override fun onSkipToPrevious() = previousSentence()
-                override fun onStop() = stopPlaybackAndService()
+                override fun onStop() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "tts: onStop from a key")
+                    stopPlaybackAndService()
+                }
 
                 /**
                  * Handled here as well as in onStartCommand, because a headset button
@@ -222,6 +237,12 @@ class TtsPlaybackService : Service() {
                  */
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                     val event = mediaButtonIntent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                    if (event != null) {
+                        Log.i(
+                            MediaSessionArbiter.LOG_TAG,
+                            "tts: raw key code=${event.keyCode} action=${event.action} repeat=${event.repeatCount}"
+                        )
+                    }
                     if (event != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                         // Same debounce as the raw fallback: one physical press runs one
                         // action even when two sources deliver it.
@@ -2268,6 +2289,8 @@ class TtsPlaybackService : Service() {
             )
             .build()
         session.setPlaybackState(playbackState)
+        // After the state is published, so the line matches what Android ranks on.
+        logSessionActiveOnce(session, st.isPlaying)
 
         val metadata = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, st.chapterTitle.ifBlank { st.bookTitle })
@@ -2280,6 +2303,17 @@ class TtsPlaybackService : Service() {
             val manager = getSystemService(android.app.NotificationManager::class.java)
             manager?.notify(NOTIFICATION_ID, buildMediaNotification())
         }
+    }
+
+    /** One line per transition, so the dump and the log can be read together. */
+    private fun logSessionActiveOnce(session: MediaSessionCompat, playing: Boolean) {
+        val active = session.isActive
+        if (loggedSessionActive == active) return
+        loggedSessionActive = active
+        Log.i(
+            MediaSessionArbiter.LOG_TAG,
+            "tts: session active=$active playing=$playing owner=${MediaSessionArbiter.currentOwner()}"
+        )
     }
 
     private fun buildMediaNotification(): android.app.Notification {
