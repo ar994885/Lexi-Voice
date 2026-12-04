@@ -102,6 +102,18 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
     }
+    // Test builds: release signing, but no R8 and no resource shrinking.
+    // R8 is the most expensive step of a release build, and an APK you are only
+    // going to install and poke at does not need it. Use `assembleStandardFast`
+    // when you want a testable APK in a hurry; keep `assembleStandardRelease`
+    // for anything that ships.
+    create("fast") {
+      initWith(getByName("release"))
+      isMinifyEnabled = false
+      isShrinkResources = false
+      matchingFallbacks += listOf("release")
+      signingConfig = signingConfigs.getByName("release")
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
