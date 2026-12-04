@@ -2,9 +2,14 @@ name: Build & Publish Signed APKs
 
 # Manual only. Every run answers five questions on the "Run workflow" form:
 #
-#   tag          — the tag to create. Leave it blank and the workflow works out
-#                  the next free number from the tags already in the repository
-#                  (v0.0.6-157 exists, so a blank run proposes v0.0.6-158).
+#   tag          — the tag to create. Leave it blank and the workflow works it
+#                  out from the tags already in the repository: if v0.0.6 has
+#                  shipped, a stable release becomes v0.0.7 and a prerelease
+#                  v0.0.7-alpha.1. Nothing in this file has to be kept in step.
+#   ref          — which branch, tag or SHA to build. Blank means "the branch
+#                  this workflow was run from", GitHub's default. Set it to build
+#                  a feature branch while running the workflow from main, so this
+#                  file does not have to be copied onto every branch.
 #   release_type — normal release or pre-release.
 #   apk_type     — release, alpha, beta or debug.
 #   abi          — all four variants, or just one of them.
@@ -20,6 +25,11 @@ name: Build & Publish Signed APKs
 # applicationId. They differ only in that the published release is marked
 # pre-release, so they never look like a stable download. debug is a real debug
 # build: no R8, debug signing, so it will not install over a release build.
+#
+# Two numbers, on purpose. The tag is a name: v0.0.6 for a stable, v0.0.7-beta.2
+# for a prerelease. The versionCode is a separate counter, 100 + run number, which
+# only ever increases — that is what lets Android install one build over another.
+# Keeping them apart is what allows a stable tag to carry no build number at all.
 
 run-name: Build ${{ inputs.apk_type }} APKs · ${{ inputs.tag || 'next free tag' }}
 
@@ -27,7 +37,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to create, e.g. v0.0.6-158. Leave blank for the next free number.'
+        description: 'Tag to create, e.g. v0.0.6 or v0.0.6-beta.158. Leave blank to have one proposed.'
+        required: false
+        default: ''
+        type: string
+      ref:
+        description: 'Branch, tag or SHA to build. Leave blank to build the branch this workflow was run from.'
         required: false
         default: ''
         type: string
@@ -79,8 +94,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Bumped by hand when the version name changes. The tag number continues from
-  # whatever is already in the repository.
+  # Not the source of truth. The version is read from the tags, so this only
+  # needs editing to jump the version forward by hand — set it to 0.1.0 or 1.0.0
+  # for a minor or major release. Anything at or below the latest tag is ignored,
+  # so leaving it stale at 0.0.6 is harmless.
   VERSION_NAME: '0.0.6'
 
 jobs:
@@ -95,10 +112,13 @@ jobs:
       gradle_task: ${{ steps.meta.outputs.gradle_task }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
-      # Full history and tags: the next tag number is derived from them.
+      # Full history and tags: the next tag number is derived from them. Tag
+      # numbering is repo-wide, so an alpha built from a feature branch takes the
+      # next free number and never collides with a release cut from main.
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
+          ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
       - name: Resolve tag and version
@@ -110,56 +130,93 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Highest numeric suffix across every v<name>-<n> tag in the repo.
-          global_max=$(git tag -l 'v*-*' | sed -n 's/.*-\([0-9]\+\)$/\1/p' | sort -n | tail -1)
-          global_max=${global_max:-0}
+          # The versionCode is the install counter, not part of the tag. GitHub's
+          # run number only increases, so 100 + run number increases for every
+          # artifact that reaches a device — a stable can always install over the
+          # prereleases that came before it.
+          code=$((100 + GITHUB_RUN_NUMBER))
+
+          # Which version is next. Read from the tags, not from this file.
+          # Every tag is reduced to its X.Y.Z prefix, so v0.0.6, v0.0.6-157 and
+          # v0.0.6-alpha.3 all count as version 0.0.6.
+          tagged_version=$(git tag -l 'v*' \
+            | sed 's/^v//' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+' \
+            | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/' \
+            | sort -V | tail -1)
+
+          if [ -z "${tagged_version}" ]; then
+            base="${VERSION_NAME}"
+            echo "No tags in the repository; starting from ${base}."
+          elif git rev-parse -q --verify "refs/tags/v${tagged_version}" >/dev/null; then
+            # That version already shipped as a stable release, so the next one
+            # is the next patch. A minor or major jump is made by setting
+            # VERSION_NAME, handled just below.
+            IFS=. read -r major minor patch <<< "${tagged_version}"
+            base="${major}.${minor}.$((patch + 1))"
+            echo "Latest release is v${tagged_version}; the next version is ${base}."
+          else
+            # Tagged but never released — alphas and betas of a version in
+            # progress. A release run completes it as-is.
+            base="${tagged_version}"
+            echo "v${tagged_version} has not been released yet; it is the version in progress."
+          fi
+
+          # VERSION_NAME may push the version forward, never backward, so a stale
+          # value in this file cannot undo a release that already happened.
+          base=$(printf '%s\n%s\n' "${base}" "${VERSION_NAME}" | sort -V | tail -1)
 
           if [ -n "${TAG_INPUT}" ]; then
             tag="${TAG_INPUT}"
             echo "Tag supplied by the run: ${tag}"
           else
-            # Continue the current VERSION_NAME series; if it has no tags yet,
-            # continue from the highest number anywhere in the repository.
-            series_max=$(git tag -l "v${VERSION_NAME}-*" \
-              | sed -n "s/^v${VERSION_NAME}-\([0-9]\+\)\$/\1/p" | sort -n | tail -1)
-            base=${series_max:-${global_max}}
-            tag="v${VERSION_NAME}-$((base + 1))"
-            echo "No tag supplied. Highest existing number is ${base}; proposing ${tag}."
+            case "${APK_TYPE}" in
+              alpha|beta|debug)
+                # Per-channel counter: alpha.1, alpha.2, beta.1, ...
+                n=$(git tag -l "v${base}-${APK_TYPE}.*" \
+                  | sed -n 's/.*\.\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)
+                tag="v${base}-${APK_TYPE}.$(( ${n:-0} + 1 ))"
+                echo "No tag supplied; proposing ${tag} for the ${APK_TYPE} channel."
+                ;;
+              *)
+                tag="v${base}"
+                echo "No tag supplied; proposing the stable tag ${tag}."
+                ;;
+            esac
           fi
 
-          # A tag that already exists would silently overwrite a published
-          # release, so refuse before spending any build minutes.
           if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
-            echo "::error::Tag '${tag}' already exists. Pick a different tag, or leave the field blank for the next free number."
+            if [ -z "${TAG_INPUT}" ] && [ "${APK_TYPE}" = "release" ]; then
+              echo "::error::Stable tag '${tag}' already exists. That version has already shipped; set VERSION_NAME to a higher version, or type the tag yourself."
+            else
+              echo "::error::Tag '${tag}' already exists. Pick a different tag, or leave the field blank to have one proposed."
+            fi
             exit 1
           fi
 
-          # versionCode: the tag's own number when it has one, otherwise an
-          # offset run number. It must exceed every code already released, or
-          # Android refuses to install the APK over the installed build.
-          suffix=$(printf '%s' "${tag}" | sed -n 's/.*-\([0-9]\+\)$/\1/p')
-          if [ -n "${suffix}" ]; then
-            code="${suffix}"
-          else
-            code=$((100 + GITHUB_RUN_NUMBER))
-          fi
-          if [ "${code}" -le "${global_max}" ]; then
-            echo "::error::versionCode ${code} from tag '${tag}' is not above the highest already released (${global_max}). Use a higher number."
-            exit 1
-          fi
-
-          # v0.0.6-158 -> 0.0.6 ; v1.0.0 -> 1.0.0
-          vname=$(printf '%s' "${tag}" | sed -E 's/^v//; s/-[0-9]+$//')
+          # v0.0.6 -> 0.0.6 ; v0.0.6-beta.158 -> 0.0.6-beta.158
+          vname="${tag#v}"
 
           case "${APK_TYPE}" in
             debug) build_type=debug; gradle_task=Debug ;;
             *)     build_type=release; gradle_task=Release ;;
           esac
 
-          if [ "${RELEASE_TYPE}" = "prerelease" ] || [ "${APK_TYPE}" = "alpha" ] || [ "${APK_TYPE}" = "beta" ]; then
+          # Only a plain release is a stable download. alpha, beta and debug are
+          # all marked pre-release, so /releases/latest never offers them.
+          if [ "${RELEASE_TYPE}" = "prerelease" ] || [ "${APK_TYPE}" != "release" ]; then
             prerelease=true
           else
             prerelease=false
+          fi
+
+          # A re-run of an old workflow run keeps that run's number, so the code
+          # can come out below a build that is already published. Warn rather
+          # than fail: it is only a problem for the install, not the build.
+          highest_tagged=$(git tag -l 'v*-*' \
+            | sed -n 's/.*[.-]\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)
+          if [ -n "${highest_tagged}" ] && [ "${code}" -lt "${highest_tagged}" ]; then
+            echo "::warning::versionCode ${code} is below the highest tagged build (${highest_tagged}). A re-run of an old workflow run does this. The APK will build, but Android will refuse to install it over a newer build."
           fi
 
           {
@@ -190,6 +247,7 @@ jobs:
             echo "| versionName | \`${VNAME}\` |"
             echo "| versionCode | \`${CODE}\` |"
             echo "| Build type | \`${BT}\` |"
+            echo "| Channel | \`${{ inputs.apk_type }}\` |"
             echo "| Pre-release | \`${PRE}\` |"
             echo "| ABI variants | \`${ABI}\` |"
             echo "| Output | $([ "${PUB}" = "release" ] && echo 'GitHub Release' || echo 'workflow artifacts only') |"
@@ -213,6 +271,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       # The committed gradle.properties is sized for a 2 GB laptop. Runners have
       # 16 GB, so the bigger profile is applied in GRADLE_USER_HOME, where it
