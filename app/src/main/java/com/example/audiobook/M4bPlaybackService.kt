@@ -84,14 +84,35 @@ object M4bPlayerStateHolder {
     var syncSegments: List<SyncAlignmentSegment> = emptyList()
         private set
 
-    fun setSyncSegments(segments: List<SyncAlignmentSegment>) {
+    /**
+     * The same segment list, observable, tagged with the book it belongs to.
+     *
+     * The plain property above is written by the service on a background thread and read
+     * by screens, which cannot see it change: an already-open player therefore kept the
+     * plain subtitle branch when timings arrived late. A `StateFlow` is what makes a late
+     * publication recompose. The book id travels with the list so a book switch can never
+     * leave the previous book's chapter and sentence indices in the new subtitle box —
+     * those indices are only meaningful inside one book.
+     */
+    private val _syncSegments =
+        MutableStateFlow(SyncSegmentsSnapshot(audiobookId = -1L, segments = emptyList()))
+    val syncSegmentsFlow: StateFlow<SyncSegmentsSnapshot> = _syncSegments.asStateFlow()
+
+    fun setSyncSegments(segments: List<SyncAlignmentSegment>, audiobookId: Long) {
         syncSegments = segments
+        _syncSegments.value = SyncSegmentsSnapshot(audiobookId = audiobookId, segments = segments)
     }
 
     fun updateState(transform: (M4bPlaybackState) -> M4bPlaybackState) {
         _state.update(transform)
     }
 }
+
+/** One observable publication of the sync segments, fenced by the audiobook they belong to. */
+data class SyncSegmentsSnapshot(
+    val audiobookId: Long,
+    val segments: List<SyncAlignmentSegment>
+)
 
 class M4bPlaybackService : Service() {
 
@@ -412,7 +433,10 @@ class M4bPlaybackService : Service() {
                 (chapterFiles == playlistChapterFiles && resolvedChapters == playlistChapters)
             val singleM4bUnchanged = usePlaylist ||
                 (resolvedChapters == playlistChapters && totalDur == M4bPlayerStateHolder.state.value.durationMs)
-            val segsUnchanged = segments.size == M4bPlayerStateHolder.syncSegments.size
+            // Content, not count: a same-count metadata update (a re-exported chapter with
+            // paragraph IDs, say) has to reach the screen. Comparing sizes only kept the
+            // old list, which is why karaoke could stay off after a refresh.
+            val segsUnchanged = segments == M4bPlayerStateHolder.syncSegments
             val mediaSynced = if (usePlaylist) {
                 exoPlayer?.mediaItemCount == chapterFiles.size
             } else {
@@ -423,7 +447,7 @@ class M4bPlaybackService : Service() {
             }
         }
 
-        M4bPlayerStateHolder.setSyncSegments(segments)
+        M4bPlayerStateHolder.setSyncSegments(segments, entity.id)
         val previousFiles = playlistChapterFiles
         isPlaylistMode = usePlaylist
         playlistChapters = resolvedChapters
@@ -915,7 +939,22 @@ class M4bPlaybackService : Service() {
             // Take the keys, then publish PLAYING. Recency and the playing state are both
             // part of how Android ranks the two sessions.
             MediaSessionArbiter.acquire(MediaSessionArbiter.OWNER_AUDIOBOOK)
-            if (!mediaSession.isActive) mediaSession.isActive = true
+            if (!mediaSession.isActive &&
+                MediaSessionArbiter.mayActivate(MediaSessionArbiter.OWNER_AUDIOBOOK)
+            ) {
+                mediaSession.isActive = true
+            }
+        } else if (mediaSession.isActive && TtsStateHolder.state.value.isPlaying) {
+            // A paused audiobook must not sit on the media keys while the reader is
+            // speaking. Android keeps an active session in the button stack even when its
+            // published state is PAUSED, so leaving this one active is how a paused
+            // audiobook kept the earphone button after the handoff to TTS: the reader was
+            // playing, its session was active, and the key still went elsewhere.
+            //
+            // Only while TTS is actually playing: with both players paused, ownership is
+            // left exactly where it was, so the audiobook can still be resumed from the
+            // earphones in the direction that already worked.
+            mediaSession.isActive = false
         }
         val stateCode = if (st.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
         val pbState = PlaybackStateCompat.Builder()

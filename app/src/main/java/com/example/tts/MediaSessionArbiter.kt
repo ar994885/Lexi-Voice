@@ -55,6 +55,20 @@ object MediaSessionArbiter {
 
     fun currentOwner(): String = owner
 
+    /**
+     * True when [ownerName] may make its own session active.
+     *
+     * Only the current owner — or a player when nothing owns the keys — may activate. Both
+     * players acquire before they activate, so in practice this only refuses a *late*
+     * activation: a callback in the player that just lost the keys, arriving after the other
+     * player has taken them, must not silently take the button stack back. That is the
+     * "a later callback changes ownership" case behind a handoff that only fails one way.
+     */
+    fun mayActivate(ownerName: String): Boolean {
+        val current = owner
+        return current.isEmpty() || current == ownerName
+    }
+
     fun unregister(ownerName: String) {
         synchronized(providers) {
             providers.remove(ownerName)

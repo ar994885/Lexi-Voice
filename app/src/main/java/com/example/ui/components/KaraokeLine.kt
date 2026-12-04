@@ -1,163 +1,233 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import android.provider.Settings
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import com.example.audiobook.SubtitlePiece
+import com.example.audiobook.SubtitleWindow
 import com.example.audiobook.WordTiming
 import com.example.tts.WordSegmentation
-import android.provider.Settings
 
 /**
- * The live subtitle line, word by word.
+ * The live subtitle, word by word, inside the box the player already has.
  *
- * This is the Apple Music treatment at word granularity: the word being spoken lifts and
- * brightens on its own onset, words already spoken stay at full contrast, and the rest
- * wait dim. It is confined to the box the screen already has — the box keeps its bounds,
- * corner radius, background and padding, and only the words inside it change.
+ * The box keeps its bounds, corner radius, background, 14 dp insets and five-line cap.
+ * What changed is what happens inside it: instead of one karaoke sentence (or a whole
+ * paragraph with no following at all), a fitted paragraph window is drawn, and only the
+ * sentence being spoken carries the karaoke treatment. Neighbouring sentences are plain
+ * text in the box's normal colour — they never dim, scale or pulse.
  *
- * Layout is deliberately boring: the same text style as before, one [FlowRow] that wraps
- * where the old paragraph did, and scale applied through [graphicsLayer] so nothing is
- * measured differently while it animates. A scale that reached the layout would move the
- * line under the reader mid-sentence, which is the one thing this must not do.
+ * The wave is a soft glow on the letters of the word being read, advancing word by word
+ * in speech order. It is a span style on one [Text], not a per-word composable, for two
+ * reasons: the layout is then exactly the text that was measured to decide the window,
+ * and a glow on a span cannot move, resize or reflow the line. There is no bar, no sweep
+ * and no per-word box; the letters stay fully readable under the accent.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KaraokeLine(
-    text: String,
-    timings: List<WordTiming>,
+    window: SubtitleWindow?,
+    fallbackText: String,
+    activeTimings: List<WordTiming>,
     clockMs: Long,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
     maxLines: Int = 5
 ) {
-    val words = remember(text) { WordSegmentation.words(text) }
-    if (words.isEmpty() || timings.isEmpty()) {
-        // No timings (an unsegmented line, or a sentence made only of punctuation):
-        // show it exactly as the box always has.
+    val style = subtitleBoxTextStyle()
+    val plainColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+    val upcomingColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    val spokenColor = MaterialTheme.colorScheme.onSurface
+    val glowColor = MaterialTheme.colorScheme.primary
+    val reducedMotion = rememberReducedMotion()
+
+    if (window == null || window.pieces.isEmpty()) {
+        // Nothing to window (no usable timings, or a sentence that could not be mapped):
+        // show the box exactly as it always has.
         Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+            text = fallbackText,
+            style = style,
+            color = plainColor,
             textAlign = TextAlign.Center,
             maxLines = maxLines,
-            modifier = modifier
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier.fillMaxWidth()
         )
         return
     }
 
-    val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-    val lit = MaterialTheme.colorScheme.onSurface
-    val reducedMotion = rememberReducedMotion()
-    // One line box for every word, taken from the style the box already used. Fixed
-    // rather than per-word: a token whose scale animation changed its line height would
-    // reflow the line under the reader mid-sentence, which the box must never do.
-    val wordStyle = MaterialTheme.typography.bodyMedium.copy(
-        lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
-    )
-
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.Center,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        maxLines = maxLines
+    val annotated = remember(
+        window,
+        activeTimings,
+        clockMs,
+        isPlaying,
+        plainColor,
+        upcomingColor,
+        spokenColor,
+        glowColor,
+        reducedMotion
     ) {
-        words.forEachIndexed { index, word ->
-            val timing = timings.getOrNull(index) ?: return@forEachIndexed
-            // The token carries the punctuation and the space after the word, so the
-            // wrapped line reads exactly like the sentence it replaces.
-            val endExclusive = words.getOrNull(index + 1)?.start ?: text.length
-            val token = text.substring(word.start, endExclusive.coerceAtLeast(word.end))
-
-            val started = clockMs >= timing.startMs
-            val speaking = isPlaying && clockMs >= timing.startMs && clockMs < timing.endMs
-
-            KaraokeWord(
-                token = token,
-                style = wordStyle,
-                started = started,
-                speaking = speaking,
-                durationMs = timing.durationMs,
-                reducedMotion = reducedMotion,
-                dimColor = dim,
-                litColor = lit
-            )
-        }
-    }
-}
-
-@Composable
-private fun KaraokeWord(
-    token: String,
-    style: androidx.compose.ui.text.TextStyle,
-    started: Boolean,
-    speaking: Boolean,
-    durationMs: Long,
-    reducedMotion: Boolean,
-    dimColor: Color,
-    litColor: Color
-) {
-    val color by animateColorAsState(
-        targetValue = if (started) litColor else dimColor,
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else COLOR_MS, easing = LinearEasing),
-        label = "karaoke_word_color"
-    )
-
-    val scale = remember { Animatable(1f) }
-    LaunchedEffect(started, speaking, reducedMotion, durationMs) {
-        if (reducedMotion || !started) {
-            scale.snapTo(1f)
-            return@LaunchedEffect
-        }
-        // Onset: a short lift, then back. Never more than 1.06, so a glyph cannot reach
-        // the rounded corner of the box.
-        scale.animateTo(1.06f, tween(ONSET_UP_MS, easing = LinearEasing))
-        scale.animateTo(1f, tween(ONSET_DOWN_MS, easing = LinearEasing))
-
-        // A held word — a long one — undulates gently for the rest of its duration. This
-        // is the one effect that still reads well when an estimated onset is a little
-        // late, because it is not tied to the moment the word begins.
-        if (speaking && durationMs >= LONG_WORD_MS) {
-            while (true) {
-                scale.animateTo(PULSE_SCALE, tween(PULSE_MS, easing = FastOutSlowInEasing))
-                scale.animateTo(1f, tween(PULSE_MS, easing = FastOutSlowInEasing))
-            }
-        }
+        buildWindowText(
+            window = window,
+            timings = activeTimings,
+            clockMs = clockMs,
+            isPlaying = isPlaying,
+            plainColor = plainColor,
+            upcomingColor = upcomingColor,
+            spokenColor = spokenColor,
+            glowColor = glowColor,
+            reducedMotion = reducedMotion
+        )
     }
 
     Text(
-        text = token,
+        text = annotated,
         style = style,
-        color = color,
-        maxLines = 1,
-        modifier = Modifier.graphicsLayer {
-            // Graphics-layer scale only: no font size, no layout, no reflow.
-            scaleX = scale.value
-            scaleY = scale.value
-        }
+        textAlign = TextAlign.Center,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.fillMaxWidth()
     )
 }
 
+/** The style the box renders with. The fit measurement must use this same style. */
+@Composable
+fun subtitleBoxTextStyle(): TextStyle = MaterialTheme.typography.bodyMedium
+
 /**
- * True when the user has turned animations off. Read from the system animator scale so
- * the same switch that disables other transitions disables the scale and the pulse here;
- * the colour change stays, because that is what carries the meaning.
+ * Line count for a candidate window text at the box's real content width.
+ *
+ * The same [TextStyle], the same width and the same measurer the renderer uses, so the
+ * window that was chosen to fit is the window that is drawn — no characters-per-line
+ * budget and no second wrapping approximation.
+ */
+@Composable
+fun rememberSubtitleLineMeasure(widthPx: Int): (String) -> Int {
+    val measurer = rememberTextMeasurer()
+    val style = subtitleBoxTextStyle()
+    val density = LocalDensity.current
+    return remember(measurer, style, widthPx, density) {
+        { text: String ->
+            if (text.isEmpty()) {
+                0
+            } else {
+                measurer.measure(
+                    text = AnnotatedString(text),
+                    style = style,
+                    constraints = Constraints(maxWidth = widthPx.coerceAtLeast(1)),
+                    maxLines = Int.MAX_VALUE
+                ).lineCount
+            }
+        }
+    }
+}
+
+private fun buildWindowText(
+    window: SubtitleWindow,
+    timings: List<WordTiming>,
+    clockMs: Long,
+    isPlaying: Boolean,
+    plainColor: Color,
+    upcomingColor: Color,
+    spokenColor: Color,
+    glowColor: Color,
+    reducedMotion: Boolean
+): AnnotatedString {
+    val glowBlur = if (reducedMotion) 0.5f else 4f
+    return buildAnnotatedString {
+        window.pieces.forEachIndexed { pieceIndex, piece ->
+            if (pieceIndex > 0) append(' ')
+            if (!piece.isActive) {
+                // A neighbouring sentence of the same paragraph: plain, always readable,
+                // never dimmed and never animated.
+                withStyle(SpanStyle(color = plainColor)) { append(piece.text) }
+            } else {
+                appendActivePiece(
+                    piece = piece,
+                    timings = timings,
+                    clockMs = clockMs,
+                    isPlaying = isPlaying,
+                    upcomingColor = upcomingColor,
+                    spokenColor = spokenColor,
+                    glowColor = glowColor,
+                    glowBlur = glowBlur
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The spoken sentence: words already read stay at full contrast, the word being read
+ * carries the glow, and the words still to come sit back at lower alpha. Untimed words
+ * and all punctuation are appended with their own token, so nothing disappears.
+ */
+private fun AnnotatedString.Builder.appendActivePiece(
+    piece: SubtitlePiece,
+    timings: List<WordTiming>,
+    clockMs: Long,
+    isPlaying: Boolean,
+    upcomingColor: Color,
+    spokenColor: Color,
+    glowColor: Color,
+    glowBlur: Float
+) {
+    val words = WordSegmentation.words(piece.text)
+    if (words.isEmpty()) {
+        withStyle(SpanStyle(color = spokenColor)) { append(piece.text) }
+        return
+    }
+
+    // Anything before the first word — a quote, a dash, indentation — is kept as it is.
+    if (words.first().start > 0) {
+        withStyle(SpanStyle(color = spokenColor)) { append(piece.text.substring(0, words.first().start)) }
+    }
+
+    words.forEachIndexed { index, word ->
+        val tokenEnd = words.getOrNull(index + 1)?.start ?: piece.text.length
+        val token = piece.text.substring(word.start, tokenEnd.coerceAtLeast(word.end))
+        // Timings carry the sentence's own character offsets, so a slice of the sentence
+        // finds its words without any positional guessing.
+        val absoluteStart = piece.charStart + word.start
+        val timing = timings.firstOrNull { it.charStart == absoluteStart }
+        val started = timing != null && clockMs >= timing.startMs
+        val speaking = timing != null && isPlaying &&
+            clockMs >= timing.startMs && clockMs < timing.endMs
+
+        val spanStyle = when {
+            speaking -> SpanStyle(
+                color = spokenColor,
+                shadow = Shadow(color = glowColor.copy(alpha = 0.85f), blurRadius = glowBlur)
+            )
+            started -> SpanStyle(color = spokenColor)
+            timing != null -> SpanStyle(color = upcomingColor)
+            else -> SpanStyle(color = spokenColor)
+        }
+        withStyle(spanStyle) { append(token) }
+    }
+}
+
+/**
+ * True when the user has turned animations off. Read from the system animator scale, the
+ * same switch that disables the app's other transitions. The window renderer never moves
+ * a glyph, so this only softens the glow's bloom; the accent itself advances word by word
+ * either way, which is the static accent the brief asks for under reduced motion.
  */
 @Composable
 fun rememberReducedMotion(): Boolean {
@@ -172,10 +242,3 @@ fun rememberReducedMotion(): Boolean {
         }.getOrDefault(false)
     }
 }
-
-private const val COLOR_MS = 90
-private const val ONSET_UP_MS = 90
-private const val ONSET_DOWN_MS = 110
-private const val PULSE_MS = 200
-private const val PULSE_SCALE = 1.025f
-private const val LONG_WORD_MS = 450L

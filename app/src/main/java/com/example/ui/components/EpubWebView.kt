@@ -1350,6 +1350,21 @@ internal fun buildThemeInjectionScript(
     val textHex = textColorObj.toCssHex()
     val hiBgHex = theme.highlightBg.toCssHex()
     val hiTextHex = theme.highlightText.toCssHex()
+    // The live word is painted by a CSS Custom Highlight, not by a class, so it needs its
+    // own `::highlight()` rule. The tint is a wash of the theme's highlight TEXT colour
+    // laid over the sentence fill at low alpha: on a light theme that darkens the fill,
+    // on a dark theme it lightens it. Nothing is inverted, nothing is opaque, and the
+    // sentence keeps the stronger base highlight underneath.
+    val hiTextArgb = theme.highlightText.toArgb()
+    val hiTextRgb = String.format(
+        Locale.US,
+        "%d, %d, %d",
+        (hiTextArgb shr 16) and 0xFF,
+        (hiTextArgb shr 8) and 0xFF,
+        hiTextArgb and 0xFF
+    )
+    val wordTintCss = "rgba($hiTextRgb, 0.16)"
+    val wordGlowCss = "rgba($hiTextRgb, 0.55)"
     val linkHex = if (isCustom && settings.customThemeLinkHex.isNotBlank()) {
         runCatching { Color(android.graphics.Color.parseColor(settings.customThemeLinkHex)).toCssHex() }
             .getOrDefault(if (isDarkEffective) "#8CC4FF" else "#1D60A6")
@@ -1539,6 +1554,14 @@ internal fun buildThemeInjectionScript(
         .lexi-s.lexi-active {
             background-color: $hiBgHex !important;
             color: $hiTextHex !important;
+        }
+        /* The word being spoken, on top of the active sentence. Softer than the
+           sentence fill and never opaque, so the glyph shapes stay visible; the
+           hairline shadow thickens them slightly without touching font metrics,
+           line breaks or text geometry. */
+        ::highlight(lexi-tts-word) {
+            background-color: $wordTintCss;
+            text-shadow: 0 0 0.6px $wordGlowCss;
         }
     """.trimIndent()
 

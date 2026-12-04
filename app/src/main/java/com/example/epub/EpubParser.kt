@@ -608,6 +608,78 @@ object EpubParser {
                         }
                       };
 
+                      // A sentence can be wrapped in several `.lexi-s` fragments when it
+                      // crosses inline formatting: an italic word, a bold phrase, a link.
+                      // The paint offsets are relative to the WHOLE sentence, so applying
+                      // them to each fragment on its own paints the wrong characters — a
+                      // range of 40 characters lands past the end of a 6-character
+                      // fragment. They are partitioned over the ordered fragments of one
+                      // copy of the chapter instead.
+                      //
+                      // Pure: lengths in, one span per fragment out. Kept free of the DOM
+                      // so the partition can be checked without a WebView.
+                      window.lexiPartitionRange = function(lengths, start, end) {
+                        var out = [];
+                        var acc = 0;
+                        for (var i = 0; i < lengths.length; i++) {
+                          var len = lengths[i] || 0;
+                          var s = Math.max(start, acc);
+                          var e = Math.min(end, acc + len);
+                          if (e > s) out.push({ index: i, from: s - acc, to: e - acc });
+                          acc += len;
+                        }
+                        return out;
+                      };
+
+                      // The page-turn stage paints copies of the chapter, so a fragment can
+                      // live in the live document or in one of those clones. Each copy is
+                      // its own offset stream; mixing them would double-count characters.
+                      window.lexiPaintRoot = function(span) {
+                        var el = span;
+                        while (el && el.nodeType === 1) {
+                          if (el.getAttribute && el.getAttribute('data-lexi-clone')) return el;
+                          el = el.parentNode;
+                        }
+                        return null;
+                      };
+
+                      window.lexiTextNodesOf = function(span) {
+                        var nodes = [];
+                        try {
+                          var walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT, null);
+                          var n;
+                          while ((n = walker.nextNode())) nodes.push(n);
+                        } catch (e) {}
+                        return nodes;
+                      };
+
+                      // One range across an ordered node list, so a word that starts in one
+                      // fragment and ends in the next is a single highlight.
+                      window.lexiRangeAcrossNodes = function(nodes, from, to) {
+                        if (!nodes || nodes.length === 0 || !(to > from)) return null;
+                        function locate(target) {
+                          var acc = 0;
+                          for (var i = 0; i < nodes.length; i++) {
+                            var len = nodes[i].textContent.length;
+                            if (target <= acc + len) return { node: nodes[i], offset: target - acc };
+                            acc += len;
+                          }
+                          var last = nodes[nodes.length - 1];
+                          return { node: last, offset: last.textContent.length };
+                        }
+                        var a = locate(from);
+                        var b = locate(to);
+                        if (!a || !b) return null;
+                        try {
+                          var range = document.createRange();
+                          range.setStart(a.node, Math.max(0, Math.min(a.offset, a.node.textContent.length)));
+                          range.setEnd(b.node, Math.max(0, Math.min(b.offset, b.node.textContent.length)));
+                          return range;
+                        } catch (e) {
+                          return null;
+                        }
+                      };
+
                       window.lexiRepaintWordHighlight = function() {
                         if (!window.lexiWordPaintSupported()) return;
                         var state = window.__lexiWordPaint;
@@ -615,19 +687,50 @@ object EpubParser {
                           window.CSS.highlights.delete('lexi-tts-word');
                           return;
                         }
-                        var hl = new Highlight();
-                        var count = 0;
                         var spans = document.querySelectorAll('.lexi-s[data-idx="' + state.sentIdx + '"]');
+                        var roots = [];
+                        var groups = [];
                         for (var i = 0; i < spans.length; i++) {
                           var span = spans[i];
                           // A neighbouring chapter's clone carries its own data-idx
                           // numbering; painting this chapter's word on it would light the
                           // wrong line on the page being turned to.
                           if (span.closest && span.closest('[data-lexi-clone^="neighbor-"]')) continue;
-                          var range = window.lexiRangeWithin
-                            ? window.lexiRangeWithin(span, state.start, state.end, null)
-                            : null;
-                          if (range) { hl.add(range); count++; }
+                          var root = window.lexiPaintRoot(span);
+                          var at = roots.indexOf(root);
+                          if (at < 0) {
+                            roots.push(root);
+                            groups.push([]);
+                            at = groups.length - 1;
+                          }
+                          groups[at].push(span);
+                        }
+                        var hl = new Highlight();
+                        var count = 0;
+                        for (var g = 0; g < groups.length; g++) {
+                          var nodes = [];
+                          var spanStart = [];
+                          var spanLen = [];
+                          var offset = 0;
+                          for (var s = 0; s < groups[g].length; s++) {
+                            var textNodes = window.lexiTextNodesOf(groups[g][s]);
+                            var len = 0;
+                            for (var t = 0; t < textNodes.length; t++) {
+                              nodes.push(textNodes[t]);
+                              len += textNodes[t].textContent.length;
+                            }
+                            spanStart.push(offset);
+                            spanLen.push(len);
+                            offset += len;
+                          }
+                          if (nodes.length === 0) continue;
+                          var parts = window.lexiPartitionRange(spanLen, state.start, state.end);
+                          for (var p = 0; p < parts.length; p++) {
+                            var from = spanStart[parts[p].index] + parts[p].from;
+                            var to = spanStart[parts[p].index] + parts[p].to;
+                            var range = window.lexiRangeAcrossNodes(nodes, from, to);
+                            if (range) { hl.add(range); count++; }
+                          }
                         }
                         if (count === 0) {
                           window.CSS.highlights.delete('lexi-tts-word');

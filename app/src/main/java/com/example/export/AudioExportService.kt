@@ -367,7 +367,13 @@ class AudioExportService : Service() {
                                     offsetMs = sentStartMs,
                                     endOffsetMs = sentEndMs,
                                     wordOffsetsMs = wordOffsets,
-                                    wordMethod = WordSyncMethod.ESTIMATED
+                                    wordMethod = WordSyncMethod.ESTIMATED,
+                                    // Straight from the parsed sentence. A synthesized
+                                    // placeholder (a chapter title standing in for text)
+                                    // carries its own index and is left as it is; nothing is
+                                    // inferred from audio chunks, so an unknown grouping
+                                    // stays unknown rather than inventing a paragraph.
+                                    paragraphIndex = sentence.paragraphIndex
                                 )
                             )
 

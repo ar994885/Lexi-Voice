@@ -151,6 +151,15 @@ class TtsPlaybackService : Service() {
     private var lastWordPaint: WordPaintFrame? = null
     private var lastWordPaintAt: Long = 0L
 
+    /**
+     * Which timing path produced the paint in this playback run: "engine", "estimated",
+     * or "" before either has painted. The on-device report needs to know whether the
+     * engine's ranges or the estimator drove the highlight, and whether it changed. Logged
+     * once per source per run, at most twice, never per word and never with any text.
+     */
+    private var loggedPaintSource: String = ""
+    private var paintSourceLogCount: Int = 0
+
     /** Remembers where an unmappable chapter was last reported, so it is logged once. */
     private var unmappedLoggedBook: Long = -1L
     private var unmappedLoggedChapter: Int = -1
@@ -1225,6 +1234,11 @@ class TtsPlaybackService : Service() {
 
         val engine = tts
         if (engine == null || !st.isEngineReady) {
+            // Publish the session before waiting for the engine. This used to return first,
+            // which left the reader's session claiming PAUSED while the screen said Play was
+            // pressed — the state Android ranks sessions by, so a paused audiobook stayed the
+            // media-button session until an utterance happened to start.
+            updateMediaSessionAndNotification()
             pendingSpeakAfterInit = true
             return
         }
@@ -1252,6 +1266,9 @@ class TtsPlaybackService : Service() {
         queueCursor = startIndex.coerceIn(0, session.sentences.lastIndex)
         audibleSentenceIndex = -1
         resumeSentenceIndex = queueCursor
+        // A new run: the diagnostic starts again from "nothing painted yet".
+        loggedPaintSource = ""
+        paintSourceLogCount = 0
         fillQueue()
     }
 
@@ -1634,7 +1651,8 @@ class TtsPlaybackService : Service() {
             if (index < 0) index = 0
             val word = words[index.coerceIn(0, words.lastIndex)]
             emitWordPaint(
-                WordPaintFrame(prepared.sentenceIndex, word.start, word.end, playbackGeneration)
+                WordPaintFrame(prepared.sentenceIndex, word.start, word.end, playbackGeneration),
+                PAINT_SOURCE_ESTIMATED
             )
             delay(ESTIMATOR_TICK_MS)
         }
@@ -1668,7 +1686,8 @@ class TtsPlaybackService : Service() {
                 start = touched.first().start,
                 end = touched.last().end,
                 generation = playbackGeneration
-            )
+            ),
+            PAINT_SOURCE_ENGINE
         )
     }
 
@@ -1677,7 +1696,7 @@ class TtsPlaybackService : Service() {
      * A clear frame is always sent: leaving the last word lit on a paused or stopped
      * sentence is exactly the stale highlight the brief calls out.
      */
-    private fun emitWordPaint(frame: WordPaintFrame) {
+    private fun emitWordPaint(frame: WordPaintFrame, source: String) {
         val last = lastWordPaint
         if (last != null &&
             last.sentenceIndex == frame.sentenceIndex &&
@@ -1690,9 +1709,22 @@ class TtsPlaybackService : Service() {
             val now = SystemClock.elapsedRealtime()
             if (now - lastWordPaintAt < PAINT_MIN_INTERVAL_MS) return
             lastWordPaintAt = now
+            logPaintSourceOnce(source)
         }
         lastWordPaint = frame
         TtsStateHolder.setWordPaint(frame)
+    }
+
+    /**
+     * Says once — twice at most, when the path changes mid-run — which timing source is
+     * painting. Deliberately terse and text-free: the report needs the engine, the mode
+     * and the source, not the book.
+     */
+    private fun logPaintSourceOnce(source: String) {
+        if (loggedPaintSource == source || paintSourceLogCount >= 2) return
+        loggedPaintSource = source
+        paintSourceLogCount++
+        Log.i(TAG, "Word paint timing source: $source")
     }
 
     /**
@@ -2208,7 +2240,9 @@ class TtsPlaybackService : Service() {
             // Android ranks sessions, so taking the keys once at startup is not enough:
             // the audiobook may have played since.
             MediaSessionArbiter.acquire(MediaSessionArbiter.OWNER_TTS)
-            if (!session.isActive) session.isActive = true
+            if (!session.isActive && MediaSessionArbiter.mayActivate(MediaSessionArbiter.OWNER_TTS)) {
+                session.isActive = true
+            }
         }
 
         val playbackState = PlaybackStateCompat.Builder()
@@ -2329,6 +2363,10 @@ class TtsPlaybackService : Service() {
 
         /** Minimum gap between two real word paints (~15 per second). */
         private const val PAINT_MIN_INTERVAL_MS = 66L
+
+        /** The two timing paths that can paint a word, named for the once-per-run log. */
+        private const val PAINT_SOURCE_ENGINE = "engine"
+        private const val PAINT_SOURCE_ESTIMATED = "estimated"
 
         const val ACTION_INIT_ENGINES = "com.example.tts.INIT_ENGINES"
         const val ACTION_PLAY_BOOK = "com.example.tts.PLAY_BOOK"

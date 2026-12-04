@@ -1591,13 +1591,58 @@
       var hl = new Highlight();
       var count = 0;
       var spans = document.querySelectorAll('.lexi-s[data-idx="' + state.sentIdx + '"]');
+      // The fragment helpers are injected by the reader into every chapter before this
+      // file runs. If a chapter somehow arrives without them, fall back to one range per
+      // span, which is the behaviour before fragments were partitioned.
+      var fragmentAware = !!(global.lexiPartitionRange && global.lexiPaintRoot &&
+        global.lexiTextNodesOf && global.lexiRangeAcrossNodes);
+      var roots = [];
+      var groups = [];
       for (var i = 0; i < spans.length; i++) {
         var span = spans[i];
         if (span.closest && span.closest('[data-lexi-clone^="neighbor-"]')) continue;
-        var range = global.lexiRangeWithin
-          ? global.lexiRangeWithin(span, state.start, state.end, null)
-          : null;
-        if (range) { hl.add(range); count++; }
+        if (!fragmentAware) {
+          var single = global.lexiRangeWithin
+            ? global.lexiRangeWithin(span, state.start, state.end, null)
+            : null;
+          if (single) { hl.add(single); count++; }
+          continue;
+        }
+        // One offset stream per copy of the chapter: the live document and each
+        // page-turn clone hold their own ordered fragments.
+        var root = global.lexiPaintRoot(span);
+        var at = roots.indexOf(root);
+        if (at < 0) {
+          roots.push(root);
+          groups.push([]);
+          at = groups.length - 1;
+        }
+        groups[at].push(span);
+      }
+      for (var g = 0; g < groups.length; g++) {
+        var nodes = [];
+        var spanStart = [];
+        var spanLen = [];
+        var offset = 0;
+        for (var s = 0; s < groups[g].length; s++) {
+          var textNodes = global.lexiTextNodesOf(groups[g][s]);
+          var len = 0;
+          for (var t = 0; t < textNodes.length; t++) {
+            nodes.push(textNodes[t]);
+            len += textNodes[t].textContent.length;
+          }
+          spanStart.push(offset);
+          spanLen.push(len);
+          offset += len;
+        }
+        if (nodes.length === 0) continue;
+        var parts = global.lexiPartitionRange(spanLen, state.start, state.end);
+        for (var p = 0; p < parts.length; p++) {
+          var from = spanStart[parts[p].index] + parts[p].from;
+          var to = spanStart[parts[p].index] + parts[p].to;
+          var range = global.lexiRangeAcrossNodes(nodes, from, to);
+          if (range) { hl.add(range); count++; }
+        }
       }
       if (count === 0) {
         global.CSS.highlights.delete('lexi-tts-word');

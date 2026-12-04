@@ -1,11 +1,9 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -40,8 +38,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.withFrameNanos
+import com.example.audiobook.SubtitleSentence
+import com.example.audiobook.WordTiming
+import com.example.audiobook.SubtitleWindowCache
 import com.example.audiobook.WordTimingEstimator
 import com.example.ui.components.KaraokeLine
+import com.example.ui.components.rememberSubtitleLineMeasure
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -255,17 +257,30 @@ fun M4bPlayerScreen(
     val rawChPosMs = (playerState.currentPositionMs - chStartMs).coerceIn(0L, chDurMs)
     val displayChPosMs = if (isSeeking) seekSliderPos.toLong().coerceIn(0L, chDurMs) else rawChPosMs
 
-    // The chapter's spoken segments, in spoken order.
-    val chapterSyncSegments = remember(
-        loadedWebPayload?.chapterIndex,
-        playerState.activeSyncChapterIndex
-    ) {
-        val payload = loadedWebPayload
-        if (payload == null || payload.chapterIndex != playerState.activeSyncChapterIndex) {
-            emptyList()
+    // The book's segments, observed rather than polled, and fenced by audiobook id.
+    //
+    // The service publishes this list when it finishes loading it, which can be long after
+    // the player is on screen. A plain property could not be seen changing, so an
+    // already-open player kept the plain subtitle branch when timings arrived late. The id
+    // that travels with the list means a book switch can never leave the previous book's
+    // chapter and sentence indices in the new subtitle box.
+    val segmentsSnapshot by M4bPlayerStateHolder.syncSegmentsFlow.collectAsStateWithLifecycle()
+    val bookSyncSegments = remember(segmentsSnapshot, playerState.audiobookId) {
+        if (segmentsSnapshot.audiobookId == playerState.audiobookId) {
+            segmentsSnapshot.segments
         } else {
-            M4bPlayerStateHolder.syncSegments.filter { it.chapterIndex == payload.chapterIndex }
+            emptyList()
         }
+    }
+
+    // The chapter's spoken segments, in spoken order.
+    //
+    // Derived from the active sync chapter and this book's segments only. It used to be
+    // gated on the linked EPUB payload, which is not what karaoke needs: the EPUB is for
+    // the read-along, and a book whose EPUB is absent (or not yet loaded) was stuck on the
+    // plain paragraph branch even though its sentence timings were perfectly usable.
+    val chapterSyncSegments = remember(bookSyncSegments, playerState.activeSyncChapterIndex) {
+        bookSyncSegments.filter { it.chapterIndex == playerState.activeSyncChapterIndex }
     }
 
     // Map each spoken segment onto the sentence the parser produces now. Computed
@@ -341,6 +356,54 @@ fun M4bPlayerScreen(
             )
         }.orEmpty()
     }
+
+    // What the box shows when there is no window to draw: the paragraph text when the
+    // reconciled EPUB has it, otherwise the spoken sentence itself. The box must not
+    // disappear just because the linked EPUB is missing.
+    val subtitleFallbackText = remember(liveSubtitleText, activeKaraokeSegment) {
+        liveSubtitleText.ifBlank { activeKaraokeSegment?.text?.trim().orEmpty() }
+    }
+
+    // The paragraph the spoken sentence belongs to, as the box needs it: whole sentences in
+    // reading order, each with the identity its timings are keyed by.
+    //
+    // Stored paragraph id first (written by the exporter). When a book predates it, the
+    // reconciled EPUB paragraph is the trusted fallback: the neighbouring sentences come
+    // from there, while the spoken sentence keeps the segment's own text and identity so
+    // its word offsets still land. With neither, the box shows the active sentence alone —
+    // never the whole chapter dressed up as one paragraph.
+    val subtitleSentences = remember(
+        chapterSyncSegments,
+        activeKaraokeSegment,
+        activeHighlightIdx,
+        activeParagraphIdx,
+        loadedWebPayload?.paragraphs
+    ) {
+        val active = activeKaraokeSegment ?: return@remember emptyList()
+        val paragraphId = active.paragraphIndex
+        if (paragraphId >= 0) {
+            chapterSyncSegments
+                .filter { it.paragraphIndex == paragraphId }
+                .sortedBy { it.sentenceIndex }
+                .map { SubtitleSentence(it.sentenceIndex, it.text) }
+        } else {
+            val para = loadedWebPayload?.paragraphs?.getOrNull(activeParagraphIdx)
+            if (para == null || para.sentences.isEmpty()) {
+                listOf(SubtitleSentence(active.sentenceIndex, active.text))
+            } else {
+                val before = para.sentences
+                    .filter { it.globalIndex < activeHighlightIdx }
+                    .map { SubtitleSentence(it.globalIndex, it.text) }
+                val after = para.sentences
+                    .filter { it.globalIndex > activeHighlightIdx }
+                    .map { SubtitleSentence(it.globalIndex, it.text) }
+                before + SubtitleSentence(active.sentenceIndex, active.text) + after
+            }
+        }
+    }
+
+    // The paragraph the window is built inside. Read every frame; it never re-measures.
+    val subtitleParagraphId = activeKaraokeSegment?.paragraphIndex ?: activeParagraphIdx
 
     // A clock that runs between position polls, so a word lights on its real onset
     // rather than on the next tick of the poller. It re-anchors on every poll and on
@@ -758,7 +821,7 @@ fun M4bPlayerScreen(
                         }
                     }
 
-                    if (liveSubtitleText.isNotBlank()) {
+                    if (subtitleFallbackText.isNotBlank() || subtitleSentences.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -767,39 +830,26 @@ fun M4bPlayerScreen(
                                 .fillMaxWidth()
                                 .testTag("m4b_live_subtitle_box")
                         ) {
-                            // The box keeps its bounds, corner radius, background and
-                            // padding. Only the words inside it are new: the spoken
-                            // sentence is laid out word by word so each word can carry
-                            // its own colour and lift.
-                            AnimatedContent(
-                                targetState = karaokeTimings.isEmpty() to liveSubtitleText,
-                                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                                label = "live_subtitle_crossfade"
-                            ) { _ ->
-                                if (karaokeTimings.isNotEmpty() && activeKaraokeSegment != null) {
-                                    KaraokeLine(
-                                        text = activeKaraokeSegment.text,
-                                        timings = karaokeTimings,
-                                        clockMs = karaokeClockMs,
-                                        isPlaying = playerState.isPlaying,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(14.dp)
-                                    )
-                                } else {
-                                    Text(
-                                        text = liveSubtitleText,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 5,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(14.dp)
-                                    )
-                                }
-                            }
+                            // The box keeps its bounds, corner radius, background, 14 dp
+                            // insets and five-line cap. What changed is inside it: a fitted
+                            // paragraph window is drawn, the spoken sentence carries the
+                            // karaoke glow, and its neighbours are plain text. The window is
+                            // measured against this exact content width, so what fits is what
+                            // is drawn — and the box wraps to its content as it always has,
+                            // with no fixed height and no per-word layout change.
+                            LiveSubtitleContent(
+                                sentences = subtitleSentences,
+                                paragraphIndex = subtitleParagraphId,
+                                chapterIndex = playerState.activeSyncChapterIndex,
+                                activeSentenceIndex = activeKaraokeSegment?.sentenceIndex ?: -1,
+                                timings = karaokeTimings,
+                                // Read inside the child, so a word tick recomposes the
+                                // subtitle and nothing else on the screen.
+                                clock = { karaokeClockMs },
+                                isPlaying = playerState.isPlaying,
+                                fallbackText = subtitleFallbackText,
+                                maxLines = SubtitleBoxMaxLines
+                            )
                         }
                     }
 
@@ -1427,4 +1477,71 @@ private fun resolveParagraphStartMs(
     val fraction = targetSentenceIdx.toFloat() / totalSentences.toFloat()
     val chDur = (rangeEnd - rangeStart).coerceAtLeast(0L)
     return rangeStart + (chDur * fraction).toLong()
+}
+
+/**
+ * The subtitle box's line cap. It is the cap the box has always had: the paragraph window
+ * and the karaoke words are fitted inside it, never allowed to grow it.
+ */
+private const val SubtitleBoxMaxLines = 5
+
+/**
+ * The subtitle box's contents, in its own composable so the word clock only invalidates
+ * this scope.
+ *
+ * The clock is passed as a lambda and read here: a plain `Long` parameter would be read
+ * while composing the whole player screen, and a player that recomposed 60 times a second
+ * to move one highlight is a cost the box must not add.
+ *
+ * The window is chosen against this exact content width, measured with the same style and
+ * measurer the text is drawn with, and cached so a word tick inside a window measures
+ * nothing.
+ */
+@Composable
+private fun LiveSubtitleContent(
+    sentences: List<SubtitleSentence>,
+    paragraphIndex: Int,
+    chapterIndex: Int,
+    activeSentenceIndex: Int,
+    timings: List<WordTiming>,
+    clock: () -> Long,
+    isPlaying: Boolean,
+    fallbackText: String,
+    maxLines: Int
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp)
+    ) {
+        val contentWidthPx = constraints.maxWidth
+        val measureLines = rememberSubtitleLineMeasure(contentWidthPx)
+        val windowCache = remember { SubtitleWindowCache() }
+        val clockMs = clock()
+        val currentWord = remember(timings, clockMs) {
+            WordTimingEstimator.wordAt(timings, clockMs)
+        }
+        val window = if (sentences.isEmpty()) {
+            null
+        } else {
+            windowCache.window(
+                key = listOf(chapterIndex, paragraphIndex, contentWidthPx, maxLines, sentences),
+                paragraphIndex = paragraphIndex,
+                sentences = sentences,
+                activeSentenceIndex = activeSentenceIndex,
+                maxLines = maxLines,
+                activeWordCharStart = currentWord?.charStart,
+                measureLines = measureLines
+            )
+        }
+        KaraokeLine(
+            window = window,
+            fallbackText = fallbackText,
+            activeTimings = timings,
+            clockMs = clockMs,
+            isPlaying = isPlaying,
+            modifier = Modifier.fillMaxWidth(),
+            maxLines = maxLines
+        )
+    }
 }

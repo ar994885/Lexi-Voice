@@ -35,7 +35,16 @@ data class SyncAlignmentSegment(
      */
     val wordOffsetsMs: List<Int> = emptyList(),
     /** "estimated" or "aligned". Absent in old files, which means "estimated". */
-    val wordMethod: String = WordSyncMethod.ESTIMATED
+    val wordMethod: String = WordSyncMethod.ESTIMATED,
+    /**
+     * The parser's paragraph this sentence came from, or -1 when the writer could not
+     * name one (a synthesized title placeholder, an unknown grouping). The audiobook
+     * subtitle box groups neighbouring sentences by it; without it, or without a
+     * reconciled EPUB paragraph, the box shows the active sentence alone rather than
+     * treating the whole chapter as one paragraph. Optional and additive: every file
+     * written before it existed decodes to -1.
+     */
+    val paragraphIndex: Int = -1
 )
 
 data class SyncMapSentenceEntry(
@@ -45,7 +54,9 @@ data class SyncMapSentenceEntry(
     val endOffsetMs: Long,
     /** Optional, additive: word offsets relative to [offsetMs]. See [SyncAlignmentSegment]. */
     val wordOffsetsMs: List<Int> = emptyList(),
-    val wordMethod: String = WordSyncMethod.ESTIMATED
+    val wordMethod: String = WordSyncMethod.ESTIMATED,
+    /** Optional, additive: the parser paragraph index, or -1. See [SyncAlignmentSegment]. */
+    val paragraphIndex: Int = -1
 )
 
 data class SyncMapChapterEntry(
@@ -191,9 +202,13 @@ object SyncAlignmentSerializer {
                                     put("text", s.text)
                                     put("offsetMs", s.offsetMs)
                                     put("endOffsetMs", s.endOffsetMs)
-                                    // Additive only: written when present, never required.
-                                    // An older build ignores unknown keys because this codec
-                                    // reads fields explicitly, so its files keep working.
+                                    // Additive only: written when known, never required, and
+                                    // never invented. An older build ignores unknown keys
+                                    // because this codec reads fields explicitly, so its
+                                    // files keep working.
+                                    if (s.paragraphIndex >= 0) {
+                                        put("paragraphIndex", s.paragraphIndex)
+                                    }
                                     if (s.wordOffsetsMs.isNotEmpty()) {
                                         put("wordOffsetsMs", JSONArray(s.wordOffsetsMs))
                                         // "estimated" is the default and is not written:
@@ -253,7 +268,8 @@ object SyncAlignmentSerializer {
                         endOffsetMs = sObj.optLong("endOffsetMs", 0L),
                         wordOffsetsMs = readWordOffsets(sObj.optJSONArray("wordOffsetsMs")),
                         wordMethod = sObj.optString("wordMethod", WordSyncMethod.ESTIMATED)
-                            .ifBlank { WordSyncMethod.ESTIMATED }
+                            .ifBlank { WordSyncMethod.ESTIMATED },
+                        paragraphIndex = readParagraphIndex(sObj)
                     )
                 }
                 SyncMapChapterEntry(
@@ -357,7 +373,8 @@ object SyncAlignmentSerializer {
                         startMs = segStart,
                         endMs = segEnd,
                         wordOffsetsMs = s.wordOffsetsMs,
-                        wordMethod = s.wordMethod
+                        wordMethod = s.wordMethod,
+                        paragraphIndex = s.paragraphIndex
                     )
                 )
             }
@@ -394,7 +411,8 @@ object SyncAlignmentSerializer {
                         // Relative to the sentence, so an M4B offset remap carries them
                         // through untouched.
                         wordOffsetsMs = s.wordOffsetsMs,
-                        wordMethod = s.wordMethod
+                        wordMethod = s.wordMethod,
+                        paragraphIndex = s.paragraphIndex
                     )
                 )
             }
@@ -416,6 +434,9 @@ object SyncAlignmentSerializer {
                     if (seg.wordOffsetsMs.isNotEmpty()) {
                         put("wordOffsetsMs", JSONArray(seg.wordOffsetsMs))
                         put("wordMethod", seg.wordMethod)
+                    }
+                    if (seg.paragraphIndex >= 0) {
+                        put("paragraphIndex", seg.paragraphIndex)
                     }
                 }
             )
@@ -445,7 +466,8 @@ object SyncAlignmentSerializer {
                         endMs = obj.optLong("endMs", 0L),
                         wordOffsetsMs = readWordOffsets(obj.optJSONArray("wordOffsetsMs")),
                         wordMethod = obj.optString("wordMethod", WordSyncMethod.ESTIMATED)
-                            .ifBlank { WordSyncMethod.ESTIMATED }
+                            .ifBlank { WordSyncMethod.ESTIMATED },
+                        paragraphIndex = readParagraphIndex(obj)
                     )
                 }
             } else if (text.startsWith("{")) {
@@ -471,6 +493,16 @@ object SyncAlignmentSerializer {
             out.add(value)
         }
         return out
+    }
+
+    /**
+     * Reads the optional paragraph index. Absent, negative or malformed means "unknown",
+     * which the player treats as "show the active sentence alone", never as paragraph 0.
+     */
+    private fun readParagraphIndex(obj: JSONObject): Int {
+        if (!obj.has("paragraphIndex")) return -1
+        val value = obj.optInt("paragraphIndex", -1)
+        return if (value >= 0) value else -1
     }
 
     /**
