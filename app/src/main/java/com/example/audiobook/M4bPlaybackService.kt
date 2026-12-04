@@ -244,7 +244,11 @@ class M4bPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        MediaButtonReceiver.handleIntent(mediaSession, intent)
+        // One dispatcher for a key-down: the session callback below. Guarded because the
+        // library call has thrown from inside a broadcast before, and a key that cannot
+        // be routed must not take the player down.
+        runCatching { MediaButtonReceiver.handleIntent(mediaSession, intent) }
+            .onFailure { Log.w("M4bPlaybackService", "media key could not be handed to the session", it) }
         val action = intent?.action
         if (action != null && action != ACTION_STOP) {
             startForeground(NOTIFICATION_ID, buildNotification())

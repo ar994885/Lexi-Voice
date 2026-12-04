@@ -149,7 +149,6 @@ private fun buildWindowText(
     glowColor: Color,
     reducedMotion: Boolean
 ): AnnotatedString {
-    val glowBlur = if (reducedMotion) 0.5f else 4f
     return buildAnnotatedString {
         window.pieces.forEachIndexed { pieceIndex, piece ->
             if (pieceIndex > 0) append(' ')
@@ -166,7 +165,7 @@ private fun buildWindowText(
                     upcomingColor = upcomingColor,
                     spokenColor = spokenColor,
                     glowColor = glowColor,
-                    glowBlur = glowBlur
+                    reducedMotion = reducedMotion
                 )
             }
         }
@@ -186,7 +185,7 @@ private fun AnnotatedString.Builder.appendActivePiece(
     upcomingColor: Color,
     spokenColor: Color,
     glowColor: Color,
-    glowBlur: Float
+    reducedMotion: Boolean
 ) {
     val words = WordSegmentation.words(piece.text)
     if (words.isEmpty()) {
@@ -211,9 +210,10 @@ private fun AnnotatedString.Builder.appendActivePiece(
             clockMs >= timing.startMs && clockMs < timing.endMs
 
         val spanStyle = when {
-            speaking -> SpanStyle(
-                color = spokenColor,
-                shadow = Shadow(color = glowColor.copy(alpha = 0.85f), blurRadius = glowBlur)
+            speaking -> wordGlowSpanStyle(
+                glowColor = glowColor,
+                reducedMotion = reducedMotion,
+                color = spokenColor
             )
             started -> SpanStyle(color = spokenColor)
             timing != null -> SpanStyle(color = upcomingColor)
@@ -222,6 +222,29 @@ private fun AnnotatedString.Builder.appendActivePiece(
         withStyle(spanStyle) { append(token) }
     }
 }
+
+/**
+ * The soft accent on the word being spoken.
+ *
+ * One definition, used by the Cover View subtitle box and by Synced Read-Along, so both
+ * surfaces glow the same way instead of drifting into two lookalike treatments. It is a
+ * shadow on the letters — never a fill, never a bar — so the word stays readable and the
+ * layout cannot move.
+ *
+ * [color] stays `Color.Unspecified` where the surrounding text colour should carry
+ * through, and is set explicitly where the box owns the palette.
+ */
+fun wordGlowSpanStyle(
+    glowColor: Color,
+    reducedMotion: Boolean,
+    color: Color = Color.Unspecified
+): SpanStyle = SpanStyle(
+    color = color,
+    shadow = Shadow(
+        color = glowColor.copy(alpha = 0.85f),
+        blurRadius = if (reducedMotion) 0.5f else 4f
+    )
+)
 
 /**
  * True when the user has turned animations off. Read from the system animator scale, the

@@ -156,13 +156,25 @@
                 android:value="Floating quick-access reader and text-to-speech playback overlay controller" />
         </service>
 
-        <receiver
-            android:name="androidx.media.session.MediaButtonReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MEDIA_BUTTON" />
-            </intent-filter>
-        </receiver>
+        <!--
+          Deliberately no androidx.media.session.MediaButtonReceiver here.
+
+          That receiver can only work when the app also declares a *service* that
+          handles android.intent.action.MEDIA_BUTTON (or a MediaBrowserService), which
+          is the service it forwards a key to. LexiVoice has neither and must not add
+          one: its two playback services are internal, and exporting one just to satisfy
+          the receiver would hand other apps a way to drive playback.
+
+          With the receiver declared but no handler service, every press that reached it
+          threw IllegalStateException("Could not find any Service that handles
+          android.intent.action.MEDIA_BUTTON or implements a media browser service.") and
+          Android reported it as "Unable to start receiver
+          androidx.media.session.MediaButtonReceiver" - the crash in the play store
+          reports. Removing it leaves the two MediaSessions as the only route: Android
+          delivers a headset or Bluetooth key to whichever session is active, each player
+          handles it in its own session callback, and a key that arrives with no active
+          session is dropped instead of crashing the app.
+        -->
 
         <!-- Serves the downloaded update APK to the system installer. -->
         <provider

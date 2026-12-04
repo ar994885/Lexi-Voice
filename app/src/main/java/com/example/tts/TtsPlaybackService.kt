@@ -263,20 +263,22 @@ class TtsPlaybackService : Service() {
             isActive = false
         }
         MediaSessionArbiter.register(MediaSessionArbiter.OWNER_TTS) { mediaSession }
-        // Route headset and Bluetooth buttons to this service even while the
-        // session is momentarily inactive. Without a media-button receiver the
-        // button can be delivered to the manifest receiver and go nowhere.
-        mediaSession?.setMediaButtonReceiver(
-            MediaButtonReceiver.buildMediaButtonPendingIntent(
-                this,
-                PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                    PlaybackStateCompat.ACTION_PLAY or
-                    PlaybackStateCompat.ACTION_PAUSE or
-                    PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                    PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                    PlaybackStateCompat.ACTION_STOP
-            )
-        )
+        // No setMediaButtonReceiver() here, on purpose.
+        //
+        // It used to pass a combined action mask (PLAY_PAUSE | PLAY | PAUSE | NEXT |
+        // PREVIOUS | STOP) to MediaButtonReceiver.buildMediaButtonPendingIntent(), which
+        // takes ONE PlaybackStateCompat.ACTION_* value and turns it into a single key
+        // event. A mask produced an unknown key code - and, worse, the helper always
+        // aims its PendingIntent at the manifest MediaButtonReceiver, which cannot
+        // resolve a handler service in this app and threw on every press. Correcting the
+        // mask alone would not have helped: the PendingIntent would still target that
+        // receiver.
+        //
+        // Buttons now take the ordinary route: Android hands the key to this session's
+        // callback (onMediaButtonEvent, below) whenever the session is the active one,
+        // which is the same path the audiobook player already uses successfully. A key
+        // that arrives while neither session is active has no target and is dropped,
+        // which is what "safely ignore" means here.
 
         serviceScope.launch {
             val prefs = (application as LexiVoiceApplication).preferencesRepository.ttsSettings.first()
@@ -310,10 +312,15 @@ class TtsPlaybackService : Service() {
             // use the raw block only when it is not. Running both was a single press
             // pausing and immediately resuming, which reads as a dead button while
             // speech carries on.
+            //
+            // Wrapped because handleIntent() is a library call that has thrown from
+            // inside a broadcast before (the media-button receiver path). A key that
+            // cannot be routed must leave the app running, not take it down.
             @Suppress("DEPRECATION")
             val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
             val sessionOwnsKeys = mediaSession?.isActive == true
-            MediaButtonReceiver.handleIntent(mediaSession, intent)
+            runCatching { MediaButtonReceiver.handleIntent(mediaSession, intent) }
+                .onFailure { Log.w(TAG, "media key could not be handed to the session", it) }
             if (!sessionOwnsKeys &&
                 event != null &&
                 event.action == KeyEvent.ACTION_DOWN &&

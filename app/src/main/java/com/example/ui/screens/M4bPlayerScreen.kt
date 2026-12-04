@@ -38,12 +38,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.withFrameNanos
+import com.example.audiobook.ReadAlongBlock
+import com.example.audiobook.ReadAlongBlockSplitter
+import com.example.audiobook.ReadAlongGlowSource
+import com.example.audiobook.ReadAlongWordMapper
 import com.example.audiobook.SubtitleSentence
 import com.example.audiobook.WordTiming
 import com.example.audiobook.SubtitleWindowCache
 import com.example.audiobook.WordTimingEstimator
 import com.example.ui.components.KaraokeLine
+import com.example.ui.components.rememberReducedMotion
 import com.example.ui.components.rememberSubtitleLineMeasure
+import com.example.ui.components.wordGlowSpanStyle
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -72,6 +78,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -99,12 +106,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -122,6 +136,7 @@ import com.example.audiobook.SyncReconciler
 import com.example.data.prefs.ReaderSettings
 import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
+import com.example.epub.ReaderParagraph
 import com.example.overlay.FloatingOverlayController
 import com.example.tts.SleepTimerMode
 import kotlinx.coroutines.Dispatchers
@@ -355,6 +370,43 @@ fun M4bPlayerScreen(
                 storedOffsets = it.wordOffsetsMs
             )
         }.orEmpty()
+    }
+
+    // The timed sentence Synced Read-Along can paint a word from.
+    //
+    // Segment → reconciled parser sentence, validated against the paragraph text it will
+    // be drawn in. If any hop fails the source is null: the paragraph highlight stays and
+    // no word is painted, because a wrong word is worse than no word. The raw sync
+    // sentence index is never used as a parser index, and no word is ever found by
+    // searching the paragraph for its text.
+    val readAlongGlowSource: ReadAlongGlowSource? = remember(
+        chapterSyncSegments,
+        segmentToSentence,
+        activeKaraokeSegment,
+        karaokeTimings,
+        loadedWebPayload?.paragraphs,
+        playerState.activeSyncSentenceIndex
+    ) {
+        val payload = loadedWebPayload ?: return@remember null
+        val active = activeKaraokeSegment ?: return@remember null
+        if (karaokeTimings.isEmpty()) return@remember null
+        val segmentPos = chapterSyncSegments.indexOfFirst { it.sentenceIndex == active.sentenceIndex }
+        if (segmentPos < 0) return@remember null
+        val parserPos = segmentToSentence.getOrNull(segmentPos) ?: return@remember null
+        if (parserPos < 0) return@remember null
+        val sentence = payload.sentences.getOrNull(parserPos) ?: return@remember null
+        val paragraph = payload.paragraphs.getOrNull(sentence.paragraphIndex) ?: return@remember null
+        if (sentence.startInParagraph < 0) return@remember null
+        if (sentence.endInParagraph > paragraph.text.length) return@remember null
+        if (paragraph.text.substring(sentence.startInParagraph, sentence.endInParagraph) != sentence.text) {
+            return@remember null
+        }
+        ReadAlongGlowSource(
+            paragraphIndex = sentence.paragraphIndex,
+            sentenceStartInParagraph = sentence.startInParagraph,
+            sentenceText = sentence.text,
+            timings = karaokeTimings
+        )
     }
 
     // What the box shows when there is no window to draw: the paragraph text when the
@@ -743,6 +795,10 @@ fun M4bPlayerScreen(
                         payload = payload,
                         playerState = playerState,
                         activeParagraphIndex = activeParagraphIdx,
+                        glowSource = readAlongGlowSource,
+                        // The same clock the Cover View uses; read inside the active
+                        // paragraph only, so a word tick does not recompose the list.
+                        clock = { karaokeClockMs },
                         onSeekToParagraph = { paraIndex ->
                             val targetPara = payload.paragraphs.getOrNull(paraIndex) ?: return@LyricReadAlongView
                             val targetSentenceIdx = targetPara.sentences.firstOrNull()?.globalIndex ?: 0
@@ -1283,10 +1339,19 @@ private fun LyricReadAlongView(
     payload: EpubParser.WebChapterPayload,
     playerState: M4bPlaybackState,
     activeParagraphIndex: Int,
+    glowSource: ReadAlongGlowSource?,
+    clock: () -> Long,
     onSeekToParagraph: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
+    // One glow style for the whole list: the accent is the same for every paragraph, and
+    // reading the system animation setting once beats doing it per item.
+    val reducedMotion = rememberReducedMotion()
+    val glowColor = MaterialTheme.colorScheme.primary
+    val glowStyle = remember(glowColor, reducedMotion) {
+        wordGlowSpanStyle(glowColor = glowColor, reducedMotion = reducedMotion)
+    }
     var selectedPreviewParaIndex by remember(payload.chapterIndex) { mutableStateOf<Int?>(null) }
     var isUserDragging by remember { mutableStateOf(false) }
     var lastUserInteractionMs by remember { mutableLongStateOf(0L) }
@@ -1354,26 +1419,13 @@ private fun LyricReadAlongView(
                         }
                         .testTag("m4b_lyric_paragraph_$idx")
                 ) {
-                    Text(
-                        text = para.text,
-                        fontSize = when {
-                            isActive -> 19.sp
-                            para.isHeading -> 17.sp
-                            else -> 16.sp
-                        },
-                        lineHeight = if (isActive) 29.sp else 25.sp,
-                        fontWeight = when {
-                            isActive || para.isHeading -> FontWeight.SemiBold
-                            else -> FontWeight.Normal
-                        },
-                        color = when {
-                            isActive || isPreviewSelected -> MaterialTheme.colorScheme.onSurface
-                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
-                        },
-                        modifier = Modifier.padding(
-                            horizontal = if (isActive || isPreviewSelected) 14.dp else 6.dp,
-                            vertical = if (isActive || isPreviewSelected) 12.dp else 6.dp
-                        )
+                    ReadAlongParagraphBody(
+                        paragraph = para,
+                        isActive = isActive,
+                        isPreviewSelected = isPreviewSelected,
+                        glowSource = glowSource,
+                        clock = clock,
+                        glowStyle = glowStyle
                     )
                 }
             }
@@ -1543,5 +1595,123 @@ private fun LiveSubtitleContent(
             modifier = Modifier.fillMaxWidth(),
             maxLines = maxLines
         )
+    }
+}
+
+/**
+ * One Synced Read-Along paragraph, drawn as measured blocks.
+ *
+ * A paragraph taller than the screen cannot be read while it scrolls, so it is drawn as
+ * blocks of at most [ReadAlongBlockSplitter.MAX_BLOCK_LINES] rendered lines. The blocks are
+ * views of the same paragraph — same identity, same text, same style, same padding — and
+ * they are recalculated when the text, the available width or the typography changes, never
+ * on a word tick.
+ *
+ * Only the active paragraph reads the clock and carries a word glow; every other paragraph
+ * is plain text, exactly as before. When the spoken word cannot be mapped with certainty
+ * the paragraph keeps its highlight and no word is painted.
+ */
+@Composable
+private fun ReadAlongParagraphBody(
+    paragraph: ReaderParagraph,
+    isActive: Boolean,
+    isPreviewSelected: Boolean,
+    glowSource: ReadAlongGlowSource?,
+    clock: () -> Long,
+    glowStyle: SpanStyle
+) {
+    // The paragraph's own typography, merged onto the ambient style the same way a Text()
+    // with fontSize/lineHeight/weight/color parameters does, so nothing about the text
+    // changes when it is drawn in blocks.
+    val baseStyle = LocalTextStyle.current
+    val textStyle = baseStyle.copy(
+        fontSize = when {
+            isActive -> 19.sp
+            paragraph.isHeading -> 17.sp
+            else -> 16.sp
+        },
+        lineHeight = if (isActive) 29.sp else 25.sp,
+        fontWeight = when {
+            isActive || paragraph.isHeading -> FontWeight.SemiBold
+            else -> FontWeight.Normal
+        },
+        color = when {
+            isActive || isPreviewSelected -> MaterialTheme.colorScheme.onSurface
+            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+        }
+    )
+
+    val glowRange = if (isActive && glowSource != null && glowSource.paragraphIndex == paragraph.index) {
+        ReadAlongWordMapper.wordRange(
+            paragraphText = paragraph.text,
+            sentenceStartInParagraph = glowSource.sentenceStartInParagraph,
+            sentenceText = glowSource.sentenceText,
+            timings = glowSource.timings,
+            clockMs = clock()
+        )
+    } else {
+        null
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = if (isActive || isPreviewSelected) 14.dp else 6.dp,
+                vertical = if (isActive || isPreviewSelected) 12.dp else 6.dp
+            )
+    ) {
+        val contentWidthPx = constraints.maxWidth
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val measureLines = remember(measurer, textStyle, contentWidthPx, density) {
+            { candidate: String ->
+                if (candidate.isEmpty()) {
+                    0
+                } else {
+                    measurer.measure(
+                        text = AnnotatedString(candidate),
+                        style = textStyle,
+                        constraints = Constraints(maxWidth = contentWidthPx.coerceAtLeast(1)),
+                        maxLines = Int.MAX_VALUE
+                    ).lineCount
+                }
+            }
+        }
+        val blocks = remember(paragraph.text, measureLines, textStyle) {
+            ReadAlongBlockSplitter.split(
+                paragraphIndex = paragraph.index,
+                text = paragraph.text,
+                measureLines = measureLines
+            )
+        }
+        Column {
+            blocks.forEach { block ->
+                Text(
+                    text = readAlongAnnotatedText(block, glowRange, glowStyle),
+                    style = textStyle
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One block as drawable text, with the spoken word accented where it falls inside this
+ * block. A word that crosses a block boundary is accented in both blocks, because the
+ * range is clipped to the block rather than dropped.
+ */
+private fun readAlongAnnotatedText(
+    block: ReadAlongBlock,
+    glowRange: IntRange?,
+    glowStyle: SpanStyle
+): AnnotatedString {
+    if (glowRange == null) return AnnotatedString(block.text)
+    val from = maxOf(glowRange.first, block.charStart)
+    val to = minOf(glowRange.last + 1, block.charEnd)
+    if (to <= from) return AnnotatedString(block.text)
+    return buildAnnotatedString {
+        append(block.text)
+        addStyle(glowStyle, from - block.charStart, to - block.charStart)
     }
 }
