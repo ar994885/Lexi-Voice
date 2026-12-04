@@ -148,6 +148,7 @@ class PreferencesRepository(private val context: Context) {
         val TTS_DISABLED_ENGINES = stringSetPreferencesKey("tts_disabled_engines")
 
         val LIBRARY_GRID_VIEW = booleanPreferencesKey("library_grid_view")
+        val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
         val SAVED_EXPORT_FOLDERS = stringPreferencesKey("saved_export_folders_json")
         val PASTE_SCRATCHPAD_TEXT = stringPreferencesKey("paste_scratchpad_text")
@@ -240,6 +241,10 @@ class PreferencesRepository(private val context: Context) {
         )
     }
 
+    val appThemeMode: Flow<AppThemeMode> = context.dataStore.data.map {
+        AppThemeMode.fromStored(it[Keys.APP_THEME_MODE])
+    }
+
     val isGridView: Flow<Boolean> = context.dataStore.data.map { it[Keys.LIBRARY_GRID_VIEW] ?: true }
     val libraryGridColumns: Flow<Int> = context.dataStore.data.map { (it[Keys.LIBRARY_GRID_COLUMNS] ?: 3).coerceIn(2, 5) }
 
@@ -322,6 +327,10 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.TTS_MULTI_VOICE_ENABLED] = updated.multiVoiceEnabled
             prefs[Keys.TTS_DISABLED_ENGINES] = updated.disabledEngines
         }
+    }
+
+    suspend fun setAppThemeMode(mode: AppThemeMode) {
+        context.dataStore.edit { it[Keys.APP_THEME_MODE] = mode.name }
     }
 
     suspend fun setGridView(grid: Boolean) {

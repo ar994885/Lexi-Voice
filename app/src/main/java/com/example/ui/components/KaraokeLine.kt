@@ -54,7 +54,7 @@ fun KaraokeLine(
     val plainColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
     val upcomingColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
     val spokenColor = MaterialTheme.colorScheme.onSurface
-    val glowColor = MaterialTheme.colorScheme.primary
+    val glowColor = rememberWordAccentColor()
     val reducedMotion = rememberReducedMotion()
 
     if (window == null || window.pieces.isEmpty()) {
@@ -213,7 +213,7 @@ private fun AnnotatedString.Builder.appendActivePiece(
             speaking -> wordGlowSpanStyle(
                 glowColor = glowColor,
                 reducedMotion = reducedMotion,
-                color = spokenColor
+                color = glowColor
             )
             started -> SpanStyle(color = spokenColor)
             timing != null -> SpanStyle(color = upcomingColor)
@@ -222,6 +222,20 @@ private fun AnnotatedString.Builder.appendActivePiece(
         withStyle(spanStyle) { append(token) }
     }
 }
+
+/**
+ * The amber the spoken word's letters take.
+ *
+ * `tertiary` is the app's readable amber: the deeper gold (#8C6214) on the light scheme and
+ * the brighter one (#E9B872) on the dark scheme, and the scheme already follows the system
+ * setting. So the word reads as amber in both modes without a second colour table and
+ * without an in-app switch.
+ *
+ * The letters carry the accent; the glow is only the halo around them. On dense body text
+ * a shadow alone is barely visible, which is why the colour does the work.
+ */
+@Composable
+fun rememberWordAccentColor(): Color = MaterialTheme.colorScheme.tertiary
 
 /**
  * The soft accent on the word being spoken.

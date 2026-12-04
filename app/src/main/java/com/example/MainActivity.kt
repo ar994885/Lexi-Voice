@@ -45,6 +45,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +97,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpeakingTextProcessScreen
 import com.example.ui.screens.StudioExportEpubScreen
 import com.example.ui.screens.StudioScreen
+import com.example.data.prefs.AppThemeMode
 import com.example.ui.theme.LexiVoiceTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -226,7 +228,19 @@ class MainActivity : ComponentActivity() {
         handleOverlayIntent(intent)
 
         setContent {
-            LexiVoiceTheme {
+            // The app's colour scheme: the phone's own dark mode unless the user chose one
+            // in Settings. Read here, above the theme, so every screen and the floating
+            // player follow the same choice.
+            val prefsRepo = (application as LexiVoiceApplication).preferencesRepository
+            val themeMode by prefsRepo.appThemeMode.collectAsStateWithLifecycle(
+                initialValue = AppThemeMode.SYSTEM
+            )
+            val darkTheme = when (themeMode) {
+                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+            }
+            LexiVoiceTheme(darkTheme = darkTheme) {
                 LexiVoiceAppRoot(
                     deepLinkFlow = deepLinkFlow,
                     onConsumeDeepLink = { deepLinkFlow.value = null },

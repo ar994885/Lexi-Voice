@@ -48,6 +48,7 @@ import com.example.audiobook.SubtitleWindowCache
 import com.example.audiobook.WordTimingEstimator
 import com.example.ui.components.KaraokeLine
 import com.example.ui.components.rememberReducedMotion
+import com.example.ui.components.rememberWordAccentColor
 import com.example.ui.components.rememberSubtitleLineMeasure
 import com.example.ui.components.wordGlowSpanStyle
 import androidx.compose.foundation.text.KeyboardOptions
@@ -1345,12 +1346,14 @@ private fun LyricReadAlongView(
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
-    // One glow style for the whole list: the accent is the same for every paragraph, and
-    // reading the system animation setting once beats doing it per item.
+    // One word accent for the whole list: the same amber the subtitle box uses, which the
+    // theme already picks from the system setting — deeper on light, brighter on dark. The
+    // letters carry it and the shadow is only the halo, so the spoken word stays visible on
+    // dense body text where a shadow alone barely reads.
     val reducedMotion = rememberReducedMotion()
-    val glowColor = MaterialTheme.colorScheme.primary
-    val glowStyle = remember(glowColor, reducedMotion) {
-        wordGlowSpanStyle(glowColor = glowColor, reducedMotion = reducedMotion)
+    val wordAccent = rememberWordAccentColor()
+    val glowStyle = remember(wordAccent, reducedMotion) {
+        wordGlowSpanStyle(glowColor = wordAccent, reducedMotion = reducedMotion, color = wordAccent)
     }
     var selectedPreviewParaIndex by remember(payload.chapterIndex) { mutableStateOf<Int?>(null) }
     var isUserDragging by remember { mutableStateOf(false) }

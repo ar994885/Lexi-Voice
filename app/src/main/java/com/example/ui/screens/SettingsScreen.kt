@@ -99,6 +99,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
+import com.example.data.prefs.AppThemeMode
 import com.example.data.prefs.FloatingAppearanceMode
 import com.example.data.prefs.FloatingOverlaySettings
 import com.example.data.prefs.ReaderSettings
@@ -180,6 +181,9 @@ fun SettingsScreen(
     )
     val readerSettings by prefsRepo.readerSettings.collectAsStateWithLifecycle(
         initialValue = ReaderSettings()
+    )
+    val appThemeMode by prefsRepo.appThemeMode.collectAsStateWithLifecycle(
+        initialValue = AppThemeMode.SYSTEM
     )
 
     var settingsQuery by remember { mutableStateOf("") }
@@ -668,6 +672,50 @@ fun SettingsScreen(
                     explanation = "The app theme and how the floating player looks.",
                     testTag = "settings_group_appearance"
                 )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column {
+                            Text("Theme", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "System follows the phone's dark mode. Light and dark " +
+                                    "override it for LexiVoice only; a book's own reading theme " +
+                                    "is still chosen inside the book.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = appThemeMode == mode,
+                                    onClick = {
+                                        scope.launch { prefsRepo.setAppThemeMode(mode) }
+                                    },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.testTag(
+                                        "settings_theme_mode_${mode.name.lowercase()}"
+                                    )
+                                )
+                            }
+                        }
+                        Text(
+                            text = appThemeMode.description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             item {
