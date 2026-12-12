@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.view.KeyEvent
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -95,6 +96,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
@@ -102,6 +104,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
+import com.example.attribution.CharacterCastJsonStore
 import com.example.data.repo.WholeBookCastStateHolder
 import com.example.export.ExportChaptersActivity
 import com.example.export.ExportStateHolder
@@ -1570,6 +1573,29 @@ fun ReaderScreen(
             onPromoteCandidate = { viewModel.promoteCastCandidate(it) },
             onIgnoreCandidate = { viewModel.ignoreCastCandidate(it) },
             onCleanupCast = { viewModel.pruneWeakCast() },
+            onExportCast = {
+                val file = CharacterCastJsonStore.snapshotFile(context.filesDir, bookId)
+                if (!file.exists()) {
+                    Toast.makeText(
+                        context,
+                        "No cast snapshot saved yet. Run the whole-book scan first.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file
+                    )
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "Lexi cast snapshot")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share cast JSON"))
+                }
+            },
             onTestVoice = { viewModel.testVoice(it) },
             onDismiss = { showCharacterCastSheet = false }
         )

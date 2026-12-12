@@ -103,6 +103,8 @@ fun CharacterCastSheet(
     onPromoteCandidate: (CastCandidate) -> Unit = {},
     onIgnoreCandidate: (CastCandidate) -> Unit = {},
     onCleanupCast: () -> Unit = {},
+    /** Hands the saved cast snapshot to the share sheet, for offline tuning. */
+    onExportCast: () -> Unit = {},
     onTestVoice: (BookCharacterEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -140,6 +142,12 @@ fun CharacterCastSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                    TextButton(
+                        onClick = onExportCast,
+                        modifier = Modifier.testTag("export_cast_json")
+                    ) {
+                        Text("Share cast JSON", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }

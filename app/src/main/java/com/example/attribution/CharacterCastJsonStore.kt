@@ -14,7 +14,7 @@ class CharacterCastJsonStore(private val baseDir: File) {
     private val castDir: File
         get() = File(baseDir, "character_casts").apply { if (!exists()) mkdirs() }
 
-    private fun fileForBook(bookId: Long): File = File(castDir, "book_${bookId}_character_cast.json")
+    private fun fileForBook(bookId: Long): File = snapshotFile(baseDir, bookId)
 
     private fun scanFileForBook(bookId: Long): File = File(castDir, "book_${bookId}_whole_book_scan.json")
 
@@ -200,5 +200,14 @@ class CharacterCastJsonStore(private val baseDir: File) {
 
     fun clear(bookId: Long) {
         runCatching { fileForBook(bookId).delete() }
+    }
+
+    companion object {
+        /**
+         * The per-book snapshot on disk. Public so the character sheet can hand the file to a
+         * share intent without the repository having to be in the middle of it.
+         */
+        fun snapshotFile(baseDir: File, bookId: Long): File =
+            File(File(baseDir, "character_casts"), "book_${bookId}_character_cast.json")
     }
 }
