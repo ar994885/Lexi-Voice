@@ -157,7 +157,7 @@ class CharacterCastJsonStore(private val baseDir: File) {
         val ignored = (0 until ignoredArr.length()).mapNotNull { idx ->
             ignoredArr.optString(idx, "").trim().takeIf { it.isNotEmpty() }
         }
-        CharacterCast(
+        return CharacterCast(
             bookId = bookId,
             narrativeConfig = narrativeConfig,
             characters = chars,
