@@ -1,0 +1,332 @@
+diff --git a/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt b/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
+index 06f9460..1ad424e 100644
+--- a/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
++++ b/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
+@@ -102,56 +102,67 @@ class CharacterCastJsonStore(private val baseDir: File) {
+     fun load(bookId: Long): CharacterCast {
+         val file = fileForBook(bookId)
+         if (!file.exists()) return CharacterCast(bookId = bookId)
+-        return runCatching {
+-            val root = JSONObject(file.readText(Charsets.UTF_8))
+-            val cfgObj = root.optJSONObject("narrativeConfig")
+-            val narrativeConfig = if (cfgObj != null) {
+-                CastNarrativeConfig(
+-                    narratorGender = runCatching {
+-                        Gender.valueOf(cfgObj.optString("narratorGender", "NEUTRAL"))
+-                    }.getOrDefault(Gender.NEUTRAL),
+-                    firstPersonProtagonistName = cfgObj.optString("firstPersonProtagonistName", "").trim(),
+-                    firstPersonProtagonistGender = runCatching {
+-                        Gender.valueOf(cfgObj.optString("firstPersonProtagonistGender", "NEUTRAL"))
+-                    }.getOrDefault(Gender.NEUTRAL)
+-                )
+-            } else {
+-                CastNarrativeConfig()
+-            }
++        return runCatching { parseSnapshot(file.readText(Charsets.UTF_8), bookId) }
++            .getOrNull()
++            ?: CharacterCast(bookId = bookId)
++    }
+ 
+-            val arr = root.optJSONArray("characters") ?: JSONArray()
+-            val chars = (0 until arr.length()).mapNotNull { idx ->
+-                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+-                val name = o.optString("canonicalName", "").trim()
+-                if (name.isEmpty()) return@mapNotNull null
+-                val aliasesArr = o.optJSONArray("aliases") ?: JSONArray()
+-                val aliases = (0 until aliasesArr.length()).mapNotNull { aIdx ->
+-                    aliasesArr.optString(aIdx, "").trim().takeIf { it.isNotEmpty() }
+-                }
+-                CharacterProfile(
+-                    canonicalName = name,
+-                    aliases = aliases,
+-                    gender = runCatching { Gender.valueOf(o.optString("gender", "NEUTRAL")) }.getOrDefault(Gender.NEUTRAL),
+-                    confidence = o.optDouble("confidence", 0.5).toFloat().coerceIn(0f, 1f),
+-                    mentionCount = o.optInt("mentionCount", 0).coerceAtLeast(0),
+-                    archetype = o.optString("archetype", ""),
+-                    assignedVoiceId = o.optString("assignedVoiceId", ""),
+-                    assignedEnginePackage = o.optString("assignedEnginePackage", ""),
+-                    assignedLocaleTag = o.optString("assignedLocaleTag", ""),
+-                    colorHex = o.optString("colorHex", "#C96528")
+-                )
+-            }
+-            val ignoredArr = root.optJSONArray("ignoredNames") ?: JSONArray()
+-            val ignored = (0 until ignoredArr.length()).mapNotNull { idx ->
+-                ignoredArr.optString(idx, "").trim().takeIf { it.isNotEmpty() }
++    /**
++     * Reads a snapshot written by [saveStrict].
++     *
++     * The `bookId` recorded inside the file is ignored on purpose: an imported cast is applied to
++     * whichever book is open, so a cast exported from one device can seed the same book on another.
++     * Throws on malformed JSON; callers that are guessing (an import) should wrap it in runCatching.
++     */
++    fun parseSnapshot(json: String, bookId: Long): CharacterCast {
++        val root = JSONObject(json)
++        val cfgObj = root.optJSONObject("narrativeConfig")
++        val narrativeConfig = if (cfgObj != null) {
++            CastNarrativeConfig(
++                narratorGender = runCatching {
++                    Gender.valueOf(cfgObj.optString("narratorGender", "NEUTRAL"))
++                }.getOrDefault(Gender.NEUTRAL),
++                firstPersonProtagonistName = cfgObj.optString("firstPersonProtagonistName", "").trim(),
++                firstPersonProtagonistGender = runCatching {
++                    Gender.valueOf(cfgObj.optString("firstPersonProtagonistGender", "NEUTRAL"))
++                }.getOrDefault(Gender.NEUTRAL)
++            )
++        } else {
++            CastNarrativeConfig()
++        }
++
++        val arr = root.optJSONArray("characters") ?: JSONArray()
++        val chars = (0 until arr.length()).mapNotNull { idx ->
++            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
++            val name = o.optString("canonicalName", "").trim()
++            if (name.isEmpty()) return@mapNotNull null
++            val aliasesArr = o.optJSONArray("aliases") ?: JSONArray()
++            val aliases = (0 until aliasesArr.length()).mapNotNull { aIdx ->
++                aliasesArr.optString(aIdx, "").trim().takeIf { it.isNotEmpty() }
+             }
+-            CharacterCast(
+-                bookId = bookId,
+-                narrativeConfig = narrativeConfig,
+-                characters = chars,
+-                ignoredNames = ignored
++            CharacterProfile(
++                canonicalName = name,
++                aliases = aliases,
++                gender = runCatching { Gender.valueOf(o.optString("gender", "NEUTRAL")) }.getOrDefault(Gender.NEUTRAL),
++                confidence = o.optDouble("confidence", 0.5).toFloat().coerceIn(0f, 1f),
++                mentionCount = o.optInt("mentionCount", 0).coerceAtLeast(0),
++                archetype = o.optString("archetype", ""),
++                assignedVoiceId = o.optString("assignedVoiceId", ""),
++                assignedEnginePackage = o.optString("assignedEnginePackage", ""),
++                assignedLocaleTag = o.optString("assignedLocaleTag", ""),
++                colorHex = o.optString("colorHex", "#C96528")
+             )
+-        }.getOrDefault(CharacterCast(bookId = bookId))
++        }
++        val ignoredArr = root.optJSONArray("ignoredNames") ?: JSONArray()
++        val ignored = (0 until ignoredArr.length()).mapNotNull { idx ->
++            ignoredArr.optString(idx, "").trim().takeIf { it.isNotEmpty() }
++        }
++        CharacterCast(
++            bookId = bookId,
++            narrativeConfig = narrativeConfig,
++            characters = chars,
++            ignoredNames = ignored
++        )
+     }
+ 
+     /** Best effort: a failed write is ignored. */
+diff --git a/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt b/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
+index d7767c7..05de8e7 100644
+--- a/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
++++ b/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
+@@ -875,6 +875,89 @@ class CharacterVoiceRepository(
+         entity.copy(id = id)
+     }
+ 
++    /**
++     * Merges a `character_cast.json` snapshot into this book's cast.
++     *
++     * Additive and non-destructive on purpose: a row the reader edited by hand
++     * ([BookCharacterEntity.isUserCustomized]) is never touched, an existing row keeps the aliases
++     * it already had, and a voice that was allocated on another device is kept only when that
++     * engine is installed here — otherwise the row is left for auto-assign to fill.
++     */
++    suspend fun importCastSnapshot(bookId: Long, json: String): CastImportResult =
++        withContext(Dispatchers.IO) {
++            val store = jsonStore
++                ?: return@withContext CastImportResult(0, 0, 0, "Cast storage is unavailable")
++            val parsed = runCatching { store.parseSnapshot(json, bookId) }.getOrNull()
++                ?: return@withContext CastImportResult(0, 0, 0, "That file is not a cast snapshot")
++
++            val existing = dao.getCharactersForBook(bookId)
++                .associateBy { it.canonicalName.trim().lowercase(Locale.ROOT) }
++            val installed = runCatching {
++                context?.packageManager?.getInstalledPackages(0)
++                    ?.map { it.packageName }
++                    ?.toSet()
++                    .orEmpty()
++            }.getOrDefault(emptySet())
++
++            var added = 0
++            var updated = 0
++            var skipped = 0
++            for (profile in parsed.characters) {
++                val name = profile.canonicalName.trim()
++                if (name.isEmpty()) continue
++                if (name.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) {
++                    skipped++
++                    continue
++                }
++                val engineInstalled = profile.assignedEnginePackage.isNotEmpty() &&
++                    profile.assignedEnginePackage in installed
++                val row = existing[name.lowercase(Locale.ROOT)]
++                if (row == null) {
++                    dao.upsertCharacter(
++                        BookCharacterEntity(
++                            bookId = bookId,
++                            canonicalName = name,
++                            aliasesJson = JSONArray(profile.aliases).toString(),
++                            gender = profile.gender.name,
++                            archetype = profile.archetype,
++                            colorHex = profile.colorHex.ifBlank {
++                                CharacterVoiceCatalog.pickColorHex(added, isNarrator = false)
++                            },
++                            localVoiceName = if (engineInstalled) profile.assignedVoiceId else "",
++                            localEnginePackage = if (engineInstalled) profile.assignedEnginePackage else "",
++                            localLocaleTag = if (engineInstalled) profile.assignedLocaleTag else "",
++                            confidence = profile.confidence,
++                            mentionCount = profile.mentionCount
++                        )
++                    )
++                    added++
++                } else {
++                    if (row.isUserCustomized) {
++                        skipped++
++                        continue
++                    }
++                    val mergedAliases = (parseAliasesJson(row.aliasesJson) + profile.aliases)
++                        .distinctBy { it.lowercase(Locale.ROOT) }
++                    dao.upsertCharacter(
++                        row.copy(
++                            aliasesJson = JSONArray(mergedAliases).toString(),
++                            gender = if (profile.gender != Gender.NEUTRAL) profile.gender.name else row.gender,
++                            archetype = profile.archetype.ifBlank { row.archetype },
++                            colorHex = profile.colorHex.ifBlank { row.colorHex },
++                            confidence = profile.confidence,
++                            mentionCount = maxOf(row.mentionCount, profile.mentionCount),
++                            localVoiceName = if (engineInstalled) profile.assignedVoiceId else row.localVoiceName,
++                            localEnginePackage = if (engineInstalled) profile.assignedEnginePackage else row.localEnginePackage,
++                            localLocaleTag = if (engineInstalled) profile.assignedLocaleTag else row.localLocaleTag
++                        )
++                    )
++                    updated++
++                }
++            }
++            if (added + updated > 0) syncJsonSnapshotFromRoom(bookId)
++            CastImportResult(added, updated, skipped, "")
++        }
++
+     suspend fun deleteCharacter(character: BookCharacterEntity) = withContext(Dispatchers.IO) {
+         if (character.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) return@withContext
+         dao.deleteCharacter(character.id)
+@@ -1046,3 +1129,17 @@ class CharacterVoiceRepository(
+         return digest.digest().joinToString("") { "%02x".format(it) }.take(32)
+     }
+ }
++
++/** What one cast import did, and the sentence to show the reader when it went wrong. */
++data class CastImportResult(
++    val added: Int,
++    val updated: Int,
++    val skipped: Int,
++    val error: String = ""
++) {
++    fun describe(): String = when {
++        error.isNotBlank() -> error
++        added == 0 && updated == 0 -> "Nothing to import: every character was already here or kept by hand."
++        else -> "Imported $added new, updated $updated" + if (skipped > 0) ", skipped $skipped." else "."
++    }
++}
+diff --git a/app/src/main/java/com/example/ui/ReaderViewModel.kt b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+index 5607603..efae51f 100644
+--- a/app/src/main/java/com/example/ui/ReaderViewModel.kt
++++ b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+@@ -1042,6 +1042,30 @@ customFontName = fontNameWithoutExt
+         }
+     }
+ 
++    /**
++     * Applies a cast snapshot the reader picked from storage to the open book.
++     *
++     * The file is read and merged off the main thread; [onResult] runs on the main dispatcher with
++     * the sentence to show, which is either the counts or what was wrong with the file.
++     */
++    fun importCastSnapshot(uri: Uri, onResult: (String) -> Unit) {
++        val bookId = _uiState.value.book?.id ?: return
++        viewModelScope.launch {
++            val json = runCatching {
++                app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
++            }.getOrNull()
++            if (json.isNullOrBlank()) {
++                onResult("Could not read that file.")
++                return@launch
++            }
++            val result = app.characterVoiceRepository.importCastSnapshot(bookId, json)
++            if (result.error.isBlank()) {
++                TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
++            }
++            onResult(result.describe())
++        }
++    }
++
+     /** Drops auto-detected characters that never speak; manual ones and their voices stay. */
+     fun pruneWeakCast() {
+         val bookId = _uiState.value.book?.id ?: return
+diff --git a/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt b/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
+index a8d3ae7..cf1a1dc 100644
+--- a/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
++++ b/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
+@@ -105,6 +105,8 @@ fun CharacterCastSheet(
+     onCleanupCast: () -> Unit = {},
+     /** Hands the saved cast snapshot to the share sheet, for offline tuning. */
+     onExportCast: () -> Unit = {},
++    /** Merges a cast snapshot the reader picked from storage into this book. */
++    onImportCast: () -> Unit = {},
+     onTestVoice: (BookCharacterEntity) -> Unit,
+     onDismiss: () -> Unit
+ ) {
+@@ -143,11 +145,19 @@ fun CharacterCastSheet(
+                             overflow = TextOverflow.Ellipsis
+                         )
+                     }
+-                    TextButton(
+-                        onClick = onExportCast,
+-                        modifier = Modifier.testTag("export_cast_json")
+-                    ) {
+-                        Text("Share cast JSON", style = MaterialTheme.typography.labelMedium)
++                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
++                        TextButton(
++                            onClick = onExportCast,
++                            modifier = Modifier.testTag("export_cast_json")
++                        ) {
++                            Text("Share cast JSON", style = MaterialTheme.typography.labelMedium)
++                        }
++                        TextButton(
++                            onClick = onImportCast,
++                            modifier = Modifier.testTag("import_cast_json")
++                        ) {
++                            Text("Import cast JSON", style = MaterialTheme.typography.labelMedium)
++                        }
+                     }
+                 }
+             }
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index ba71f00..51ce7bd 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -217,6 +217,15 @@ fun ReaderScreen(
+     var noteImageBase64 by remember { mutableStateOf("") }
+     var showCustomCssDialog by remember { mutableStateOf(false) }
+     var showCustomThemeDialog by remember { mutableStateOf(false) }
++    val castImportLauncher = rememberLauncherForActivityResult(
++        contract = ActivityResultContracts.OpenDocument()
++    ) { uri ->
++        if (uri != null) {
++            viewModel.importCastSnapshot(uri) { message ->
++                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
++            }
++        }
++    }
+     val fontPickerLauncher = rememberLauncherForActivityResult(
+         contract = ActivityResultContracts.OpenDocument()
+     ) { uri ->
+@@ -1596,6 +1605,7 @@ fun ReaderScreen(
+                     context.startActivity(Intent.createChooser(send, "Share cast JSON"))
+                 }
+             },
++            onImportCast = { castImportLauncher.launch(arrayOf("*/*")) },
+             onTestVoice = { viewModel.testVoice(it) },
+             onDismiss = { showCharacterCastSheet = false }
+         )

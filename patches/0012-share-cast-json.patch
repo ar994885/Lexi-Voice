@@ -1,0 +1,122 @@
+diff --git a/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt b/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
+index e0870e8..06f9460 100644
+--- a/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
++++ b/app/src/main/java/com/example/attribution/CharacterCastJsonStore.kt
+@@ -14,7 +14,7 @@ class CharacterCastJsonStore(private val baseDir: File) {
+     private val castDir: File
+         get() = File(baseDir, "character_casts").apply { if (!exists()) mkdirs() }
+ 
+-    private fun fileForBook(bookId: Long): File = File(castDir, "book_${bookId}_character_cast.json")
++    private fun fileForBook(bookId: Long): File = snapshotFile(baseDir, bookId)
+ 
+     private fun scanFileForBook(bookId: Long): File = File(castDir, "book_${bookId}_whole_book_scan.json")
+ 
+@@ -201,4 +201,13 @@ class CharacterCastJsonStore(private val baseDir: File) {
+     fun clear(bookId: Long) {
+         runCatching { fileForBook(bookId).delete() }
+     }
++
++    companion object {
++        /**
++         * The per-book snapshot on disk. Public so the character sheet can hand the file to a
++         * share intent without the repository having to be in the middle of it.
++         */
++        fun snapshotFile(baseDir: File, bookId: Long): File =
++            File(File(baseDir, "character_casts"), "book_${bookId}_character_cast.json")
++    }
+ }
+diff --git a/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt b/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
+index c17804d..a8d3ae7 100644
+--- a/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
++++ b/app/src/main/java/com/example/ui/components/CharacterCastSheet.kt
+@@ -103,6 +103,8 @@ fun CharacterCastSheet(
+     onPromoteCandidate: (CastCandidate) -> Unit = {},
+     onIgnoreCandidate: (CastCandidate) -> Unit = {},
+     onCleanupCast: () -> Unit = {},
++    /** Hands the saved cast snapshot to the share sheet, for offline tuning. */
++    onExportCast: () -> Unit = {},
+     onTestVoice: (BookCharacterEntity) -> Unit,
+     onDismiss: () -> Unit
+ ) {
+@@ -141,6 +143,12 @@ fun CharacterCastSheet(
+                             overflow = TextOverflow.Ellipsis
+                         )
+                     }
++                    TextButton(
++                        onClick = onExportCast,
++                        modifier = Modifier.testTag("export_cast_json")
++                    ) {
++                        Text("Share cast JSON", style = MaterialTheme.typography.labelMedium)
++                    }
+                 }
+             }
+ 
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index 15da07b..ba71f00 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -7,6 +7,7 @@ import android.content.Intent
+ import android.net.Uri
+ import android.view.KeyEvent
+ import android.view.WindowManager
++import android.widget.Toast
+ import androidx.activity.compose.BackHandler
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+@@ -95,6 +96,7 @@ import androidx.compose.ui.unit.IntOffset
+ import androidx.compose.ui.unit.IntSize
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
++import androidx.core.content.FileProvider
+ import androidx.core.view.WindowInsetsCompat
+ import androidx.core.view.WindowInsetsControllerCompat
+ import androidx.lifecycle.Lifecycle
+@@ -102,6 +104,7 @@ import androidx.lifecycle.LifecycleEventObserver
+ import androidx.lifecycle.compose.LocalLifecycleOwner
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.example.LexiVoiceApplication
++import com.example.attribution.CharacterCastJsonStore
+ import com.example.data.repo.WholeBookCastStateHolder
+ import com.example.export.ExportChaptersActivity
+ import com.example.export.ExportStateHolder
+@@ -1570,6 +1573,29 @@ fun ReaderScreen(
+             onPromoteCandidate = { viewModel.promoteCastCandidate(it) },
+             onIgnoreCandidate = { viewModel.ignoreCastCandidate(it) },
+             onCleanupCast = { viewModel.pruneWeakCast() },
++            onExportCast = {
++                val file = CharacterCastJsonStore.snapshotFile(context.filesDir, bookId)
++                if (!file.exists()) {
++                    Toast.makeText(
++                        context,
++                        "No cast snapshot saved yet. Run the whole-book scan first.",
++                        Toast.LENGTH_LONG
++                    ).show()
++                } else {
++                    val uri = FileProvider.getUriForFile(
++                        context,
++                        "${context.packageName}.fileprovider",
++                        file
++                    )
++                    val send = Intent(Intent.ACTION_SEND).apply {
++                        type = "application/json"
++                        putExtra(Intent.EXTRA_STREAM, uri)
++                        putExtra(Intent.EXTRA_SUBJECT, "Lexi cast snapshot")
++                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++                    }
++                    context.startActivity(Intent.createChooser(send, "Share cast JSON"))
++                }
++            },
+             onTestVoice = { viewModel.testVoice(it) },
+             onDismiss = { showCharacterCastSheet = false }
+         )
+diff --git a/app/src/main/res/xml/update_file_paths.xml b/app/src/main/res/xml/update_file_paths.xml
+index c9cc257..d99fb9e 100644
+--- a/app/src/main/res/xml/update_file_paths.xml
++++ b/app/src/main/res/xml/update_file_paths.xml
+@@ -1,4 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <paths>
+     <cache-path name="updates" path="updates/" />
++    <!-- Cast snapshots, so the character sheet can share one without copying it. -->
++    <files-path name="character_casts" path="character_casts/" />
+ </paths>
