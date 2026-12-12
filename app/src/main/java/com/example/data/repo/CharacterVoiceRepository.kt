@@ -875,6 +875,89 @@ class CharacterVoiceRepository(
         entity.copy(id = id)
     }
 
+    /**
+     * Merges a `character_cast.json` snapshot into this book's cast.
+     *
+     * Additive and non-destructive on purpose: a row the reader edited by hand
+     * ([BookCharacterEntity.isUserCustomized]) is never touched, an existing row keeps the aliases
+     * it already had, and a voice that was allocated on another device is kept only when that
+     * engine is installed here — otherwise the row is left for auto-assign to fill.
+     */
+    suspend fun importCastSnapshot(bookId: Long, json: String): CastImportResult =
+        withContext(Dispatchers.IO) {
+            val store = jsonStore
+                ?: return@withContext CastImportResult(0, 0, 0, "Cast storage is unavailable")
+            val parsed = runCatching { store.parseSnapshot(json, bookId) }.getOrNull()
+                ?: return@withContext CastImportResult(0, 0, 0, "That file is not a cast snapshot")
+
+            val existing = dao.getCharactersForBook(bookId)
+                .associateBy { it.canonicalName.trim().lowercase(Locale.ROOT) }
+            val installed = runCatching {
+                context?.packageManager?.getInstalledPackages(0)
+                    ?.map { it.packageName }
+                    ?.toSet()
+                    .orEmpty()
+            }.getOrDefault(emptySet())
+
+            var added = 0
+            var updated = 0
+            var skipped = 0
+            for (profile in parsed.characters) {
+                val name = profile.canonicalName.trim()
+                if (name.isEmpty()) continue
+                if (name.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) {
+                    skipped++
+                    continue
+                }
+                val engineInstalled = profile.assignedEnginePackage.isNotEmpty() &&
+                    profile.assignedEnginePackage in installed
+                val row = existing[name.lowercase(Locale.ROOT)]
+                if (row == null) {
+                    dao.upsertCharacter(
+                        BookCharacterEntity(
+                            bookId = bookId,
+                            canonicalName = name,
+                            aliasesJson = JSONArray(profile.aliases).toString(),
+                            gender = profile.gender.name,
+                            archetype = profile.archetype,
+                            colorHex = profile.colorHex.ifBlank {
+                                CharacterVoiceCatalog.pickColorHex(added, isNarrator = false)
+                            },
+                            localVoiceName = if (engineInstalled) profile.assignedVoiceId else "",
+                            localEnginePackage = if (engineInstalled) profile.assignedEnginePackage else "",
+                            localLocaleTag = if (engineInstalled) profile.assignedLocaleTag else "",
+                            confidence = profile.confidence,
+                            mentionCount = profile.mentionCount
+                        )
+                    )
+                    added++
+                } else {
+                    if (row.isUserCustomized) {
+                        skipped++
+                        continue
+                    }
+                    val mergedAliases = (parseAliasesJson(row.aliasesJson) + profile.aliases)
+                        .distinctBy { it.lowercase(Locale.ROOT) }
+                    dao.upsertCharacter(
+                        row.copy(
+                            aliasesJson = JSONArray(mergedAliases).toString(),
+                            gender = if (profile.gender != Gender.NEUTRAL) profile.gender.name else row.gender,
+                            archetype = profile.archetype.ifBlank { row.archetype },
+                            colorHex = profile.colorHex.ifBlank { row.colorHex },
+                            confidence = profile.confidence,
+                            mentionCount = maxOf(row.mentionCount, profile.mentionCount),
+                            localVoiceName = if (engineInstalled) profile.assignedVoiceId else row.localVoiceName,
+                            localEnginePackage = if (engineInstalled) profile.assignedEnginePackage else row.localEnginePackage,
+                            localLocaleTag = if (engineInstalled) profile.assignedLocaleTag else row.localLocaleTag
+                        )
+                    )
+                    updated++
+                }
+            }
+            if (added + updated > 0) syncJsonSnapshotFromRoom(bookId)
+            CastImportResult(added, updated, skipped, "")
+        }
+
     suspend fun deleteCharacter(character: BookCharacterEntity) = withContext(Dispatchers.IO) {
         if (character.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) return@withContext
         dao.deleteCharacter(character.id)
@@ -1044,5 +1127,19 @@ class CharacterVoiceRepository(
             digest.update('\n'.code.toByte())
         }
         return digest.digest().joinToString("") { "%02x".format(it) }.take(32)
+    }
+}
+
+/** What one cast import did, and the sentence to show the reader when it went wrong. */
+data class CastImportResult(
+    val added: Int,
+    val updated: Int,
+    val skipped: Int,
+    val error: String = ""
+) {
+    fun describe(): String = when {
+        error.isNotBlank() -> error
+        added == 0 && updated == 0 -> "Nothing to import: every character was already here or kept by hand."
+        else -> "Imported $added new, updated $updated" + if (skipped > 0) ", skipped $skipped." else "."
     }
 }

@@ -105,6 +105,8 @@ fun CharacterCastSheet(
     onCleanupCast: () -> Unit = {},
     /** Hands the saved cast snapshot to the share sheet, for offline tuning. */
     onExportCast: () -> Unit = {},
+    /** Merges a cast snapshot the reader picked from storage into this book. */
+    onImportCast: () -> Unit = {},
     onTestVoice: (BookCharacterEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -143,11 +145,19 @@ fun CharacterCastSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(
-                        onClick = onExportCast,
-                        modifier = Modifier.testTag("export_cast_json")
-                    ) {
-                        Text("Share cast JSON", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = onExportCast,
+                            modifier = Modifier.testTag("export_cast_json")
+                        ) {
+                            Text("Share cast JSON", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = onImportCast,
+                            modifier = Modifier.testTag("import_cast_json")
+                        ) {
+                            Text("Import cast JSON", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }

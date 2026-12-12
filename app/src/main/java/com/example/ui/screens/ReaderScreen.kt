@@ -217,6 +217,15 @@ fun ReaderScreen(
     var noteImageBase64 by remember { mutableStateOf("") }
     var showCustomCssDialog by remember { mutableStateOf(false) }
     var showCustomThemeDialog by remember { mutableStateOf(false) }
+    val castImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importCastSnapshot(uri) { message ->
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -1596,6 +1605,7 @@ fun ReaderScreen(
                     context.startActivity(Intent.createChooser(send, "Share cast JSON"))
                 }
             },
+            onImportCast = { castImportLauncher.launch(arrayOf("*/*")) },
             onTestVoice = { viewModel.testVoice(it) },
             onDismiss = { showCharacterCastSheet = false }
         )

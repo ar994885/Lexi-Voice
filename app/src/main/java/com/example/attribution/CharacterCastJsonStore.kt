@@ -102,56 +102,67 @@ class CharacterCastJsonStore(private val baseDir: File) {
     fun load(bookId: Long): CharacterCast {
         val file = fileForBook(bookId)
         if (!file.exists()) return CharacterCast(bookId = bookId)
-        return runCatching {
-            val root = JSONObject(file.readText(Charsets.UTF_8))
-            val cfgObj = root.optJSONObject("narrativeConfig")
-            val narrativeConfig = if (cfgObj != null) {
-                CastNarrativeConfig(
-                    narratorGender = runCatching {
-                        Gender.valueOf(cfgObj.optString("narratorGender", "NEUTRAL"))
-                    }.getOrDefault(Gender.NEUTRAL),
-                    firstPersonProtagonistName = cfgObj.optString("firstPersonProtagonistName", "").trim(),
-                    firstPersonProtagonistGender = runCatching {
-                        Gender.valueOf(cfgObj.optString("firstPersonProtagonistGender", "NEUTRAL"))
-                    }.getOrDefault(Gender.NEUTRAL)
-                )
-            } else {
-                CastNarrativeConfig()
-            }
+        return runCatching { parseSnapshot(file.readText(Charsets.UTF_8), bookId) }
+            .getOrNull()
+            ?: CharacterCast(bookId = bookId)
+    }
 
-            val arr = root.optJSONArray("characters") ?: JSONArray()
-            val chars = (0 until arr.length()).mapNotNull { idx ->
-                val o = arr.optJSONObject(idx) ?: return@mapNotNull null
-                val name = o.optString("canonicalName", "").trim()
-                if (name.isEmpty()) return@mapNotNull null
-                val aliasesArr = o.optJSONArray("aliases") ?: JSONArray()
-                val aliases = (0 until aliasesArr.length()).mapNotNull { aIdx ->
-                    aliasesArr.optString(aIdx, "").trim().takeIf { it.isNotEmpty() }
-                }
-                CharacterProfile(
-                    canonicalName = name,
-                    aliases = aliases,
-                    gender = runCatching { Gender.valueOf(o.optString("gender", "NEUTRAL")) }.getOrDefault(Gender.NEUTRAL),
-                    confidence = o.optDouble("confidence", 0.5).toFloat().coerceIn(0f, 1f),
-                    mentionCount = o.optInt("mentionCount", 0).coerceAtLeast(0),
-                    archetype = o.optString("archetype", ""),
-                    assignedVoiceId = o.optString("assignedVoiceId", ""),
-                    assignedEnginePackage = o.optString("assignedEnginePackage", ""),
-                    assignedLocaleTag = o.optString("assignedLocaleTag", ""),
-                    colorHex = o.optString("colorHex", "#C96528")
-                )
-            }
-            val ignoredArr = root.optJSONArray("ignoredNames") ?: JSONArray()
-            val ignored = (0 until ignoredArr.length()).mapNotNull { idx ->
-                ignoredArr.optString(idx, "").trim().takeIf { it.isNotEmpty() }
-            }
-            CharacterCast(
-                bookId = bookId,
-                narrativeConfig = narrativeConfig,
-                characters = chars,
-                ignoredNames = ignored
+    /**
+     * Reads a snapshot written by [saveStrict].
+     *
+     * The `bookId` recorded inside the file is ignored on purpose: an imported cast is applied to
+     * whichever book is open, so a cast exported from one device can seed the same book on another.
+     * Throws on malformed JSON; callers that are guessing (an import) should wrap it in runCatching.
+     */
+    fun parseSnapshot(json: String, bookId: Long): CharacterCast {
+        val root = JSONObject(json)
+        val cfgObj = root.optJSONObject("narrativeConfig")
+        val narrativeConfig = if (cfgObj != null) {
+            CastNarrativeConfig(
+                narratorGender = runCatching {
+                    Gender.valueOf(cfgObj.optString("narratorGender", "NEUTRAL"))
+                }.getOrDefault(Gender.NEUTRAL),
+                firstPersonProtagonistName = cfgObj.optString("firstPersonProtagonistName", "").trim(),
+                firstPersonProtagonistGender = runCatching {
+                    Gender.valueOf(cfgObj.optString("firstPersonProtagonistGender", "NEUTRAL"))
+                }.getOrDefault(Gender.NEUTRAL)
             )
-        }.getOrDefault(CharacterCast(bookId = bookId))
+        } else {
+            CastNarrativeConfig()
+        }
+
+        val arr = root.optJSONArray("characters") ?: JSONArray()
+        val chars = (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val name = o.optString("canonicalName", "").trim()
+            if (name.isEmpty()) return@mapNotNull null
+            val aliasesArr = o.optJSONArray("aliases") ?: JSONArray()
+            val aliases = (0 until aliasesArr.length()).mapNotNull { aIdx ->
+                aliasesArr.optString(aIdx, "").trim().takeIf { it.isNotEmpty() }
+            }
+            CharacterProfile(
+                canonicalName = name,
+                aliases = aliases,
+                gender = runCatching { Gender.valueOf(o.optString("gender", "NEUTRAL")) }.getOrDefault(Gender.NEUTRAL),
+                confidence = o.optDouble("confidence", 0.5).toFloat().coerceIn(0f, 1f),
+                mentionCount = o.optInt("mentionCount", 0).coerceAtLeast(0),
+                archetype = o.optString("archetype", ""),
+                assignedVoiceId = o.optString("assignedVoiceId", ""),
+                assignedEnginePackage = o.optString("assignedEnginePackage", ""),
+                assignedLocaleTag = o.optString("assignedLocaleTag", ""),
+                colorHex = o.optString("colorHex", "#C96528")
+            )
+        }
+        val ignoredArr = root.optJSONArray("ignoredNames") ?: JSONArray()
+        val ignored = (0 until ignoredArr.length()).mapNotNull { idx ->
+            ignoredArr.optString(idx, "").trim().takeIf { it.isNotEmpty() }
+        }
+        CharacterCast(
+            bookId = bookId,
+            narrativeConfig = narrativeConfig,
+            characters = chars,
+            ignoredNames = ignored
+        )
     }
 
     /** Best effort: a failed write is ignored. */

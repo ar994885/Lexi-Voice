@@ -1042,6 +1042,30 @@ customFontName = fontNameWithoutExt
         }
     }
 
+    /**
+     * Applies a cast snapshot the reader picked from storage to the open book.
+     *
+     * The file is read and merged off the main thread; [onResult] runs on the main dispatcher with
+     * the sentence to show, which is either the counts or what was wrong with the file.
+     */
+    fun importCastSnapshot(uri: Uri, onResult: (String) -> Unit) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val json = runCatching {
+                app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+            if (json.isNullOrBlank()) {
+                onResult("Could not read that file.")
+                return@launch
+            }
+            val result = app.characterVoiceRepository.importCastSnapshot(bookId, json)
+            if (result.error.isBlank()) {
+                TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+            }
+            onResult(result.describe())
+        }
+    }
+
     /** Drops auto-detected characters that never speak; manual ones and their voices stay. */
     fun pruneWeakCast() {
         val bookId = _uiState.value.book?.id ?: return
