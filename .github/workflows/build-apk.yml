@@ -46,6 +46,11 @@ on:
         required: false
         default: ''
         type: string
+      version_code:
+        description: 'versionCode override. Leave blank for 200 + run number.'
+        required: false
+        default: ''
+        type: string
       release_type:
         description: 'Publish as a normal release or as a pre-release'
         required: true
@@ -125,16 +130,31 @@ jobs:
         id: meta
         env:
           TAG_INPUT: ${{ inputs.tag }}
+          VERSION_CODE_INPUT: ${{ inputs.version_code }}
           APK_TYPE: ${{ inputs.apk_type }}
           RELEASE_TYPE: ${{ inputs.release_type }}
         run: |
           set -euo pipefail
 
           # The versionCode is the install counter, not part of the tag. GitHub's
-          # run number only increases, so 100 + run number increases for every
+          # run number only increases, so base + run number increases for every
           # artifact that reaches a device — a stable can always install over the
           # prereleases that came before it.
-          code=$((100 + GITHUB_RUN_NUMBER))
+          #
+          # The base was 100 until a build from a run the counter can no longer
+          # reach (204) was installed on a device: every later run produced a lower
+          # code and Android refused it as a downgrade. 200 clears that, and the
+          # override lets a single run jump the counter when it cannot catch up.
+          code=$((200 + GITHUB_RUN_NUMBER))
+          if [ -n "${VERSION_CODE_INPUT:-}" ]; then
+            code="${VERSION_CODE_INPUT}"
+          fi
+          case "${code}" in
+            '' | *[!0-9]*)
+              echo "::error::versionCode '${code}' is not a number."
+              exit 1
+              ;;
+          esac
 
           # Which version is next. Read from the tags, not from this file.
           # Every tag is reduced to its X.Y.Z prefix, so v0.0.6, v0.0.6-157 and
