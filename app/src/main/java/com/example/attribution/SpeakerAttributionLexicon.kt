@@ -312,6 +312,67 @@ internal object SpeakerLexicon {
         "colonel", "major", "saint", "saintess", "fairy"
     )
 
+    /**
+     * Head words that make a phrase a thing rather than a person: "Zhou Family", "Nascent Soul",
+     * "Qiyun Realm", "Great Dao Simulator". A character's name never ends on one of these, and
+     * cultivation vocabulary recurs more often than most of the cast, so mention counts cannot
+     * separate them. Animal words are deliberately absent: "Hoen Crow" is a name.
+     */
+    val THING_HEAD_NOUNS: Set<String> = setOf(
+        "family", "families", "sect", "sects", "clan", "clans", "faction", "factions",
+        "realm", "realms", "world", "worlds", "domain", "domains", "heaven", "heavens",
+        "dao", "soul", "souls", "spirit", "spirits", "celestial", "celestials",
+        "venerable", "venerables", "immortal", "immortals", "god", "gods", "goddess",
+        "demon", "demons", "devil", "devils", "simulator", "incarnation", "regret",
+        "essence", "energy", "universe", "luck", "divine", "artifact", "artifacts",
+        "technique", "techniques", "art", "arts", "method", "methods", "scripture",
+        "scriptures", "manual", "manuals", "pill", "pills", "elixir", "elixirs",
+        "cauldron", "cauldrons", "formation", "formations", "array", "arrays",
+        "talisman", "talismans", "treasure", "treasures", "tribulation", "tribulations",
+        "evolution", "revolution", "catastrophe", "dynasty", "era", "age", "cycle",
+        "emperor", "empress", "king", "queen", "prince", "princess", "lord", "lady",
+        "master", "masters", "elder", "elders", "patriarch", "ancestor", "ancestors",
+        "sword", "blade", "spear", "robe", "jade", "blood", "death", "life",
+        "sky", "stars", "moon", "sun", "spring", "autumn", "winter", "summer",
+        "night", "day", "morning", "evening", "eye", "eyes", "dice",
+        "mountain", "mountains", "city", "cities", "town", "village", "forest",
+        "river", "sea", "ocean", "valley", "cave", "temple", "pagoda", "tower",
+        "gate", "gates", "palace", "palaces", "hall", "halls", "pavilion", "pavilions",
+        "peak", "peaks", "kingdom", "kingdoms", "empire", "province", "provinces",
+        "leopard", "dragon", "tiger", "phoenix", "serpent"
+    )
+
+    /** Head words that make a phrase an organisation, never a person. */
+    val FACTION_HEADS: Set<String> = setOf(
+        "sect", "sects", "clan", "clans", "family", "families", "guild", "guilds",
+        "alliance", "association", "order", "tribe", "league", "union", "empire",
+        "kingdom", "dynasty", "court", "house", "school", "academy", "institute",
+        "society", "legion", "army", "corps", "division", "squad", "team",
+        "pavilion", "department"
+    )
+
+    /** Head words that make a phrase a place, never a person. */
+    val PLACE_HEADS: Set<String> = setOf(
+        "city", "cities", "town", "village", "capital", "province", "provinces",
+        "region", "realm", "realms", "continent", "world", "worlds", "land", "domain",
+        "mountain", "mountains", "peak", "peaks", "valley", "forest", "woods", "lake",
+        "river", "sea", "ocean", "island", "desert", "plains", "plain", "cave",
+        "cavern", "gate", "gates", "bridge", "road", "street", "market", "square",
+        "palace", "palaces", "hall", "halls", "tower", "temple", "shrine", "monastery",
+        "manor", "estate", "garden", "courtyard", "kingdom", "empire", "country",
+        "north", "south", "east", "west"
+    )
+
+    /**
+     * Gerunds a narration sentence can open on. A candidate that starts with one is the sentence
+     * talking ("Ignoring Alya, he walked on"), not a name.
+     */
+    val NARRATIVE_GERUNDS: Set<String> = setOf(
+        "following", "sensing", "watching", "ignoring", "saying", "speaking", "thinking",
+        "feeling", "hearing", "seeing", "knowing", "doing", "going", "coming", "waiting",
+        "running", "smiling", "laughing", "undergoing", "looking", "glancing", "nodding"
+    )
+
     val HONORIFIC_ONLY_WORDS: Set<String> = SINGLE_WORD_HONORIFICS + setOf(
         "senior", "junior", "martial", "young", "old", "grand", "great", "supreme"
     )
@@ -377,6 +438,10 @@ internal object SpeakerLexicon {
     )
 }
 
+/** What a name phrase denotes. UNKNOWN is a real answer: a bare name with no title and no
+ * speaking record genuinely does not say, and it must not be forced into the cast as a person. */
+enum class NameKind { PERSON, PLACE, FACTION, UNKNOWN }
+
 /**
  * Pure text helpers around names. Everything here is deterministic and stateless so it can be
  * unit-tested directly and reused by every pass.
@@ -399,7 +464,12 @@ internal object NameLexicon {
         val collapsed = raw.replace(WHITESPACE, " ").trim().trim(*TRIM_CHARS)
         if (collapsed.length < 2) return null
 
-        val rawTokens = collapsed.split(' ').filter { it.isNotBlank() }
+        // Possessives first, so "Xu Shang's" and "Alliance's Xu Shang" are read as "Xu Shang"
+        // rather than arriving as two more characters beside it.
+        val base = stripPossessive(collapsed)
+        if (base.length < 2) return null
+
+        val rawTokens = base.split(' ').filter { it.isNotBlank() }
         val trimmedTokens = rawTokens.dropWhile { token ->
             val low = token.lowercase(Locale.ROOT).trimEnd('.')
             low in SpeakerLexicon.LEADING_STOPWORDS || low in SpeakerLexicon.PRONOUN_SET
@@ -408,6 +478,16 @@ internal object NameLexicon {
             low !in SpeakerLexicon.TRAILING_STOPWORDS && low !in SpeakerLexicon.SPEECH_VERB_SET
         }
         if (trimmedTokens.isEmpty() || trimmedTokens.size > 4) return null
+
+        // A sentence opening on a gerund is narration, not a name: "Ignoring Alya, he left".
+        if (trimmedTokens.first().lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.NARRATIVE_GERUNDS) {
+            return null
+        }
+        // A phrase whose head word is a thing is a thing: "Zhou Family", "Nascent Soul", "Qiyun
+        // Realm". These outrank most of the cast by mention count, so frequency cannot catch them.
+        if (trimmedTokens.last().lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.THING_HEAD_NOUNS) {
+            return null
+        }
 
         val candidate = trimmedTokens.joinToString(" ")
         val lower = candidate.lowercase(Locale.ROOT)
@@ -440,6 +520,50 @@ internal object NameLexicon {
         if (trimmedTokens.size == 1 && lower in SpeakerLexicon.HONORIFIC_ONLY_WORDS) return null
         if (!trimmedTokens.first()[0].isUpperCase()) return null
         return candidate
+    }
+
+    /**
+     * `Xu Shang's` -> `Xu Shang`; `Alliance's Xu Shang` -> `Xu Shang`.
+     *
+     * The name pattern accepts an apostrophe inside a token, so a possessive is captured as part of
+     * the name and becomes a character of its own. Everything after the last possessive is the real
+     * name; the part before it is a different character, a place or a thing.
+     */
+    fun stripPossessive(raw: String): String =
+        raw.split(POSSESSIVE_INNER).last().replace(POSSESSIVE_TRAILING, "").trim()
+
+    private val POSSESSIVE_INNER = Regex("""['’]s\s+""")
+    private val POSSESSIVE_TRAILING = Regex("""['’]s?$""")
+
+    /**
+     * What [name] denotes, from its head word and how often it has spoken.
+     *
+     * A head noun decides first: `Zhou Family` is a faction, `Qiyun Realm` a place, and neither
+     * becomes a character however many lines a bad attribution hands it. A title, or speaking in
+     * two separate chapters, is what makes a bare name a person.
+     */
+    fun classifyKind(name: String, speakingChapters: Int): NameKind {
+        val parts = name.trim().split(WHITESPACE).filter { it.isNotBlank() }
+        if (parts.isEmpty()) return NameKind.UNKNOWN
+        val head = parts.last().lowercase(Locale.ROOT).trimEnd('.')
+        if (head in SpeakerLexicon.FACTION_HEADS) return NameKind.FACTION
+        if (head in SpeakerLexicon.PLACE_HEADS) return NameKind.PLACE
+        if (parts.size > 1 && parts.any {
+                it.lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.SINGLE_WORD_HONORIFICS
+            }
+        ) {
+            return NameKind.PERSON
+        }
+        if (speakingChapters >= 2) return NameKind.PERSON
+        return NameKind.UNKNOWN
+    }
+
+    /** True when the character before [index] opens dialogue: a quote mark or a dash. */
+    fun followsDialogueMark(text: String, index: Int): Boolean {
+        var i = index - 1
+        while (i >= 0 && text[i].isWhitespace()) i--
+        if (i < 0) return false
+        return text[i] in "\"'\u201C\u201D\u2018\u2019\u2014\u2013\u00AB\u00BB"
     }
 
     /** `Elder Lin` -> `Lin`, `Senior Sister Mei` -> `Mei`, `Lin Feng` -> `Lin Feng`. */

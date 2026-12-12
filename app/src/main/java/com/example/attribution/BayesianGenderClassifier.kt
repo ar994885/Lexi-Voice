@@ -116,24 +116,33 @@ internal class CharacterEvidenceCollector {
 
     /** Names mentioned in a paragraph of narration, in reading order, with their character offsets. */
     fun scanParagraph(paragraphText: String): List<Pair<String, Int>> {
+        val (strong, weak) = scanParagraphEvidence(paragraphText)
+        return (strong + weak).sortedBy { it.second }
+    }
+
+    /**
+     * The same scan, split by how much the capital proves.
+     *
+     * A capital **mid-sentence** is strong evidence of a name. A capital that opens a sentence, a
+     * line of dialogue or a dash-led turn is weak: every English sentence starts with one, and
+     * German, Italian and Russian dialogue capitalize or dash there too. Weak evidence only counts
+     * when the same name also has strong evidence somewhere in the chapter, which is why "Suddenly"
+     * never survives while "Xiulan looked…" does.
+     */
+    fun scanParagraphEvidence(
+        paragraphText: String
+    ): Pair<List<Pair<String, Int>>, List<Pair<String, Int>>> {
         val narrative = DialogueText.stripQuotedSpans(paragraphText)
-        if (narrative.isBlank()) return emptyList()
-        val found = mutableListOf<Pair<String, Int>>()
+        if (narrative.isBlank()) return emptyList<Pair<String, Int>>() to emptyList()
+        val strong = mutableListOf<Pair<String, Int>>()
+        val weak = mutableListOf<Pair<String, Int>>()
         for (m in SpeakerLexicon.CANDIDATE_PROPER_NAME_REGEX.findAll(narrative)) {
             val clean = NameLexicon.normalizeCandidateName(m.groupValues[1]) ?: continue
-            if (clean.split(' ').size == 1 && NameLexicon.startsSentence(narrative, m.range.first)) {
-                // A capital at the start of a sentence proves nothing on its own, but fiction
-                // opens paragraphs with a name constantly ("Marcus grabbed her arm."). Accept the
-                // word only when the next word is lowercase, so "Chapter One" and "Along the
-                // road" still fail, and let normalizeCandidateName reject the common words.
-                val after = narrative.substring((m.range.last + 1).coerceAtMost(narrative.length))
-                    .trimStart()
-                val nextWord = after.takeWhile { it.isLetter() || it == '\'' }
-                if (nextWord.isEmpty() || nextWord.first().isUpperCase()) continue
-            }
-            found.add(clean to m.range.first)
+            val opensSentence = NameLexicon.startsSentence(narrative, m.range.first) ||
+                NameLexicon.followsDialogueMark(narrative, m.range.first)
+            if (opensSentence) weak.add(clean to m.range.first) else strong.add(clean to m.range.first)
         }
-        return found
+        return strong to weak
     }
 
     fun extractCandidateNamesFromNarrative(narrativeText: String): List<String> =

@@ -532,6 +532,9 @@ class CharacterVoiceRepository(
 
         try {
             // ---- Pass 1: read and hash every chapter by its real content ----
+            // Read once: nothing is written until the single save at the end, so the cast does not
+            // change while the scan runs. This used to be a full cast query per chapter, twice.
+            val castAtStart = countCast(bookId)
             val loaded = ArrayList<LoadedChapter>(chapters.size)
             for ((index, summary) in chapters.withIndex()) {
                 coroutineContext.ensureActive()
@@ -543,17 +546,30 @@ class CharacterVoiceRepository(
                         chapterHref = summary.href
                     )
                 }.getOrNull()
+                // Built from the markup just read, rather than opening the archive a second time
+                // for the same entry: one read and one parse per chapter instead of two.
                 val sentences = runCatching {
-                    EpubParser.loadChapterForWebView(
-                        context = ctx,
-                        fileKey = fileKey,
-                        isDirectPath = isDirectPath,
-                        chapterIndex = index,
-                        chapterHref = summary.href,
-                        chapterTitle = summary.title,
-                        visualRules = emptyList(),
-                        bookId = bookId
-                    ).sentences
+                    if (!rawXhtml.isNullOrBlank()) {
+                        EpubParser.buildWebChapterPayload(
+                            chapterIndex = index,
+                            chapterTitle = summary.title,
+                            chapterHref = summary.href,
+                            rawHtml = rawXhtml,
+                            visualRules = emptyList(),
+                            bookId = bookId
+                        ).sentences
+                    } else {
+                        EpubParser.loadChapterForWebView(
+                            context = ctx,
+                            fileKey = fileKey,
+                            isDirectPath = isDirectPath,
+                            chapterIndex = index,
+                            chapterHref = summary.href,
+                            chapterTitle = summary.title,
+                            visualRules = emptyList(),
+                            bookId = bookId
+                        ).sentences
+                    }
                 }.getOrDefault(emptyList())
 
                 loaded.add(
@@ -567,7 +583,7 @@ class CharacterVoiceRepository(
                         unreadable = rawXhtml.isNullOrBlank() && sentences.isEmpty()
                     )
                 )
-                WholeBookCastStateHolder.progress(index + 1, chapters.size, countCast(bookId), 0)
+                WholeBookCastStateHolder.progress(index + 1, chapters.size, castAtStart, 0)
             }
 
             val signature = bookSignature(bookId, loaded)
@@ -623,7 +639,7 @@ class CharacterVoiceRepository(
                         )
                     }
                 }
-                WholeBookCastStateHolder.progress(position + 1, chapters.size, countCast(bookId), 0)
+                WholeBookCastStateHolder.progress(position + 1, chapters.size, castAtStart, 0)
             }
 
             val readableEveryChapter = loaded.none { it.unreadable }

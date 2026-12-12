@@ -85,6 +85,11 @@ class SpeakerAttributionEngine {
         val paragraphMentions = Array(paragraphs.size) { emptyList<Pair<String, Int>>() }
         val lastMentionIndex = linkedMapOf<String, Int>()
         var currentScene = 0
+        // Strong evidence is read for the whole chapter before any weak evidence is believed, so a
+        // name that opens a sentence counts only because it also appears mid-sentence somewhere.
+        val strongNames = HashSet<String>()
+        val paragraphEvidence =
+            arrayOfNulls<Pair<List<Pair<String, Int>>, List<Pair<String, Int>>>>(paragraphs.size)
         for (i in paragraphs.indices) {
             val p = paragraphs[i]
             if (p.isSceneBreak) {
@@ -93,7 +98,15 @@ class SpeakerAttributionEngine {
                 continue
             }
             paragraphSceneIds[i] = currentScene
-            val mentions = collector.scanParagraph(p.rawText)
+            val evidence = collector.scanParagraphEvidence(p.rawText)
+            paragraphEvidence[i] = evidence
+            evidence.first.forEach { strongNames.add(NameLexicon.key(it.first)) }
+        }
+        for (i in paragraphs.indices) {
+            val evidence = paragraphEvidence[i] ?: continue
+            val p = paragraphs[i]
+            val mentions = (evidence.first + evidence.second.filter { NameLexicon.key(it.first) in strongNames })
+                .sortedBy { it.second }
             paragraphMentions[i] = mentions
             val namesHere = mentions.map { it.first }.distinct()
             namesHere.forEach { lastMentionIndex[NameLexicon.key(it)] = i }

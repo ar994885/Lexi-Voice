@@ -60,6 +60,16 @@ object CastReconciler {
         val userKeys = userOwnedNames.map { NameLexicon.key(it) }.toSet()
         val savedByKey = savedCast.associateBy { NameLexicon.key(it.canonicalName) }
 
+        // How many chapters each name actually speaks in. One speaking line across four hundred
+        // chapters is a mis-attribution, not a character, and a chapter's worth of evidence is the
+        // smallest unit that can tell the two apart.
+        val speakingChapterCount = HashMap<String, Int>()
+        for (chapter in chapters) {
+            for (key in chapter.speakingNames.map { NameLexicon.key(it) }.toSet()) {
+                speakingChapterCount[key] = (speakingChapterCount[key] ?: 0) + 1
+            }
+        }
+
         // One merged view of each name, across all chapters.
         class Aggregate(
             var name: String,
@@ -148,17 +158,27 @@ object CastReconciler {
         // Saved characters first, so their spelling of the name wins.
         for ((key, saved) in savedByKey) {
             if (key in ignoredKeys) continue
-            val speaks = key in speakingKeys
             val userOwned = key in userKeys
             val keepBecauseUnreadable = !trustChapterCoverage
-            if (speaks || userOwned || keepBecauseUnreadable) {
+            val chaptersSpoken = speakingChapterCount[key] ?: 0
+            val proven = chaptersSpoken >= MIN_SPEAKING_CHAPTERS
+            // An organisation or a place is never a character, however long it has been in the
+            // cast: "Zhou Family" is a faction whether or not a bad attribution gave it a line.
+            val kind = NameLexicon.classifyKind(saved.canonicalName, chaptersSpoken)
+            val notACharacter = kind == NameKind.FACTION || kind == NameKind.PLACE
+            if (userOwned || keepBecauseUnreadable || (proven && !notACharacter)) {
                 keep(key, saved.canonicalName)
             }
         }
         // Then characters the scan found that are not saved yet.
         for ((key, aggregate) in aggregates) {
             if (key in keptKeys) continue
-            if (key in speakingKeys) keep(key, aggregate.name)
+            if (key !in speakingKeys) continue
+            val chaptersSpoken = speakingChapterCount[key] ?: 0
+            if (chaptersSpoken < MIN_SPEAKING_CHAPTERS) continue
+            val kind = NameLexicon.classifyKind(aggregate.name, chaptersSpoken)
+            if (kind == NameKind.FACTION || kind == NameKind.PLACE) continue
+            keep(key, aggregate.name)
         }
 
         val dropped = savedCast
@@ -183,6 +203,21 @@ object CastReconciler {
             }
         }
 
+        // A name that spoke, but not in enough chapters to earn a place, is offered for review
+        // with the reason rather than dropped without a trace.
+        for ((key, aggregate) in aggregates) {
+            if (key in keptKeys || key in ignoredKeys || key in candidateMap) continue
+            if (key !in speakingKeys) continue
+            val chaptersSpoken = speakingChapterCount[key] ?: 0
+            candidateMap[key] = CastCandidate(
+                canonicalName = aggregate.name,
+                gender = aggregate.gender,
+                confidence = aggregate.confidence,
+                mentionCount = aggregate.mentionCount,
+                triggerLine = "Spoke in $chaptersSpoken of ${chapters.size} chapters"
+            )
+        }
+
         return CastReconciliation(
             profiles = profiles.sortedWith(
                 compareByDescending<CharacterProfile> { it.mentionCount }
@@ -199,4 +234,13 @@ object CastReconciler {
     }
 
     private const val MAX_CANDIDATES = 60
+
+    /**
+     * Chapters a name must speak in to be a character.
+     *
+     * One was the old rule, and it let every one-off mis-attribution in permanently: with four
+     * hundred chapters, one mistake per chapter is four hundred characters. Two is the smallest
+     * number that rules out a single slip without dropping the minor cast.
+     */
+    private const val MIN_SPEAKING_CHAPTERS = 2
 }
