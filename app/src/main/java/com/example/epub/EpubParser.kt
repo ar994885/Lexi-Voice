@@ -149,20 +149,34 @@ object EpubParser {
 
                 val tocMap = buildTocTitleMap(zip, opf)
                 val spineEntries = opf.spineEntries.ifEmpty { fallbackSpineFromZip(zip) }
+                // The first document the table of contents calls a chapter. Everything before it is
+                // front matter (cover, information, synopsis); everything after it that the contents
+                // do not list is a continuation of the chapter before it, because converters split
+                // long chapters into `-part1` / `-part2` / `-scare_1` files. Both stay in the list —
+                // they carry real text — but neither consumes a chapter number.
+                val firstStoryIndex = spineEntries.indexOfFirst { (_, path) ->
+                    CHAPTER_TITLE.containsMatchIn(tocMap[normalizePath(path)].orEmpty())
+                }
                 val chapters = spineEntries.mapIndexed { idx, (_, path) ->
                     val normalized = normalizePath(path)
-                    val title = tocMap[normalized]
+                    val tocTitle = tocMap[normalized]
+                    val title = tocTitle
                         ?: extractTitleFromHtmlQuick(zip, path)
                         ?: "Chapter ${idx + 1}"
                     val entry = getZipEntryIgnoreCase(zip, path)
                     val approxWords = ((entry?.size ?: 0L).coerceAtLeast(0L) / 12L).toInt().coerceAtLeast(50)
                     val estMin = (approxWords / 155).coerceAtLeast(1)
+                    val frontMatter = firstStoryIndex > 0 && idx < firstStoryIndex
+                    val continuation = firstStoryIndex >= 0 && !frontMatter &&
+                        idx > firstStoryIndex && tocTitle == null
                     EpubChapterSummary(
                         index = idx,
                         title = title,
                         href = path,
                         wordCount = approxWords,
-                        estimatedMinutes = estMin
+                        estimatedMinutes = estMin,
+                        isFrontMatter = frontMatter,
+                        continuesChapter = continuation
                     )
                 }
 
@@ -1623,6 +1637,10 @@ document.addEventListener('selectionchange', function() {
                 estimatedMinutes = (approxWords / 155).coerceAtLeast(1)
             )
         }
+
+    /** Titles that name a chapter rather than a section of the front matter. */
+    private val CHAPTER_TITLE =
+        Regex("""^\s*(chapter|part|prologue|epilogue|interlude|book|volume|arc)\b""", RegexOption.IGNORE_CASE)
 
     private fun buildTocTitleMap(zip: ZipFile, opf: OpfInfo): Map<String, String> {
         val map = linkedMapOf<String, String>()

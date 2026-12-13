@@ -1123,10 +1123,27 @@ fun ReaderScreen(
                             )
                             // Chapter position only: the chapter name belongs in the
                             // footer, and the same figure must not appear twice (8.5.1).
-                            val chNum = if (uiState.chapters.isNotEmpty()) {
-                                "Chapter ${uiState.currentChapterIndex + 1} of ${uiState.chapters.size}"
-                            } else {
-                                ""
+                            // The list carries front matter and continuation documents, so the
+                            // raw index is not a chapter number: cover, information and synopsis
+                            // used to make chapter 1 read "Chapter 4 of 692".
+                            val chaptersNow = uiState.chapters
+                            val currentChapter = chaptersNow.getOrNull(uiState.currentChapterIndex)
+                            val numberedTotal = chaptersNow.count {
+                                !it.isFrontMatter && !it.continuesChapter
+                            }
+                            val chNum = when {
+                                chaptersNow.isEmpty() -> ""
+                                currentChapter == null -> ""
+                                currentChapter.isFrontMatter -> currentChapter.title
+                                numberedTotal == 0 ->
+                                    "Chapter ${uiState.currentChapterIndex + 1} of ${chaptersNow.size}"
+                                else -> {
+                                    val position = chaptersNow
+                                        .take(uiState.currentChapterIndex + 1)
+                                        .count { !it.isFrontMatter && !it.continuesChapter }
+                                    "Chapter $position of $numberedTotal" +
+                                        if (currentChapter.continuesChapter) " (cont.)" else ""
+                                }
                             }
                             Text(
                                 text = chNum,
@@ -1227,10 +1244,18 @@ fun ReaderScreen(
                     }
                 )
             } else {
+                val barChapters = uiState.chapters
+                val barCurrent = barChapters.getOrNull(uiState.currentChapterIndex)
+                val barNumberedTotal = barChapters.count { !it.isFrontMatter && !it.continuesChapter }
+                val barPosition = barChapters.take(uiState.currentChapterIndex + 1)
+                    .count { !it.isFrontMatter && !it.continuesChapter }
                 ReaderAppearanceBottomBar(
                     readerSettings = readerSettings,
                     currentChapterIndex = uiState.currentChapterIndex,
                     totalChapters = uiState.chapters.size,
+                    chapterNumberOverride = barPosition.takeIf { barNumberedTotal > 0 },
+                    chapterTotalOverride = barNumberedTotal.takeIf { it > 0 },
+                    isFrontMatterChapter = barCurrent?.isFrontMatter == true,
                     currentPage = currentPage,
                     totalPages = totalPages,
                     isTtsActive = isTtsPlayingThisBook,

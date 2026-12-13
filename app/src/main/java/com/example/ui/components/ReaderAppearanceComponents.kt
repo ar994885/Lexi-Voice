@@ -109,6 +109,11 @@ fun ReaderAppearanceBottomBar(
     currentPage: Int,
     totalPages: Int,
     isTtsActive: Boolean,
+    /** Chapter number to show when the list holds front matter and continuation documents. */
+    chapterNumberOverride: Int? = null,
+    chapterTotalOverride: Int? = null,
+    /** The open document is front matter: it has no chapter number at all. */
+    isFrontMatterChapter: Boolean = false,
     onSelectChapter: (Int) -> Unit,
     onJumpToPage: (Int) -> Unit,
     onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
@@ -173,10 +178,17 @@ fun ReaderAppearanceBottomBar(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    val progressLabel = if (scrubByPage) {
-                        "Chapter ${currentChapterIndex + 1} of ${totalChapters.coerceAtLeast(1)} · $chapterPercent% · Page ${currentPage + 1}/${totalPages.coerceAtLeast(1)}"
+                    val shownNumber = chapterNumberOverride ?: (currentChapterIndex + 1)
+                    val shownTotal = chapterTotalOverride ?: totalChapters.coerceAtLeast(1)
+                    val head = if (isFrontMatterChapter) {
+                        "Front matter"
                     } else {
-                        "Chapter ${currentChapterIndex + 1} of ${totalChapters.coerceAtLeast(1)} · $chapterPercent%"
+                        "Chapter $shownNumber of ${shownTotal.coerceAtLeast(1)}"
+                    }
+                    val progressLabel = if (scrubByPage) {
+                        "$head · $chapterPercent% · Page ${currentPage + 1}/${totalPages.coerceAtLeast(1)}"
+                    } else {
+                        "$head · $chapterPercent%"
                     }
                     Text(
                         text = progressLabel,

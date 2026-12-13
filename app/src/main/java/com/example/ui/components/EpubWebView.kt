@@ -368,7 +368,10 @@ private class LexiBookWebView(context: Context) : WebView(context) {
                 // chapter, so the first upward drag armed a chapter pull instead of scrolling.
                 val canScroll = maxScrollY > 8
                 val atTop = scrollY <= 3
-                val atBottom = canScroll && scrollY >= (maxScrollY - 4).coerceAtLeast(0)
+                // A page shorter than the screen has nothing below it: it *is* at its bottom, so a
+                // pull there must turn the chapter. Only a page that can scroll has to reach the
+                // end first. (Requiring canScroll here left short pages with no way to advance.)
+                val atBottom = !canScroll || scrollY >= (maxScrollY - 4).coerceAtLeast(0)
 
                 if (activePull == ChapterPullDirection.NONE) {
                     if (atBottom && dy < -24f) {

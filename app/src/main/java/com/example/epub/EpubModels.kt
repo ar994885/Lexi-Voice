@@ -13,7 +13,20 @@ data class EpubChapterSummary(
     val title: String,
     val href: String,
     val wordCount: Int = 0,
-    val estimatedMinutes: Int = 1
+    val estimatedMinutes: Int = 1,
+    /**
+     * A document before the story starts — cover, information, synopsis, table of contents.
+     *
+     * It stays in the list, because it is part of the book and the table of contents links to it,
+     * but it is not a chapter and must not consume a chapter number.
+     */
+    val isFrontMatter: Boolean = false,
+    /**
+     * A document that continues the chapter before it rather than starting a new one. Converters
+     * split long chapters into `-part1` / `-part2` / `-scare_1` files, and counting each as its own
+     * chapter turned a 406-chapter novel into a 692-chapter one.
+     */
+    val continuesChapter: Boolean = false
 )
 
 data class ReaderSentence(
