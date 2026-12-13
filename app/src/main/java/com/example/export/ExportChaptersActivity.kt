@@ -99,6 +99,7 @@ import coil.compose.AsyncImage
 import com.example.LexiVoiceApplication
 import com.example.data.prefs.SavedExportFolder
 import com.example.epub.EpubParser
+import com.example.epub.allHrefs
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
 import com.example.ui.components.ChapterTitleDialog
@@ -296,6 +297,7 @@ private fun ExportChaptersScreen(
                         originalTitle = ch.title,
                         exportTitle = ch.title,
                         href = ch.href,
+                        hrefs = ch.allHrefs,
                         wordCount = ch.wordCount,
                         estimatedMinutes = ch.estimatedMinutes,
                         isSelected = true
@@ -384,6 +386,7 @@ private fun ExportChaptersScreen(
                     originalTitle = it.originalTitle,
                     exportTitle = it.exportTitle,
                     href = it.href,
+                    hrefs = it.hrefs,
                     wordCount = it.wordCount,
                     estimatedMinutes = it.estimatedMinutes,
                     plainTextOverride = it.plainTextOverride

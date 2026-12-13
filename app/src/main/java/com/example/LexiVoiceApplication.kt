@@ -18,12 +18,14 @@ import com.example.data.repo.BackupSyncRepository
 import com.example.data.repo.CharacterVoiceRepository
 import com.example.data.repo.LibraryRepository
 import com.example.data.repo.PronunciationRepository
+import com.example.epub.ChapterIndexMigrator
 import com.example.library.FolderSyncWorker
 import com.example.overlay.FloatingOverlayController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderFactory {
 
@@ -160,6 +162,28 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         runCatching {
             FolderSyncWorker.schedulePeriodic(this)
         }
+        // One-time, and only once: chapters are now one entry per real chapter instead of one per
+        // spine document, so every stored chapter index — reading position, bookmarks, cast
+        // scripts, audiobook sync maps — has to be translated before a book is opened again.
+        // It records a version when it finishes, so every later start is a single preference read.
+        appScope.launch {
+            runCatching {
+                val report = ChapterIndexMigrator(
+                    context = this@LexiVoiceApplication,
+                    database = database,
+                    preferencesRepository = preferencesRepository,
+                    audiobookRepository = audiobookRepository
+                ).migrateIfNeeded()
+                Log.i(
+                    TAG,
+                    "chapter index migration: ${report.booksMigrated} migrated, " +
+                        "${report.booksSkipped} already current, " +
+                        "${report.booksUnreadable} unreadable, " +
+                        "${report.audiobooksRemapped} sync maps remapped, " +
+                        "${report.audiobooksUnlinked} audiobooks unlinked"
+                )
+            }.onFailure { Log.w(TAG, "chapter index migration failed", it) }
+        }
     }
 
     private fun createNotificationChannels() {
@@ -226,6 +250,8 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
     }
 
     companion object {
+        private const val TAG = "LexiVoiceApp"
+
         const val CHANNEL_TTS_PLAYBACK = "lexivoice_tts_playback"
         const val CHANNEL_AUDIO_EXPORT = "lexivoice_audio_export"
         const val CHANNEL_M4B_PLAYBACK = "lexivoice_m4b_playback"

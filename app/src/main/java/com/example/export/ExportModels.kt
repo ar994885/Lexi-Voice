@@ -10,6 +10,12 @@ data class ExportChapterRequest(
     val originalTitle: String,
     val exportTitle: String,
     val href: String,
+    /**
+     * Every document of the chapter, [href] first. Empty means "just [href]", which is what a
+     * scratchpad export and an older caller produce. Without it an export of a split chapter
+     * would write only its first fragment.
+     */
+    val hrefs: List<String> = emptyList(),
     val wordCount: Int,
     val estimatedMinutes: Int,
     val plainTextOverride: String? = null

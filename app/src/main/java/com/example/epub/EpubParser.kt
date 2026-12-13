@@ -157,28 +157,13 @@ object EpubParser {
                 val firstStoryIndex = spineEntries.indexOfFirst { (_, path) ->
                     CHAPTER_TITLE.containsMatchIn(tocMap[normalizePath(path)].orEmpty())
                 }
-                val chapters = spineEntries.mapIndexed { idx, (_, path) ->
-                    val normalized = normalizePath(path)
-                    val tocTitle = tocMap[normalized]
-                    val title = tocTitle
-                        ?: extractTitleFromHtmlQuick(zip, path)
-                        ?: "Chapter ${idx + 1}"
-                    val entry = getZipEntryIgnoreCase(zip, path)
-                    val approxWords = ((entry?.size ?: 0L).coerceAtLeast(0L) / 12L).toInt().coerceAtLeast(50)
-                    val estMin = (approxWords / 155).coerceAtLeast(1)
-                    val frontMatter = firstStoryIndex > 0 && idx < firstStoryIndex
-                    val continuation = firstStoryIndex >= 0 && !frontMatter &&
-                        idx > firstStoryIndex && tocTitle == null
-                    EpubChapterSummary(
-                        index = idx,
-                        title = title,
-                        href = path,
-                        wordCount = approxWords,
-                        estimatedMinutes = estMin,
-                        isFrontMatter = frontMatter,
-                        continuesChapter = continuation
-                    )
-                }
+                val chapters = buildChapterList(
+                    zip = zip,
+                    spineEntries = spineEntries,
+                    tocMap = tocMap,
+                    firstStoryIndex = firstStoryIndex,
+                    frontMatterEnd = frontMatterCount(firstStoryIndex, spineEntries.size)
+                )
 
                 val coverPath = opf.coverHref?.let {
                     saveCoverThumbnail(context, zip, resolvePath(opf.opfDir, it), fileKey)
@@ -200,6 +185,94 @@ object EpubParser {
     }
 
     /**
+     * One summary per real chapter: a table-of-contents entry plus every following spine
+     * document that the contents do not list, up to the next entry.
+     *
+     * `Got_Dropped_into_a_Ghost_Story_Complete_Styled.epub` has 692 spine documents, 409
+     * contents entries and 407 chapters. Counting documents made the reader say "Chapter 4 of
+     * 692" on the page titled "Chapter 1 - Orientation", and made one chapter page-turn as if
+     * its four fragments were four chapters.
+     *
+     * Documents are grouped by position, never by name: a document repeated in the spine stays
+     * repeated, and a contents entry that points outside the spine cannot start a chapter.
+     */
+    private fun buildChapterList(
+        zip: ZipFile,
+        spineEntries: List<Pair<String, String>>,
+        tocMap: Map<String, String>,
+        firstStoryIndex: Int,
+        frontMatterEnd: Int
+    ): List<EpubChapterSummary> {
+        // Merging needs an anchor to merge onto. With no contents at all, or contents that
+        // never name a chapter, the old behaviour is the correct one: one summary per
+        // document, so nothing changes for a book that has no table of contents.
+        val merging = firstStoryIndex >= 0 && tocMap.isNotEmpty()
+
+        class Draft(val title: String, val hrefs: MutableList<String>, val isFrontMatter: Boolean)
+
+        val drafts = mutableListOf<Draft>()
+        // The chapter a document with no contents entry would continue, if one is open.
+        var open: Draft? = null
+
+        spineEntries.forEachIndexed { idx, (_, path) ->
+            val tocTitle = tocMap[normalizePath(path)]
+            when {
+                !merging -> {
+                    drafts += Draft(
+                        title = tocTitle ?: extractTitleFromHtmlQuick(zip, path) ?: "Chapter ${idx + 1}",
+                        hrefs = mutableListOf(path),
+                        isFrontMatter = false
+                    )
+                    open = null
+                }
+                idx < frontMatterEnd -> {
+                    drafts += Draft(
+                        title = tocTitle ?: extractTitleFromHtmlQuick(zip, path) ?: "Front Matter ${idx + 1}",
+                        hrefs = mutableListOf(path),
+                        isFrontMatter = true
+                    )
+                    // Front matter is never continued: the next story document opens a chapter.
+                    open = null
+                }
+                tocTitle != null -> {
+                    val draft = Draft(tocTitle, mutableListOf(path), isFrontMatter = false)
+                    drafts += draft
+                    open = draft
+                }
+                open != null -> open!!.hrefs += path
+                else -> {
+                    // A story document the contents skipped before any chapter was open. It
+                    // carries real text, so it stays its own summary rather than being lost.
+                    drafts += Draft(
+                        title = extractTitleFromHtmlQuick(zip, path) ?: "Chapter ${idx + 1}",
+                        hrefs = mutableListOf(path),
+                        isFrontMatter = false
+                    )
+                    open = null
+                }
+            }
+        }
+
+        return drafts.mapIndexed { idx, draft ->
+            // Approximate words from the archive's uncompressed sizes, as before, but summed
+            // over the whole chapter so a split chapter is not reported as four short ones.
+            val bytes = draft.hrefs.sumOf { href ->
+                (getZipEntryIgnoreCase(zip, href)?.size ?: 0L).coerceAtLeast(0L)
+            }
+            val approxWords = (bytes / 12L).toInt().coerceAtLeast(50)
+            EpubChapterSummary(
+                index = idx,
+                title = draft.title,
+                href = draft.hrefs.first(),
+                hrefs = draft.hrefs.toList(),
+                wordCount = approxWords,
+                estimatedMinutes = (approxWords / 155).coerceAtLeast(1),
+                isFrontMatter = draft.isFrontMatter
+            )
+        }
+    }
+
+    /**
      * Prepares a chapter for WebView rendering with full original CSS/images preserved AND
      * every sentence wrapped in `<span class="lexi-s" data-idx="N">` for live highlighting & tapping.
      */
@@ -214,20 +287,153 @@ object EpubParser {
         context: Context,
         fileKey: String,
         isDirectPath: Boolean,
-        chapterHref: String
+        chapterHref: String,
+        continuationHrefs: List<String> = emptyList()
     ): String? {
         val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return null
         val shouldDelete = !isDirectPath
         return try {
             ZipFile(localZipFile).use { zip ->
-                val entry = getZipEntryIgnoreCase(zip, chapterHref) ?: return null
-                zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                readChapterHtml(zip, chapterHref, continuationHrefs)
             }
         } catch (_: Exception) {
             null
         } finally {
             if (shouldDelete) localZipFile.delete()
         }
+    }
+
+    /**
+     * The chapter's markup as one document: the file at [chapterHref], then the body of each
+     * continuation appended to it.
+     *
+     * Null when the chapter's own file is missing, which every caller already treats as
+     * "nothing to read". A missing *continuation* is skipped instead: losing one fragment must
+     * not cost the reader the rest of the chapter.
+     */
+    private fun readChapterHtml(
+        zip: ZipFile,
+        chapterHref: String,
+        continuationHrefs: List<String>
+    ): String? {
+        val entry = getZipEntryIgnoreCase(zip, chapterHref) ?: return null
+        val raw = runCatching {
+            zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+        }.getOrNull() ?: return null
+        if (continuationHrefs.isEmpty()) return raw
+        return mergeContinuationBodies(zip, chapterHref, raw, continuationHrefs)
+    }
+
+    /**
+     * Appends the body of every continuation document to the chapter's own document.
+     *
+     * The chapter keeps the first document's `<head>`, so its stylesheet and viewport apply to
+     * the whole chapter, and the payload's base URL stays the first document's folder — which is
+     * why a continuation's relative `src`/`href` has to be rewritten on the way in.
+     */
+    private fun mergeContinuationBodies(
+        zip: ZipFile,
+        chapterHref: String,
+        chapterHtml: String,
+        continuationHrefs: List<String>
+    ): String {
+        val doc = Jsoup.parse(chapterHtml)
+        doc.outputSettings().prettyPrint(false)
+        val body = doc.body()
+        val chapterDir = directoryOf(chapterHref)
+        val ownHeading = normalizeHeadingText(body.selectFirst("h1, h2, h3")?.text())
+
+        continuationHrefs.forEachIndexed { offset, path ->
+            if (normalizePath(path) == normalizePath(chapterHref)) return@forEachIndexed
+            val entry = getZipEntryIgnoreCase(zip, path) ?: return@forEachIndexed
+            val raw = runCatching {
+                zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+            }.getOrNull() ?: return@forEachIndexed
+
+            val continuation = Jsoup.parse(raw)
+            continuation.outputSettings().prettyPrint(false)
+            val continuationBody = continuation.body()
+            val continuationDir = directoryOf(path)
+
+            // A relative path in the continuation resolves against *its* folder. Once the body
+            // lives inside the chapter's document it resolves against the chapter's folder, so
+            // rewrite it into a path that still means the same file from there.
+            continuationBody.select("[src], [href], [poster]").forEach { element ->
+                listOf("src", "href", "poster").forEach { attribute ->
+                    if (element.hasAttr(attribute)) {
+                        rebaseResourcePath(element.attr(attribute), continuationDir, chapterDir)
+                            ?.let { element.attr(attribute, it) }
+                    }
+                }
+            }
+
+            val children = continuationBody.childNodes().toList()
+            // Converters repeat the chapter heading in every fragment. Left in, the chapter
+            // title appears again in the middle of its own text — and, because sentences are
+            // numbered in order, shifts every sentence after it.
+            val firstBlock = children.firstOrNull { node ->
+                node is Element && node.text().isNotBlank()
+            } as? Element
+            val dropHeading = firstBlock != null &&
+                firstBlock.tagName().lowercase(Locale.ROOT) in setOf("h1", "h2") &&
+                ownHeading.isNotEmpty() &&
+                normalizeHeadingText(firstBlock.text()) == ownHeading
+
+            var anchorAssigned = false
+            children.forEach { node ->
+                if (dropHeading && node === firstBlock) return@forEach
+                body.appendChild(node)
+                if (!anchorAssigned && node is Element && node.text().isNotBlank()) {
+                    // A contents entry can point at this fragment, and the merged chapter is one
+                    // document: give the fragment an id to scroll to.
+                    if (!node.hasAttr("id")) node.attr("id", continuationAnchorId(offset + 1))
+                    anchorAssigned = true
+                }
+            }
+        }
+
+        return doc.outerHtml()
+    }
+
+    /** The folder part of a zip path, with a trailing slash, or empty at the root. */
+    private fun directoryOf(path: String): String =
+        path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+
+    private fun normalizeHeadingText(raw: String?): String =
+        raw.orEmpty().replace(Regex("\\s+"), " ").trim()
+
+    /**
+     * [value] rewritten so it resolves to the same zip entry from [toDir] instead of [fromDir].
+     *
+     * Null when nothing has to change: an absolute URL, a `data:` payload, a bare fragment, or a
+     * path that already means the same thing from both folders.
+     */
+    private fun rebaseResourcePath(value: String, fromDir: String, toDir: String): String? {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("/")) return null
+        if (trimmed.startsWith("data:", ignoreCase = true)) return null
+        if (trimmed.contains("://")) return null
+        val pathPart = trimmed.substringBefore('#').substringBefore('?')
+        if (pathPart.isEmpty()) return null
+        val fragment = trimmed.substringAfter('#', "").let { if (it.isEmpty()) "" else "#$it" }
+        val resolved = normalizePath("$fromDir$pathPart")
+        val relative = relativizePath(resolved, toDir)
+        if (relative == pathPart) return null
+        return relative + fragment
+    }
+
+    /** [target], a zip path, expressed relative to the folder [fromDir]. */
+    private fun relativizePath(target: String, fromDir: String): String {
+        val targetParts = target.split('/').filter { it.isNotEmpty() }
+        val dirParts = fromDir.split('/').filter { it.isNotEmpty() }
+        var common = 0
+        while (common < dirParts.size && common < targetParts.size - 1 &&
+            dirParts[common] == targetParts[common]
+        ) {
+            common++
+        }
+        val up = List(dirParts.size - common) { ".." }
+        return (up + targetParts.drop(common)).joinToString("/")
     }
 
     fun loadChapterForWebView(
@@ -238,16 +444,16 @@ object EpubParser {
         chapterHref: String,
         chapterTitle: String,
         visualRules: List<PronunciationRuleEntity> = emptyList(),
-        bookId: Long? = null
+        bookId: Long? = null,
+        continuationHrefs: List<String> = emptyList()
     ): WebChapterPayload {
         val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath)
             ?: return emptyWebPayload(chapterIndex, chapterTitle, chapterHref)
         val shouldDelete = !isDirectPath
         return try {
             ZipFile(localZipFile).use { zip ->
-                val entry = getZipEntryIgnoreCase(zip, chapterHref)
+                val rawHtml = readChapterHtml(zip, chapterHref, continuationHrefs)
                     ?: return emptyWebPayload(chapterIndex, chapterTitle, chapterHref)
-                val rawHtml = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
                 buildWebChapterPayload(
                     chapterIndex = chapterIndex,
                     chapterTitle = chapterTitle,
@@ -1202,7 +1408,8 @@ document.addEventListener('selectionchange', function() {
         isDirectPath: Boolean,
         chapterIndex: Int,
         chapterHref: String,
-        chapterTitle: String
+        chapterTitle: String,
+        continuationHrefs: List<String> = emptyList()
     ): EpubChapterContent {
         val webPayload = loadChapterForWebView(
             context = context,
@@ -1210,7 +1417,8 @@ document.addEventListener('selectionchange', function() {
             isDirectPath = isDirectPath,
             chapterIndex = chapterIndex,
             chapterHref = chapterHref,
-            chapterTitle = chapterTitle
+            chapterTitle = chapterTitle,
+            continuationHrefs = continuationHrefs
         )
         return EpubChapterContent(
             index = chapterIndex,
@@ -1238,8 +1446,7 @@ document.addEventListener('selectionchange', function() {
             ZipFile(localZipFile).use { zip ->
                 for (chapter in chapters) {
                     if (results.size >= maxResults) break
-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
-                    val rawHtml = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                    val rawHtml = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
                     val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, rawHtml)
                     for (sentence in payload.sentences) {
                         if (sentence.text.contains(needle, ignoreCase = true)) {
@@ -1276,8 +1483,7 @@ document.addEventListener('selectionchange', function() {
             ZipFile(localZipFile).use { zip ->
                 val result = linkedMapOf<Int, List<ReaderSentence>>()
                 for (chapter in chapters) {
-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
-                    val html = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                    val html = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
                     val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, html)
                     result[chapter.index] = payload.sentences
                 }
@@ -1302,8 +1508,7 @@ document.addEventListener('selectionchange', function() {
             ZipFile(localZipFile).use { zip ->
                 val result = linkedMapOf<Int, String>()
                 for (chapter in chapters) {
-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
-                    val html = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                    val html = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
                     result[chapter.index] = Jsoup.parse(html).body().text()
                 }
                 result
@@ -1638,9 +1843,34 @@ document.addEventListener('selectionchange', function() {
             )
         }
 
-    /** Titles that name a chapter rather than a section of the front matter. */
-    private val CHAPTER_TITLE =
-        Regex("""^\s*(chapter|part|prologue|epilogue|interlude|book|volume|arc)\b""", RegexOption.IGNORE_CASE)
+    /**
+     * Titles that name a chapter rather than a section of the front matter.
+     *
+     * Two shapes, because books use both. A word — "Chapter 12", "Part II", "Prologue" — and a
+     * bare number: "1. Practice Game, Until Now" is how most translated web novels label a
+     * chapter, and a contents list made only of those used to look like front matter from end to
+     * end.
+     */
+    private val CHAPTER_TITLE = Regex(
+        """^\s*((chapter|part|prologue|epilogue|interlude|book|volume|arc)\b|\d{1,4}\s*[.):\-–—]\s*\S|[IVXLC]{1,6}\s*[.):\-–—]\s*\S)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * How many leading documents are front matter, given the first chapter the contents name.
+     *
+     * Front matter is a short run at the front of the book: a cover, a title page, a synopsis, a
+     * table of contents. A contents list whose only "Chapter" label sits near the end — a book
+     * that numbers its chapters "1. …" until the last few, which then read "Chapter 329" — would
+     * otherwise mark the whole book as front matter, and every chapter would lose its number:
+     * the reader said "Front matter" on every page. Past this limit the label is not trusted and
+     * the book is read with no front matter at all, which is the safe way to be wrong.
+     */
+    private fun frontMatterCount(firstStoryIndex: Int, spineSize: Int): Int {
+        if (firstStoryIndex <= 0) return 0
+        val limit = (spineSize / 10).coerceIn(3, 30)
+        return if (firstStoryIndex <= limit) firstStoryIndex else 0
+    }
 
     private fun buildTocTitleMap(zip: ZipFile, opf: OpfInfo): Map<String, String> {
         val map = linkedMapOf<String, String>()

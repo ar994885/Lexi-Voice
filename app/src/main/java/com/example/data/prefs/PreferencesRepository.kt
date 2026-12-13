@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.ReaderThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -162,6 +163,8 @@ class PreferencesRepository(private val context: Context) {
 
         val AUDIOBOOK_REWIND_SEC = intPreferencesKey("audiobook_rewind_sec")
         val AUDIOBOOK_FORWARD_SEC = intPreferencesKey("audiobook_forward_sec")
+
+        val CHAPTER_INDEX_VERSION = intPreferencesKey("chapter_index_version")
     }
 
     private fun decodeReaderSettings(prefs: Preferences): ReaderSettings {
@@ -331,6 +334,20 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAppThemeMode(mode: AppThemeMode) {
         context.dataStore.edit { it[Keys.APP_THEME_MODE] = mode.name }
+    }
+
+    /**
+     * Which chapter numbering the stored chapter indices were written in.
+     *
+     * 1 = one chapter per spine document, which is every build before chapters were merged;
+     * 2 = merged chapters. An install that has never run the migrator reads 1, which is what
+     * makes the migration run exactly once and never again.
+     */
+    suspend fun getChapterIndexVersion(): Int =
+        context.dataStore.data.first()[Keys.CHAPTER_INDEX_VERSION] ?: 1
+
+    suspend fun setChapterIndexVersion(version: Int) {
+        context.dataStore.edit { it[Keys.CHAPTER_INDEX_VERSION] = version }
     }
 
     suspend fun setGridView(grid: Boolean) {

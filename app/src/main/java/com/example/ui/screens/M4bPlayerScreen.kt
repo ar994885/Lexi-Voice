@@ -137,6 +137,7 @@ import com.example.audiobook.SyncReconciler
 import com.example.data.prefs.ReaderSettings
 import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
+import com.example.epub.continuationHrefs
 import com.example.epub.ReaderParagraph
 import com.example.overlay.FloatingOverlayController
 import com.example.tts.SleepTimerMode
@@ -258,7 +259,10 @@ fun M4bPlayerScreen(
                     isDirectPath = playerState.sourceEpubIsDirect,
                     chapterIndex = targetCh.index,
                     chapterHref = targetCh.href,
-                    chapterTitle = targetCh.title
+                    chapterTitle = targetCh.title,
+                    // The read-along text must cover the whole chapter, or the subtitle box
+                    // goes blank half-way through a split one.
+                    continuationHrefs = targetCh.continuationHrefs
                 )
             }
             loadedWebPayload = payload

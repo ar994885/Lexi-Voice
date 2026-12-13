@@ -866,3 +866,89 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
 - **Deliberately not done.** The parameter and the property keep their names. Renaming either
   would touch the reader's call site for no benefit, and the qualifier is what the file already
   does for the neighbouring callback.
+
+## Phase 15.8 — one chapter per real chapter, and every stored chapter index migrated
+
+- **Cause.** `parseBookStructure` built one `EpubChapterSummary` per spine document. A converter
+  that splits a long chapter into `…_part1.xhtml`, `…_scare_1.xhtml`, `…_part2.xhtml` therefore
+  made a 407-chapter novel a 692-chapter book: the reader said "Chapter 4 of 692" on the page
+  titled "Chapter 1 - Orientation", and one chapter page-turned as if its fragments were separate
+  chapters. Patch 0026 fixed the *label* only, because renumbering the list breaks every stored
+  chapter index. This is the full version, including that migration.
+- **Parser.** `buildChapterList` walks the spine once: a document the contents list starts a
+  chapter, every following document the contents do not list is appended to it, and documents
+  before the first contents entry that names a chapter are front matter (kept in the list, not
+  numbered). Merging only happens when a contents entry actually names a chapter — with no NCX and
+  no nav, or a contents list without a chapter in it, the result is one summary per document,
+  exactly as before.
+- **Loader.** `loadChapterXhtmlRaw`, `loadChapterForWebView` and `loadChapterContent` take
+  `continuationHrefs` and append each continuation's **body** to the chapter's own document.
+  The first document keeps its `<head>`, so its stylesheet and the payload's base URL still apply
+  to the whole chapter; a continuation's relative `src`/`href` is rewritten into the equivalent
+  path from the first document's folder. A repeated chapter heading at the top of a continuation
+  is dropped — it appeared in the middle of the chapter's own text and shifted every sentence
+  after it by one. Each continuation's first block gets `id="lexi-doc-N"`, so a contents entry
+  that points at a fragment can scroll to where that fragment begins.
+- **Consumers.** All seven reader load sites, neighbour preload, TTS chapter load, the M4b
+  read-along payload, the cast scan (both the raw read and the `loadChapterForWebView` fallback)
+  and the export pipeline (`SelectableExportChapter.hrefs` → `ExportChapterRequest.hrefs` →
+  `AudioExportService`'s `EpubChapterSummary`) now pass the full list. `EpubWebView` needed no
+  change: it never read `chapter.href`; neighbours arrive as payloads from the view model.
+- **Migration.** `ChapterIndexMigrator` runs once from `Application.onCreate` and translates
+  `books.currentChapterIndex`, `books.currentSentenceIndex`, `books.scrollOffset`,
+  `bookmarks.chapterIndex`/`sentenceIndex` and every `sync_map*.json` of the audiobooks exported
+  from the book, then drops `chapter_speaker_scripts` for that book (cheap to rebuild, and both of
+  its keys just moved). Old index → document → merged index is recoverable because the merged list
+  keeps every document in spine order, so flattening `hrefs` *is* the old list; a per-book snapshot
+  under `filesDir/chapterIndexSnapshot` records the order the indices were written for and is what
+  makes a re-run after an interrupted migration harmless.
+- **Sentence indices.** They are chapter-local, so they had to move with the chapter. Bookmarks and
+  sync entries are matched **by text** — a bookmark's `selectedText`, a sync entry's sentence text —
+  because dropping a repeated heading shifts the count by one; the reading position has no text, so
+  it uses the fragment's start as the offset and is clamped into the merged chapter. When a chapter
+  now starts in a different document, `scrollOffset` goes to 0 and `pagedRatio` to `-1f`: a pixel
+  offset into the old page points at nothing.
+- **Audiobook sync.** Every `sync_map*.json` in the folder is rewritten, not only `sync_map.json`,
+  because the folder scan merges all of them by chapter index and a stale duplicate would merge the
+  old numbering back in. The consolidated map and the flattened timeline file the player reads are
+  rebuilt from the rewritten maps. An audiobook whose map cannot be read, or whose chapters cannot
+  be mapped, has `sourceEpubKey` cleared rather than left pointing at a chapter that moved.
+  `SyncMapMerger` now keys chapters by `(chapterIndex, fileName)` rather than `chapterIndex`: one
+  merged chapter is several MP3s sharing its index, and keying by index alone dropped every file
+  after the first, which would have cut read-along off half-way through 86 chapters of the fixture
+  book on the next folder scan.
+- **Checked.** `parseBookStructure` mirrored in Python over the 25 MB fixture: 692 spine documents,
+  409 contents entries, 3 front matter, 407 story chapters, 86 split chapters, every document
+  rendered exactly once and in order; chapter 20's three fragments all present, heading once. Unit
+  test `splitChapterMergesIntoOneChapterWithEveryFragment` builds a split-chapter EPUB and asserts
+  the merge, the heading drop, both fragments in the rendered payload, and that a caller which
+  passes no continuations still reads the first document alone.
+- **Deliberately not done.** The migration ships in the same release as the parser change rather
+  than a release earlier: the snapshot is not needed for correctness here, only as a record for the
+  next renumbering. `chapter_speaker_scripts` are dropped, not translated. The audiobook's own
+  chapter list (`chaptersJson`, the MP3 files) is untouched — those are audio chapters; only the
+  EPUB-facing indices in the sync map move.
+
+## Phase 15.9 — every chapter said "Front matter" in the bottom bar
+
+- **Symptom.** `The_Nebula_s_Civilization.epub` read "Front matter · N%" in the bottom bar on every
+  page instead of "Chapter N of 334".
+- **Cause.** Front matter was "everything before the first document whose contents label matches
+  `^(chapter|part|prologue|…)`". That book labels its chapters "1. Practice Game, Until Now" …
+  "330. …", and only its last four entries read "Chapter 329"–"Chapter 332", so the first match was
+  document 332 of 338: 332 documents became front matter and 4 became chapters.
+  `What_Should_I_Do_If_the_Me_Inside_the_Simulator_Wants_to_Tea.epub` is the other half of the same
+  bug — every label there is a bare number, nothing matched, so its cover, synopsis, title page and
+  table of contents were chapters 1–4.
+- **Fix.** `CHAPTER_TITLE` also accepts a bare number or a roman numeral followed by a separator
+  ("1. …", "12 — …", "IV. …"), which is how most translated web novels label a chapter.
+  `frontMatterCount` bounds the front-matter run to `(spineSize / 10).coerceIn(3, 30)` documents: a
+  first-chapter label past that is not trusted, and the book is read with no front matter at all
+  rather than losing every chapter number.
+- **Checked.** All three fixtures through the same rules: Ghost Story unchanged (3 front matter,
+  407 chapters, 86 split); Nebula 4 front matter + 334 chapters; Simulator 4 front matter + 444
+  chapters. Two unit tests — numbered labels find the first chapter, and a lone late "Chapter 9"
+  leaves 6 chapters and no front matter.
+- **Deliberately not done.** The test is still a title heuristic. A contents list with no
+  chapter-shaped label at all gets no front matter and no merging, which is the old behaviour and
+  cannot mislabel a chapter.

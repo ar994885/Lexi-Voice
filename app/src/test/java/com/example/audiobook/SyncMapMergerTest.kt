@@ -59,13 +59,29 @@ class SyncMapMergerTest {
     }
 
     @Test
-    fun `duplicate chapter keeps the first when equally complete`() {
-        val first = book("B", "LexiVoice", listOf(chapter(1, 3, fileName = "from-first.mp3")))
-        val second = book("B", "LexiVoice", listOf(chapter(1, 3, fileName = "from-second.mp3")))
+    fun `the same file described twice keeps the first when equally complete`() {
+        val first = book("B", "LexiVoice", listOf(chapter(1, 3, fileName = "same.mp3")))
+        val second = book("B", "LexiVoice", listOf(chapter(1, 3, fileName = "same.mp3")))
 
         val merged = SyncMapMerger.merge(listOf(first, second))!!
 
-        assertEquals("from-first.mp3", merged.chapters[0].fileName)
+        assertEquals(1, merged.chapters.size)
+        assertEquals("same.mp3", merged.chapters[0].fileName)
+    }
+
+    @Test
+    fun `several files of one merged chapter are all kept`() {
+        // One EPUB chapter split over three documents is three MP3 files sharing its chapter
+        // index. Collapsing them by index alone dropped every file after the first, and
+        // read-along stopped half-way through the chapter.
+        val part1 = book("B", "LexiVoice", listOf(chapter(7, 3, fileName = "part1.mp3")))
+        val part2 = book("B", "LexiVoice", listOf(chapter(7, 2, fileName = "part2.mp3")))
+
+        val merged = SyncMapMerger.merge(listOf(part1, part2))!!
+
+        assertEquals(2, merged.chapters.size)
+        assertEquals(listOf("part1.mp3", "part2.mp3"), merged.chapters.map { it.fileName })
+        assertEquals(listOf(7, 7), merged.chapters.map { it.chapterIndex })
     }
 
     @Test

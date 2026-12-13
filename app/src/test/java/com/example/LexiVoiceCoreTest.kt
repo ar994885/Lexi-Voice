@@ -16,6 +16,7 @@ import com.example.data.db.BookEntity
 import com.example.data.db.LexiDatabase
 import com.example.data.db.LibrarySortOption
 import com.example.epub.EpubParser
+import com.example.epub.continuationHrefs
 import com.example.export.ChapterTiming
 import com.example.export.M4aMetadataConfig
 import com.example.export.Mp3AudioEncoder
@@ -1497,6 +1498,319 @@ class LexiVoiceCoreTest {
             bb.putShort(s)
         }
         file.writeBytes(bb.array())
+    }
+
+    /**
+     * A chapter split across two documents must read as one chapter.
+     *
+     * Converters split long chapters into `_part1` / `_part2` files and repeat the chapter heading
+     * in each. Counting documents turned a 407-chapter novel into a 692-chapter one, and the
+     * reader paged a single chapter as if its fragments were separate chapters.
+     */
+    @Test
+    fun splitChapterMergesIntoOneChapterWithEveryFragment() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val epubFile = File(context.cacheDir, "split-chapter.epub")
+        createSplitChapterEpub(epubFile)
+
+        val structure = EpubParser.parseBookStructure(
+            context = context,
+            fileKey = epubFile.absolutePath,
+            isDirectPath = true,
+            fallbackTitle = "Split"
+        )
+
+        assertEquals(3, structure.chapters.size)
+        assertTrue(structure.chapters[0].isFrontMatter)
+        assertEquals("Chapter 1 - Orientation", structure.chapters[1].title)
+        assertEquals("OEBPS/ch1_part1.xhtml", structure.chapters[1].href)
+        assertEquals(
+            listOf("OEBPS/ch1_part1.xhtml", "OEBPS/ch1_part2.xhtml"),
+            structure.chapters[1].hrefs
+        )
+        assertEquals("Chapter 2 - Next", structure.chapters[2].title)
+
+        val chapter = structure.chapters[1]
+        val payload = EpubParser.loadChapterForWebView(
+            context = context,
+            fileKey = epubFile.absolutePath,
+            isDirectPath = true,
+            chapterIndex = chapter.index,
+            chapterHref = chapter.href,
+            chapterTitle = chapter.title,
+            continuationHrefs = chapter.continuationHrefs
+        )
+        // Both fragments are in the rendered chapter, not just the one it starts in.
+        assertTrue(payload.htmlWithSentenceSpans.contains("The first fragment ends here."))
+        assertTrue(payload.htmlWithSentenceSpans.contains("The second fragment begins here."))
+        // The heading the converter repeated at the top of the second fragment appears once:
+        // the chapter's own.
+        val body = payload.htmlWithSentenceSpans.substringAfter("<body")
+        assertEquals(1, Regex("Chapter 1 - Orientation").findAll(body).count())
+
+        val raw = EpubParser.loadChapterXhtmlRaw(
+            context = context,
+            fileKey = epubFile.absolutePath,
+            isDirectPath = true,
+            chapterHref = chapter.href,
+            continuationHrefs = chapter.continuationHrefs
+        ).orEmpty()
+        assertTrue(raw.contains("The first fragment ends here."))
+        assertTrue(raw.contains("The second fragment begins here."))
+
+        // Reading the chapter's own document alone still works, which is what every caller that
+        // has not been taught about continuations keeps doing.
+        val single = EpubParser.loadChapterXhtmlRaw(
+            context = context,
+            fileKey = epubFile.absolutePath,
+            isDirectPath = true,
+            chapterHref = chapter.href
+        ).orEmpty()
+        assertTrue(single.contains("The first fragment ends here."))
+        assertTrue(!single.contains("The second fragment begins here."))
+
+        epubFile.delete()
+    }
+
+    /**
+     * A contents list of bare numbers — "1. The Tribulation of Inner Demons" — is a chapter list.
+     *
+     * Reading it as front matter put a cover, a synopsis and a table of contents in the chapter
+     * list and gave the reader "Chapter 1 of 448" on the cover page.
+     */
+    @Test
+    fun numberedChapterLabelsFindTheFirstChapter() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val epubFile = File(context.cacheDir, "numbered-chapters.epub")
+        createEpubWithToc(
+            dest = epubFile,
+            documents = listOf(
+                "Cover" to "cover.xhtml",
+                "Synopsis" to "synopsis.xhtml",
+                "1. The Tribulation of Inner Demons" to "ch1.xhtml",
+                "2. I've already completed my tribulation" to "ch2.xhtml"
+            )
+        )
+
+        val structure = EpubParser.parseBookStructure(
+            context = context,
+            fileKey = epubFile.absolutePath,
+            isDirectPath = true,
+            fallbackTitle = "Numbered"
+        )
+
+        assertEquals(4, structure.chapters.size)
+        assertTrue(structure.chapters[0].isFrontMatter)
+        assertTrue(structure.chapters[1].isFrontMatter)
+        assertEquals("1. The Tribulation of Inner Demons", structure.chapters[2].title)
+        assertEquals(2, structure.chapters.count { !it.isFrontMatter })
+        epubFile.delete()
+    }
+
+    /**
+     * One "Chapter" label near the end of an otherwise numbered contents list must not turn the
+     * whole book into front matter: that made every chapter lose its number and the reader said
+     * "Front matter" on every page.
+     */
+    @Test
+    fun aChapterLabelOnlyNearTheEndDoesNotMakeTheWholeBookFrontMatter() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val epubFile = File(context.cacheDir, "late-chapter-label.epub")
+        createEpubWithToc(
+            dest = epubFile,
+            documents = listOf(
+                "Cover" to "cover.xhtml",
+                "First" to "ch1.xhtml",
+                "Second" to "ch2.xhtml",
+                "Third" to "ch3.xhtml",
+                "Fourth" to "ch4.xhtml",
+                "Chapter 9" to "ch5.xhtml"
+            )
+        )
+
+        val structure = EpubParser.parseBookStructure(
+            context = context,
+            fileKey = epubFile.absolutePath,
+            isDirectPath = true,
+            fallbackTitle = "Late label"
+        )
+
+        assertEquals(6, structure.chapters.size)
+        assertEquals(0, structure.chapters.count { it.isFrontMatter })
+        epubFile.delete()
+    }
+
+    /** A minimal EPUB 2 book: one spine document per pair, labelled by the contents list. */
+    private fun createEpubWithToc(dest: File, documents: List<Pair<String?, String>>) {
+        ZipOutputStream(FileOutputStream(dest)).use { zip ->
+            fun entry(name: String, body: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(body.toByteArray())
+                zip.closeEntry()
+            }
+
+            entry("mimetype", "application/epub+zip")
+            entry(
+                "META-INF/container.xml",
+                """
+                <?xml version="1.0"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>
+                """.trimIndent()
+            )
+            val manifest = documents.mapIndexed { idx, (_, file) ->
+                """    <item id="d$idx" href="$file" media-type="application/xhtml+xml"/>"""
+            }.joinToString("\n")
+            val spine = documents.indices.joinToString("\n") { idx ->
+                """    <itemref idref="d$idx"/>"""
+            }
+            entry(
+                "OEBPS/content.opf",
+                """
+                <?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Contents List Book</dc:title>
+                    <dc:creator>A. Writer</dc:creator>
+                    <dc:language>en</dc:language>
+                  </metadata>
+                  <manifest>
+                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                $manifest
+                  </manifest>
+                  <spine toc="ncx">
+                $spine
+                  </spine>
+                </package>
+                """.trimIndent()
+            )
+            val navPoints = documents.mapIndexedNotNull { idx, (label, file) ->
+                if (label == null) return@mapIndexedNotNull null
+                """
+                    <navPoint id="np$idx" playOrder="${idx + 1}">
+                      <navLabel><text>$label</text></navLabel>
+                      <content src="$file"/>
+                    </navPoint>
+                """.trimIndent()
+            }.joinToString("\n")
+            entry(
+                "OEBPS/toc.ncx",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+                  <navMap>
+                $navPoints
+                  </navMap>
+                </ncx>
+                """.trimIndent()
+            )
+            documents.forEach { (label, file) ->
+                entry(
+                    "OEBPS/$file",
+                    "<html><body><h1>${label ?: file}</h1><p>Text of $file.</p></body></html>"
+                )
+            }
+        }
+    }
+
+    private fun createSplitChapterEpub(dest: File) {
+        ZipOutputStream(FileOutputStream(dest)).use { zip ->
+            fun entry(name: String, body: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(body.toByteArray())
+                zip.closeEntry()
+            }
+
+            entry("mimetype", "application/epub+zip")
+            entry(
+                "META-INF/container.xml",
+                """
+                <?xml version="1.0"?>
+                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <rootfiles>
+                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>
+                """.trimIndent()
+            )
+            entry(
+                "OEBPS/content.opf",
+                """
+                <?xml version="1.0" encoding="utf-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>Split Chapter Book</dc:title>
+                    <dc:creator>A. Writer</dc:creator>
+                    <dc:language>en</dc:language>
+                  </metadata>
+                  <manifest>
+                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="p1" href="ch1_part1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="p2" href="ch1_part2.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine toc="ncx">
+                    <itemref idref="cover"/>
+                    <itemref idref="p1"/>
+                    <itemref idref="p2"/>
+                    <itemref idref="c2"/>
+                  </spine>
+                </package>
+                """.trimIndent()
+            )
+            entry(
+                "OEBPS/toc.ncx",
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+                  <navMap>
+                    <navPoint id="np1" playOrder="1">
+                      <navLabel><text>Chapter 1 - Orientation</text></navLabel>
+                      <content src="ch1_part1.xhtml"/>
+                    </navPoint>
+                    <navPoint id="np2" playOrder="2">
+                      <navLabel><text>Chapter 2 - Next</text></navLabel>
+                      <content src="ch2.xhtml"/>
+                    </navPoint>
+                  </navMap>
+                </ncx>
+                """.trimIndent()
+            )
+            entry(
+                "OEBPS/cover.xhtml",
+                """
+                <html><body><h1>Cover</h1><p>Cover page text.</p></body></html>
+                """.trimIndent()
+            )
+            entry(
+                "OEBPS/ch1_part1.xhtml",
+                """
+                <html><head><title>Chapter 1 - Orientation</title></head><body>
+                <h1>Chapter 1 - Orientation</h1>
+                <p>The first fragment ends here.</p>
+                </body></html>
+                """.trimIndent()
+            )
+            entry(
+                "OEBPS/ch1_part2.xhtml",
+                """
+                <html><head><title>Chapter 1 - Orientation</title></head><body>
+                <h1>Chapter 1 - Orientation</h1>
+                <p>The second fragment begins here.</p>
+                </body></html>
+                """.trimIndent()
+            )
+            entry(
+                "OEBPS/ch2.xhtml",
+                """
+                <html><body><h1>Chapter 2 - Next</h1><p>Another chapter entirely.</p></body></html>
+                """.trimIndent()
+            )
+        }
     }
 
     private fun createSampleEpub(dest: File) {

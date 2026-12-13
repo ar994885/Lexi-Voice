@@ -10,6 +10,8 @@ import com.example.attribution.ChapterCastEvidence
 import com.example.attribution.WholeBookScanSession
 import com.example.attribution.CharacterCastJsonStore
 import com.example.epub.EpubParser
+import com.example.epub.allHrefs
+import com.example.epub.continuationHrefs
 import com.example.attribution.CharacterProfile
 import com.example.attribution.Gender
 import com.example.attribution.SpeakerAttributionEngine
@@ -464,6 +466,12 @@ class CharacterVoiceRepository(
     /** One chapter, read once and reused by both analysis passes. */
     private data class LoadedChapter(
         val index: Int,
+        /**
+         * Every document of the chapter, `|`-joined, not just the first.
+         *
+         * The book signature hashes this: when a converter splits a chapter differently, the
+         * grouping changes while no chapter's text does, and the saved scan has to be re-run.
+         */
         val href: String,
         val title: String,
         val rawXhtml: String?,
@@ -547,7 +555,10 @@ class CharacterVoiceRepository(
                         context = ctx,
                         fileKey = fileKey,
                         isDirectPath = isDirectPath,
-                        chapterHref = summary.href
+                        chapterHref = summary.href,
+                        // A split chapter is one chapter: its later fragments carry dialogue the
+                        // first fragment never sees, and the hash below must cover all of them.
+                        continuationHrefs = summary.continuationHrefs
                     )
                 }.getOrNull()
                 // Built from the markup just read, rather than opening the archive a second time
@@ -571,7 +582,8 @@ class CharacterVoiceRepository(
                             chapterHref = summary.href,
                             chapterTitle = summary.title,
                             visualRules = emptyList(),
-                            bookId = bookId
+                            bookId = bookId,
+                            continuationHrefs = summary.continuationHrefs
                         ).sentences
                     }
                 }.getOrDefault(emptyList())
@@ -586,7 +598,7 @@ class CharacterVoiceRepository(
                 loaded.add(
                     LoadedChapter(
                         index = index,
-                        href = summary.href,
+                        href = summary.allHrefs.joinToString("|"),
                         title = summary.title,
                         rawXhtml = rawXhtml,
                         sentences = sentences,

@@ -23,6 +23,9 @@ import com.example.data.repo.WholeBookCastStateHolder
 import com.example.data.prefs.ReaderSettings
 import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
+import com.example.epub.allHrefs
+import com.example.epub.continuationAnchorId
+import com.example.epub.continuationHrefs
 import com.example.export.EpubExportResult
 import com.example.export.EpubExporter
 import com.example.tts.CharacterVoiceCatalog
@@ -385,7 +388,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                             chapterHref = summary.href,
                             chapterTitle = summary.title,
                             visualRules = visualRules,
-                            bookId = current.book.id
+                            bookId = current.book.id,
+                            continuationHrefs = summary.continuationHrefs
                         )
                     }
                     _uiState.value = _uiState.value.copy(
@@ -447,6 +451,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val hasPendingJump = pendingJumpBookId == bookId && pendingJumpChapter >= 0
+            // Indexing only reads the package document, where a chapter split over four files
+            // counts as four. Now that the real list is known, store the real count so the
+            // shelf and the book screen stop saying "Ch 5 / 692" for a 407-chapter book.
+            if (book.chapterCount != chapters.size) {
+                libraryRepo.updateChapterCount(book.id, chapters.size)
+            }
             val targetChapterIdx = if (hasPendingJump) {
                 pendingJumpChapter.coerceIn(0, chapters.lastIndex)
             } else {
@@ -480,7 +490,8 @@ chapterIndex = targetChapterIdx,
 chapterHref = chapters[targetChapterIdx].href,
 chapterTitle = chapters[targetChapterIdx].title,
 visualRules = visualRules,
-bookId = book.id
+bookId = book.id,
+continuationHrefs = chapters[targetChapterIdx].continuationHrefs
 )
 }
 _uiState.value = ReaderUiState(
@@ -531,7 +542,8 @@ pushSessionToTts(book, chapters, targetChapterIdx, payload)
                         chapterHref = chapters[index].href,
                         chapterTitle = chapters[index].title,
                         visualRules = visualRules,
-                        bookId = book.id
+                        bookId = book.id,
+                        continuationHrefs = chapters[index].continuationHrefs
                     )
                 }.getOrNull()
             }
@@ -564,7 +576,8 @@ chapterIndex = chapterIndex,
 chapterHref = summary.href,
 chapterTitle = summary.title,
 visualRules = visualRules,
-bookId = book.id
+bookId = book.id,
+continuationHrefs = summary.continuationHrefs
 )
 }
 _uiState.value = _uiState.value.copy(
@@ -606,7 +619,8 @@ chapterIndex = ttsChapterIndex,
 chapterHref = summary.href,
 chapterTitle = summary.title,
 visualRules = visualRules,
-bookId = current.book.id
+bookId = current.book.id,
+continuationHrefs = summary.continuationHrefs
 )
 }
 _uiState.value = _uiState.value.copy(
@@ -631,7 +645,8 @@ chapterIndex = current.currentChapterIndex,
 chapterHref = summary.href,
 chapterTitle = summary.title,
 visualRules = visualRules,
-bookId = book.id
+bookId = book.id,
+continuationHrefs = summary.continuationHrefs
 )
 }
 _uiState.value = _uiState.value.copy(
@@ -907,7 +922,8 @@ customFontName = fontNameWithoutExt
             _isAnalyzingCast.value = true
             _castingError.value = null
             val ttsState = TtsStateHolder.state.value
-            val chapterHref = current.chapters.getOrNull(current.currentChapterIndex)?.href.orEmpty()
+            val currentSummary = current.chapters.getOrNull(current.currentChapterIndex)
+            val chapterHref = currentSummary?.href.orEmpty()
             // The raw XHTML, so the pre-processor sees scene breaks and real paragraph tags
             // rather than the flattened text the reader renders.
             val rawXhtml = withContext(Dispatchers.IO) {
@@ -916,7 +932,10 @@ customFontName = fontNameWithoutExt
                         context = app,
                         fileKey = book.fileKey,
                         isDirectPath = book.isDirectPath,
-                        chapterHref = chapterHref
+                        chapterHref = chapterHref,
+                        // A split chapter's later fragments hold half its dialogue; without
+                        // them the cast is attributed from the first fragment alone.
+                        continuationHrefs = currentSummary.continuationHrefs
                     )
                 } else null
             } ?: current.webChapterPayload?.htmlWithSentenceSpans.orEmpty()
@@ -1176,18 +1195,33 @@ customFontName = fontNameWithoutExt
                 EpubParser.normalizeZipPath("$currentDir$decodedPath")
             }
 
-            val matchedIndex = chapters.indexOfFirst { ch ->
-                EpubParser.normalizeZipPath(ch.href).equals(resolvedPath, ignoreCase = true)
+            val matched = chapters.indexOfFirst { ch ->
+                ch.allHrefs.any { href ->
+                    EpubParser.normalizeZipPath(href).equals(resolvedPath, ignoreCase = true)
+                }
             }.takeIf { it >= 0 } ?: chapters.indexOfFirst { ch ->
-                val normCh = EpubParser.normalizeZipPath(ch.href)
                 val normRaw = EpubParser.normalizeZipPath(decodedPath)
-                normCh.equals(normRaw, ignoreCase = true) ||
-                    normCh.endsWith("/$normRaw", ignoreCase = true) ||
-                    normRaw.endsWith("/$normCh", ignoreCase = true) ||
-                    File(normCh).name.equals(File(resolvedPath).name, ignoreCase = true)
+                ch.allHrefs.any { href ->
+                    val normCh = EpubParser.normalizeZipPath(href)
+                    normCh.equals(normRaw, ignoreCase = true) ||
+                        normCh.endsWith("/$normRaw", ignoreCase = true) ||
+                        normRaw.endsWith("/$normCh", ignoreCase = true) ||
+                        File(normCh).name.equals(File(resolvedPath).name, ignoreCase = true)
+                }
             }
 
-            return matchedIndex to anchorPart
+            // A contents entry can point at a fragment that is no longer its own chapter.
+            // The chapter is the same either way; the fragment just says where inside it to
+            // land, so hand back the anchor the merged document gave that fragment.
+            val chapter = chapters.getOrNull(matched)
+            val anchorInsideChapter = if (chapter != null && anchorPart == null) {
+                val ordinal = chapter.allHrefs.indexOfFirst { href ->
+                    EpubParser.normalizeZipPath(href).equals(resolvedPath, ignoreCase = true)
+                }
+                if (ordinal > 0) continuationAnchorId(ordinal) else null
+            } else null
+
+            return matched to (anchorPart ?: anchorInsideChapter)
         }
     }
 }

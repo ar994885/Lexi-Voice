@@ -1120,6 +1120,173 @@ class AudiobookRepository(
      * when the same name is copied twice: `sync_map (1).json`, `sync_map_1.json`,
      * `sync_map-2.json`.
      */
+    /** What [remapSyncMapsForBook] did, so the caller can log or report it. */
+    data class SyncRemapOutcome(val remapped: Int = 0, val unlinked: Int = 0)
+
+    /**
+     * Rewrites the chapter indices of every sync map that belongs to an audiobook exported from
+     * [bookFileKey], then rebuilds the flattened timeline the player actually reads.
+     *
+     * Only the JSON changes: the MP3/M4B files are untouched. An audiobook whose maps cannot be
+     * read, or whose chapters cannot be mapped, is **unlinked** rather than left pointing at a
+     * chapter that moved — the player then asks to re-link instead of jumping to the wrong place.
+     */
+    suspend fun remapSyncMapsForBook(
+        bookFileKey: String,
+        remapChapter: suspend (oldChapterIndex: Int) -> Int?,
+        remapSentence: suspend (oldChapterIndex: Int, oldSentenceIndex: Int, text: String) -> Int
+    ): SyncRemapOutcome = withContext(Dispatchers.IO) {
+        var remapped = 0
+        var unlinked = 0
+        val linked = runCatching { audiobookDao.getAllAudiobooksOnce() }
+            .getOrDefault(emptyList())
+            .filter { it.sourceEpubKey == bookFileKey }
+        for (audiobook in linked) {
+            val ok = runCatching { remapOneAudiobook(audiobook, remapChapter, remapSentence) }
+                .getOrDefault(false)
+            if (ok) {
+                remapped++
+            } else {
+                audiobookDao.clearSourceEpubLink(audiobook.id)
+                unlinked++
+            }
+        }
+        SyncRemapOutcome(remapped = remapped, unlinked = unlinked)
+    }
+
+    /**
+     * Remaps one audiobook's maps in place, then rewrites the consolidated map and the timeline.
+     *
+     * Every map in the folder is rewritten, not just `sync_map.json`: the folder scan merges all
+     * of them by chapter index, so a stale duplicate left behind would merge the old numbering
+     * straight back in.
+     */
+    private suspend fun remapOneAudiobook(
+        audiobook: AudiobookEntity,
+        remapChapter: suspend (oldChapterIndex: Int) -> Int?,
+        remapSentence: suspend (oldChapterIndex: Int, oldSentenceIndex: Int, text: String) -> Int
+    ): Boolean {
+        val folder = audiobook.folderUri?.takeIf { it.isNotBlank() } ?: return false
+        var unmapped = false
+
+        suspend fun remap(map: BookSyncMap): BookSyncMap {
+            val chapters = map.chapters.map { chapter ->
+                val newIndex = remapChapter(chapter.chapterIndex)
+                if (newIndex == null) {
+                    unmapped = true
+                    chapter
+                } else {
+                    chapter.copy(
+                        chapterIndex = newIndex,
+                        sentences = chapter.sentences.map { sentence ->
+                            sentence.copy(
+                                sentenceIndex = remapSentence(
+                                    chapter.chapterIndex,
+                                    sentence.sentenceIndex,
+                                    sentence.text
+                                )
+                            )
+                        }
+                    )
+                }
+            }
+            return map.copy(chapters = chapters.sortedBy { it.chapterIndex })
+        }
+
+        // Decode and remap everything first, so a map that cannot be remapped leaves the folder
+        // exactly as it was instead of half-written.
+        val targets = mutableListOf<Pair<Any, BookSyncMap>>()
+        if (audiobook.isDirectPath) {
+            val dir = File(folder)
+            if (!dir.isDirectory) return false
+            val files = (dir.listFiles() ?: emptyArray()).filter { it.isFile && isSyncMapFileName(it.name) }
+            if (files.isEmpty()) return false
+            for (file in files) {
+                val map = runCatching { SyncAlignmentSerializer.decodeBookSyncMap(file.readText()) }
+                    .getOrNull() ?: return false
+                targets += file to remap(map)
+            }
+        } else {
+            val dirUri = Uri.parse(folder)
+            val uris = listSyncMapUris(dirUri)
+            if (uris.isEmpty()) return false
+            for (uri in uris) {
+                val map = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                        SyncAlignmentSerializer.decodeBookSyncMap(reader.readText())
+                    }
+                }.getOrNull() ?: return false
+                targets += uri to remap(map)
+            }
+        }
+        if (unmapped || targets.isEmpty()) return false
+
+        for ((target, map) in targets) {
+            if (target is File) {
+                writeConsolidatedSyncMapToFile(target, map)
+            } else if (target is Uri) {
+                writeSyncMapToDocument(target, map)
+            }
+        }
+
+        val consolidated = SyncMapMerger.merge(targets.map { it.second }) ?: return false
+        if (consolidated.chapters.isEmpty()) return false
+        if (audiobook.isDirectPath) {
+            writeConsolidatedSyncMapToFile(File(folder, SYNC_MAP_FILE_NAME), consolidated)
+        } else {
+            writeConsolidatedSyncMapToDocument(Uri.parse(folder), consolidated)
+        }
+        writeFlattenedSyncFor(audiobook, consolidated)
+        return true
+    }
+
+    /** Rebuilds the local timeline file the player reads, from the remapped map. */
+    private fun writeFlattenedSyncFor(audiobook: AudiobookEntity, map: BookSyncMap) {
+        val flattened = SyncAlignmentSerializer.flattenToTimeline(map)
+        if (flattened.segments.isEmpty()) return
+        val target = audiobook.syncJsonPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?: File(
+                File(context.filesDir, "sync").apply { mkdirs() },
+                "${sha256("folder://${audiobook.folderUri}")}.json"
+            )
+        target.parentFile?.mkdirs()
+        SyncAlignmentSerializer.saveSegments(target, flattened.segments)
+    }
+
+    /** Overwrites an existing sync map document, keeping its name. */
+    private fun writeSyncMapToDocument(documentUri: Uri, map: BookSyncMap) {
+        runCatching {
+            val json = SyncAlignmentSerializer.encodeBookSyncMap(map)
+            context.contentResolver.openOutputStream(documentUri, "wt")?.use { out ->
+                out.write(json.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+        }
+    }
+
+    /** Every `sync_map*.json` directly inside a tree-backed folder. */
+    private fun listSyncMapUris(dirUri: Uri): List<Uri> = runCatching {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            dirUri, DocumentsContract.getDocumentId(dirUri)
+        )
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        )
+        val found = mutableListOf<Uri>()
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(nameIdx) ?: continue
+                if (!isSyncMapFileName(name)) continue
+                val id = cursor.getString(idIdx) ?: continue
+                found += DocumentsContract.buildDocumentUriUsingTree(dirUri, id)
+            }
+        }
+        found
+    }.getOrDefault(emptyList())
+
     private fun isSyncMapFileName(name: String): Boolean {
         val n = name.trim().lowercase(Locale.ROOT)
         return n.startsWith("sync_map") && n.endsWith(".json")

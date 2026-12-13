@@ -270,6 +270,17 @@ class LibraryRepository(
         bookDao.updatePagedRatio(bookId, ratio.coerceIn(0f, 1f))
     }
 
+    /**
+     * The chapter count as the reader counts it.
+     *
+     * Indexing can only read the package document, where a chapter split over four files counts
+     * as four; once a book has actually been parsed, the merged count is the true one and every
+     * "Ch 5 / 692" on the shelf should say 407.
+     */
+    suspend fun updateChapterCount(bookId: Long, chapterCount: Int) = withContext(Dispatchers.IO) {
+        bookDao.updateChapterCount(bookId, chapterCount.coerceAtLeast(1))
+    }
+
     suspend fun updateBookShelf(bookId: Long, shelfId: Long) = withContext(Dispatchers.IO) {
         bookDao.updateBookShelf(bookId, shelfId)
     }

@@ -32,6 +32,7 @@ import com.example.data.db.BookCharacterEntity
 import com.example.data.repo.ChapterCastResult
 import com.example.epub.EpubParser
 import com.example.epub.ReaderSentence
+import com.example.epub.continuationHrefs
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
 import kotlinx.coroutines.CoroutineScope
@@ -1833,7 +1834,10 @@ class TtsPlaybackService : Service() {
                     isDirectPath = session.isDirectPath,
                     chapterIndex = targetChapterIdx,
                     chapterHref = chapterSummary.href,
-                    chapterTitle = chapterSummary.title
+                    chapterTitle = chapterSummary.title,
+                    // Playback of a split chapter has to speak its later fragments too,
+                    // otherwise it stops part-way and jumps to the next chapter.
+                    continuationHrefs = chapterSummary.continuationHrefs
                 )
             }
             if (content.sentences.isEmpty()) {

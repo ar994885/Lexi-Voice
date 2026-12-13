@@ -20,6 +20,8 @@ data class SelectableExportChapter(
     val originalTitle: String,
     var exportTitle: String,
     val href: String,
+    /** Every document of the chapter, [href] first. See [ExportChapterRequest.hrefs]. */
+    val hrefs: List<String> = emptyList(),
     val wordCount: Int,
     val estimatedMinutes: Int,
     val plainTextOverride: String? = null,

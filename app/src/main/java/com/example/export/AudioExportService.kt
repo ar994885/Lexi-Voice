@@ -210,7 +210,14 @@ class AudioExportService : Service() {
                 val needSentenceWavs = buildM4b || wantSentenceSync
 
                 val chapterSummaries = config.chapters.map {
-                    EpubChapterSummary(index = it.index, title = it.originalTitle, href = it.href)
+                    // hrefs travels with the request: an export of a split chapter has to read
+                    // every document of it, not just the one the chapter starts in.
+                    EpubChapterSummary(
+                        index = it.index,
+                        title = it.originalTitle,
+                        href = it.href,
+                        hrefs = it.hrefs
+                    )
                 }
 
                 val chapterSentencesMap: Map<Int, List<ReaderSentence>> =

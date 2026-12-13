@@ -1123,14 +1123,13 @@ fun ReaderScreen(
                             )
                             // Chapter position only: the chapter name belongs in the
                             // footer, and the same figure must not appear twice (8.5.1).
-                            // The list carries front matter and continuation documents, so the
-                            // raw index is not a chapter number: cover, information and synopsis
-                            // used to make chapter 1 read "Chapter 4 of 692".
+                            // Front matter is in the list but is not a chapter, so the raw index
+                            // is not a chapter number: cover, information and synopsis used to
+                            // make chapter 1 read "Chapter 4 of 692". A split chapter is one
+                            // entry now, so its fragments no longer consume a number either.
                             val chaptersNow = uiState.chapters
                             val currentChapter = chaptersNow.getOrNull(uiState.currentChapterIndex)
-                            val numberedTotal = chaptersNow.count {
-                                !it.isFrontMatter && !it.continuesChapter
-                            }
+                            val numberedTotal = chaptersNow.count { !it.isFrontMatter }
                             val chNum = when {
                                 chaptersNow.isEmpty() -> ""
                                 currentChapter == null -> ""
@@ -1140,9 +1139,8 @@ fun ReaderScreen(
                                 else -> {
                                     val position = chaptersNow
                                         .take(uiState.currentChapterIndex + 1)
-                                        .count { !it.isFrontMatter && !it.continuesChapter }
-                                    "Chapter $position of $numberedTotal" +
-                                        if (currentChapter.continuesChapter) " (cont.)" else ""
+                                        .count { !it.isFrontMatter }
+                                    "Chapter $position of $numberedTotal"
                                 }
                             }
                             Text(
@@ -1246,9 +1244,9 @@ fun ReaderScreen(
             } else {
                 val barChapters = uiState.chapters
                 val barCurrent = barChapters.getOrNull(uiState.currentChapterIndex)
-                val barNumberedTotal = barChapters.count { !it.isFrontMatter && !it.continuesChapter }
+                val barNumberedTotal = barChapters.count { !it.isFrontMatter }
                 val barPosition = barChapters.take(uiState.currentChapterIndex + 1)
-                    .count { !it.isFrontMatter && !it.continuesChapter }
+                    .count { !it.isFrontMatter }
                 ReaderAppearanceBottomBar(
                     readerSettings = readerSettings,
                     currentChapterIndex = uiState.currentChapterIndex,
