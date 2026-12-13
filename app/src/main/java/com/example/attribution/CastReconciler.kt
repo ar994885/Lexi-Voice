@@ -70,6 +70,18 @@ object CastReconciler {
             }
         }
 
+        // How often each name sat directly beside a speech verb. This is the syntactic test: a
+        // person is named in speech tags constantly, a cultivation term never is.
+        val speechTagHits = HashMap<String, Int>()
+        for (chapter in chapters) {
+            for (profile in chapter.characters) {
+                val key = NameLexicon.key(profile.canonicalName)
+                if (profile.speechTagHits > 0) {
+                    speechTagHits[key] = (speechTagHits[key] ?: 0) + profile.speechTagHits
+                }
+            }
+        }
+
         // One merged view of each name, across all chapters.
         class Aggregate(
             var name: String,
@@ -166,7 +178,11 @@ object CastReconciler {
             // cast: "Zhou Family" is a faction whether or not a bad attribution gave it a line.
             val kind = NameLexicon.classifyKind(saved.canonicalName, chaptersSpoken)
             val notACharacter = kind == NameKind.FACTION || kind == NameKind.PLACE
-            if (userOwned || keepBecauseUnreadable || (proven && !notACharacter)) {
+            // Grammar, not vocabulary: a person is named in speech tags, a thing is not. A title
+            // ("Elder Xu") is accepted in place of the tag count, because titles are reliable.
+            val behavesLikeASpeaker = (speechTagHits[key] ?: 0) >= MIN_SPEECH_TAGS ||
+                NameLexicon.hasTitleToken(saved.canonicalName)
+            if (userOwned || keepBecauseUnreadable || (proven && !notACharacter && behavesLikeASpeaker)) {
                 keep(key, saved.canonicalName)
             }
         }
@@ -178,6 +194,9 @@ object CastReconciler {
             if (chaptersSpoken < MIN_SPEAKING_CHAPTERS) continue
             val kind = NameLexicon.classifyKind(aggregate.name, chaptersSpoken)
             if (kind == NameKind.FACTION || kind == NameKind.PLACE) continue
+            val behavesLikeASpeaker = (speechTagHits[key] ?: 0) >= MIN_SPEECH_TAGS ||
+                NameLexicon.hasTitleToken(aggregate.name)
+            if (!behavesLikeASpeaker) continue
             keep(key, aggregate.name)
         }
 
@@ -214,7 +233,8 @@ object CastReconciler {
                 gender = aggregate.gender,
                 confidence = aggregate.confidence,
                 mentionCount = aggregate.mentionCount,
-                triggerLine = "Spoke in $chaptersSpoken of ${chapters.size} chapters"
+                triggerLine = "Spoke in $chaptersSpoken of ${chapters.size} chapters, " +
+                    "${speechTagHits[key] ?: 0} beside a speech verb"
             )
         }
 
@@ -243,4 +263,13 @@ object CastReconciler {
      * number that rules out a single slip without dropping the minor cast.
      */
     private const val MIN_SPEAKING_CHAPTERS = 2
+
+    /**
+     * Times a name must sit beside a speech verb to count as a speaker.
+     *
+     * This is the signal that separates a person from a cultivation term, and it is grammatical
+     * rather than lexical: `"…," said Chen Yuan` happens constantly, `"…," said Divine Sense`
+     * never does. Two is enough to rule out one stray match.
+     */
+    private const val MIN_SPEECH_TAGS = 2
 }

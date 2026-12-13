@@ -535,6 +535,10 @@ class CharacterVoiceRepository(
             // Read once: nothing is written until the single save at the end, so the cast does not
             // change while the scan runs. This used to be a full cast query per chapter, twice.
             val castAtStart = countCast(bookId)
+            // Every word this book also writes in lowercase. A name whose head word is in here is
+            // a common noun wearing capitals, which is what "Divine Sense" and "Reincarnation Law"
+            // are. Collected once, over the whole book, so the test needs no word list.
+            val lowercaseCounts = HashMap<String, Int>()
             val loaded = ArrayList<LoadedChapter>(chapters.size)
             for ((index, summary) in chapters.withIndex()) {
                 coroutineContext.ensureActive()
@@ -572,6 +576,13 @@ class CharacterVoiceRepository(
                     }
                 }.getOrDefault(emptyList())
 
+                if (!rawXhtml.isNullOrBlank()) {
+                    for (match in LOWERCASE_WORD.findAll(rawXhtml)) {
+                        val word = match.value
+                        lowercaseCounts[word] = (lowercaseCounts[word] ?: 0) + 1
+                    }
+                }
+
                 loaded.add(
                     LoadedChapter(
                         index = index,
@@ -598,6 +609,10 @@ class CharacterVoiceRepository(
                 )
             }
 
+            val commonWords = lowercaseCounts
+                .filterValues { it >= COMMON_WORD_FLOOR }
+                .keys
+
             // ---- Pass 2: evidence only. Nothing is written. ----
             WholeBookCastStateHolder.phase("Finding characters", chapters.size)
             // The reader's own decisions are the only prior: a stale auto entry must not be
@@ -615,7 +630,8 @@ class CharacterVoiceRepository(
                             sentences = chapter.sentences,
                             existingCast = pinnedPrior,
                             narrativeConfig = narrativeConfig,
-                            ignoredNames = ignoredNames
+                            ignoredNames = ignoredNames,
+                            commonWords = commonWords
                         )
                     }.getOrNull()
                     if (result != null) {
@@ -671,7 +687,8 @@ class CharacterVoiceRepository(
                         sentences = chapter.sentences,
                         existingCast = reconciliation.profiles,
                         narrativeConfig = narrativeConfig,
-                        ignoredNames = ignoredNames
+                        ignoredNames = ignoredNames,
+                        commonWords = commonWords
                     )
                     finalResults.add(
                         WholeBookCommit.ChapterResult(
@@ -778,6 +795,12 @@ class CharacterVoiceRepository(
         /** The review list is a shortlist, not a dump: the tail is never the interesting part. */
         const val MAX_SAVED_CANDIDATES = 60
     }
+
+    /** Words already lowercase in the source: the book telling us what its common nouns are. */
+    private val LOWERCASE_WORD = Regex("""\b[a-z][a-z'\u2019-]{2,}\b""")
+
+    /** Lowercase occurrences before a word counts as ordinary vocabulary rather than a name. */
+    private val COMMON_WORD_FLOOR = 3
 
     /** Characters in the saved cast, narrator excluded. */
     private suspend fun countCast(bookId: Long): Int = dao.getCharactersForBook(bookId)

@@ -60,7 +60,9 @@ data class CharacterProfile(
     val assignedVoiceId: String = "",
     val assignedEnginePackage: String = "",
     val assignedLocaleTag: String = "",
-    val colorHex: String = "#C96528"
+    val colorHex: String = "#C96528",
+    /** Times this name sat beside a speech verb, summed across the chapters that found it. */
+    val speechTagHits: Int = 0
 )
 
 /** Narrator voice plus the optional first-person protagonist used to resolve `I said`. */
@@ -188,6 +190,8 @@ internal data class CharacterEvidence(
     var malePronounHits: Int = 0,
     var femalePronounHits: Int = 0,
     val detectedTitles: MutableSet<String> = linkedSetOf(),
+    /** How often this name sat directly beside a speech verb: `said Lin`, `Lin said`. */
+    var speechTagHits: Int = 0,
     /** The sentence the name first appeared in, shown when a candidate is reviewed. */
     var firstMentionLine: String = "",
     var firstParagraphIndex: Int = -1

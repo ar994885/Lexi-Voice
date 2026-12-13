@@ -104,6 +104,7 @@ internal class CharacterEvidenceCollector {
         if (key in ignored) return clean
         val ev = evidence.getOrPut(key) { CharacterEvidence(rawName = clean, canonicalName = clean) }
         ev.mentionCount++
+        if (NameLexicon.isSpeechAdjacent(contextText, clean)) ev.speechTagHits++
         NameLexicon.extractLeadingHonorific(clean)?.let { ev.detectedTitles.add(it) }
         if (ev.firstMentionLine.isBlank()) {
             ev.firstMentionLine = sentenceContaining(contextText, clean)
@@ -620,6 +621,7 @@ internal class BayesianGenderClassifier(
                     gender = gender,
                     confidence = confidence,
                     mentionCount = mentions.coerceAtLeast(1),
+                    speechTagHits = group.sumOf { it.speechTagHits },
                     archetype = archetype,
                     assignedVoiceId = existing?.assignedVoiceId.orEmpty(),
                     assignedEnginePackage = existing?.assignedEnginePackage.orEmpty(),

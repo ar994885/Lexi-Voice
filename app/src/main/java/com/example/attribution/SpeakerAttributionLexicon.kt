@@ -339,7 +339,22 @@ internal object SpeakerLexicon {
         "river", "sea", "ocean", "valley", "cave", "temple", "pagoda", "tower",
         "gate", "gates", "palace", "palaces", "hall", "halls", "pavilion", "pavilions",
         "peak", "peaks", "kingdom", "kingdoms", "empire", "province", "provinces",
-        "leopard", "dragon", "tiger", "phoenix", "serpent"
+        "leopard", "dragon", "tiger", "phoenix", "serpent",
+        // Cultivation vocabulary that recurs hundreds of times and picks up a line from a bad
+        // attribution. Every one of these was a top-60 entry by mention count in a real book, so
+        // no threshold would have removed them. The book-wide common-word test above is the
+        // general fix; this list is the fast path for words that test cannot see.
+        "law", "laws", "sense", "senses", "ability", "abilities", "beast", "beasts",
+        "cultivation", "cultivator", "cultivators", "clone", "clones", "path", "abyss",
+        "territory", "core", "cores", "refining", "qi", "chaos", "root", "roots",
+        "ore", "karma", "ring", "rings", "wheel", "mahayana", "bitterness", "transmigration",
+        "mortal", "mortals", "foundation", "underworld", "integration", "pressure",
+        "perfection", "point", "points", "aura", "price", "year", "years", "space",
+        "boat", "plate", "interstice", "mimicry", "slip", "covenant", "bureau", "furnace",
+        "lighthouse", "lighthouses", "light", "shadow", "shadows", "shore", "pass",
+        "daos", "cultivate", "starfield", "starfields", "fortress", "federation",
+        "pollution", "trampoline", "remnants", "border", "wilderness", "sovereign",
+        "being", "beings"
     )
 
     /** Head words that make a phrase an organisation, never a person. */
@@ -556,6 +571,44 @@ internal object NameLexicon {
         }
         if (speakingChapters >= 2) return NameKind.PERSON
         return NameKind.UNKNOWN
+    }
+
+    /**
+     * True when the head of [name] is a word this book also writes in lowercase.
+     *
+     * This is the book teaching its own grammar: `Divine Sense` is a common noun wearing capitals
+     * because the same book writes `his divine sense` — while `Chen Yuan` survives, because `yuan`
+     * is never lowercase here. No word list, so it carries to the next book unchanged.
+     */
+    fun headIsCommonWord(name: String, commonWords: Set<String>): Boolean {
+        if (commonWords.isEmpty()) return false
+        val stripped = stripLeadingHonorific(name)
+        val head = stripped.split(WHITESPACE).lastOrNull()?.lowercase(Locale.ROOT)?.trimEnd('.')
+            ?: return false
+        return head.isNotEmpty() && head in commonWords
+    }
+
+    /** True when any part of [name] is a title: `Elder Xu`, `Professor Morris`, `Celestial Venerable Huanxi`. */
+    fun hasTitleToken(name: String): Boolean =
+        name.trim().split(WHITESPACE).any {
+            it.lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.SINGLE_WORD_HONORIFICS
+        }
+
+    /**
+     * True when [name] sits directly beside a speech verb: `said Lin`, `Lin said`, `asked Lin`.
+     *
+     * The one syntactic signal that separates a speaker from a thing. `Divine Sense` is never
+     * `"…," said Divine Sense`; a person is, constantly.
+     */
+    fun isSpeechAdjacent(text: String, name: String): Boolean {
+        val idx = text.indexOf(name)
+        if (idx < 0) return false
+        val before = text.substring(0, idx).trimEnd()
+        val after = text.substring((idx + name.length).coerceAtMost(text.length)).trimStart()
+        val beforeWord = before.takeLastWhile { it.isLetter() || it == '\'' }.lowercase(Locale.ROOT)
+        val afterWord = after.takeWhile { it.isLetter() || it == '\'' }.lowercase(Locale.ROOT)
+        return beforeWord in SpeakerLexicon.SPEECH_VERB_SET ||
+            afterWord in SpeakerLexicon.SPEECH_VERB_SET
     }
 
     /** True when the character before [index] opens dialogue: a quote mark or a dash. */

@@ -35,7 +35,13 @@ class SpeakerAttributionEngine {
         existingCast: List<CharacterProfile> = emptyList(),
         narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
         /** Names the reader marked "Ignore in this book"; they are never added again. */
-        ignoredNames: Set<String> = emptySet()
+        ignoredNames: Set<String> = emptySet(),
+        /**
+         * Words this book also writes in lowercase. A candidate whose head is one of them is a
+         * common noun wearing capitals, not a name. Empty for a single-chapter analysis, where
+         * there is no book-wide evidence to draw on.
+         */
+        commonWords: Set<String> = emptySet()
     ): ChapterAttributionResult {
         val paragraphs = if (!rawXhtml.isNullOrBlank()) {
             val parsed = XhtmlParagraphPreprocessor.parseXhtml(rawXhtml)
@@ -48,7 +54,8 @@ class SpeakerAttributionEngine {
             sentences = sentences,
             existingCast = existingCast,
             narrativeConfig = narrativeConfig,
-            ignoredNames = ignoredNames
+            ignoredNames = ignoredNames,
+            commonWords = commonWords
         )
     }
 
@@ -58,9 +65,13 @@ class SpeakerAttributionEngine {
         sentences: List<ReaderSentence> = emptyList(),
         existingCast: List<CharacterProfile> = emptyList(),
         narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
-        ignoredNames: Set<String> = emptySet()
+        ignoredNames: Set<String> = emptySet(),
+        commonWords: Set<String> = emptySet()
     ): ChapterAttributionResult {
         val collector = CharacterEvidenceCollector()
+        // A name the reader already owns is never dropped by the common-word test: their decision
+        // outranks the book's statistics.
+        val protectedKeys = existingCast.map { NameLexicon.key(it.canonicalName) }.toSet()
         val existingGenderMap = linkedMapOf<String, Pair<Gender, Float>>()
 
         // "Ignore in this book" is applied before anything is scanned, so an ignored name
@@ -107,6 +118,10 @@ class SpeakerAttributionEngine {
             val p = paragraphs[i]
             val mentions = (evidence.first + evidence.second.filter { NameLexicon.key(it.first) in strongNames })
                 .sortedBy { it.second }
+                .filterNot { mention ->
+                    NameLexicon.key(mention.first) !in protectedKeys &&
+                        NameLexicon.headIsCommonWord(mention.first, commonWords)
+                }
             paragraphMentions[i] = mentions
             val namesHere = mentions.map { it.first }.distinct()
             namesHere.forEach { lastMentionIndex[NameLexicon.key(it)] = i }
