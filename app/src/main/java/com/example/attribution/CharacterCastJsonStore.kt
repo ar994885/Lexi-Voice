@@ -209,11 +209,6 @@ class CharacterCastJsonStore(private val baseDir: File) {
         }
     }
 
-    /** Drops the "this book is analysed" record, so the next scan runs instead of short-circuiting. */
-    fun clearScanRecord(bookId: Long) {
-        runCatching { scanFileForBook(bookId).delete() }
-    }
-
     fun clear(bookId: Long) {
         runCatching { fileForBook(bookId).delete() }
     }
