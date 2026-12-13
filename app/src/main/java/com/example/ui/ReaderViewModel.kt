@@ -935,7 +935,7 @@ customFontName = fontNameWithoutExt
                         chapterHref = chapterHref,
                         // A split chapter's later fragments hold half its dialogue; without
                         // them the cast is attributed from the first fragment alone.
-                        continuationHrefs = currentSummary.continuationHrefs
+                        continuationHrefs = currentSummary?.continuationHrefs.orEmpty()
                     )
                 } else null
             } ?: current.webChapterPayload?.htmlWithSentenceSpans.orEmpty()
