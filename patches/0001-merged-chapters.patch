@@ -1,0 +1,2112 @@
+diff --git a/app/src/main/java/com/example/LexiVoiceApplication.kt b/app/src/main/java/com/example/LexiVoiceApplication.kt
+index 102d462..61b91d6 100644
+--- a/app/src/main/java/com/example/LexiVoiceApplication.kt
++++ b/app/src/main/java/com/example/LexiVoiceApplication.kt
+@@ -18,12 +18,14 @@ import com.example.data.repo.BackupSyncRepository
+ import com.example.data.repo.CharacterVoiceRepository
+ import com.example.data.repo.LibraryRepository
+ import com.example.data.repo.PronunciationRepository
++import com.example.epub.ChapterIndexMigrator
+ import com.example.library.FolderSyncWorker
+ import com.example.overlay.FloatingOverlayController
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.launch
+ 
+ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderFactory {
+ 
+@@ -160,6 +162,28 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
+         runCatching {
+             FolderSyncWorker.schedulePeriodic(this)
+         }
++        // One-time, and only once: chapters are now one entry per real chapter instead of one per
++        // spine document, so every stored chapter index — reading position, bookmarks, cast
++        // scripts, audiobook sync maps — has to be translated before a book is opened again.
++        // It records a version when it finishes, so every later start is a single preference read.
++        appScope.launch {
++            runCatching {
++                val report = ChapterIndexMigrator(
++                    context = this@LexiVoiceApplication,
++                    database = database,
++                    preferencesRepository = preferencesRepository,
++                    audiobookRepository = audiobookRepository
++                ).migrateIfNeeded()
++                Log.i(
++                    TAG,
++                    "chapter index migration: ${report.booksMigrated} migrated, " +
++                        "${report.booksSkipped} already current, " +
++                        "${report.booksUnreadable} unreadable, " +
++                        "${report.audiobooksRemapped} sync maps remapped, " +
++                        "${report.audiobooksUnlinked} audiobooks unlinked"
++                )
++            }.onFailure { Log.w(TAG, "chapter index migration failed", it) }
++        }
+     }
+ 
+     private fun createNotificationChannels() {
+@@ -226,6 +250,8 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
+     }
+ 
+     companion object {
++        private const val TAG = "LexiVoiceApp"
++
+         const val CHANNEL_TTS_PLAYBACK = "lexivoice_tts_playback"
+         const val CHANNEL_AUDIO_EXPORT = "lexivoice_audio_export"
+         const val CHANNEL_M4B_PLAYBACK = "lexivoice_m4b_playback"
+diff --git a/app/src/main/java/com/example/audiobook/SyncMapMerger.kt b/app/src/main/java/com/example/audiobook/SyncMapMerger.kt
+index 1e309d0..0c8068e 100644
+--- a/app/src/main/java/com/example/audiobook/SyncMapMerger.kt
++++ b/app/src/main/java/com/example/audiobook/SyncMapMerger.kt
+@@ -9,11 +9,14 @@ package com.example.audiobook
+  * and what happens whenever recordings made on one device are moved to another —
+  * every chapter outside the first file was invisible and sync silently stopped.
+  *
+- * Chapters are keyed by `chapterIndex`, so maps covering different ranges simply
+- * concatenate. Where two maps cover the *same* chapter, the entry with more
+- * sentences wins, because that is the more complete recording; a tie keeps the
+- * first. Book-level metadata is taken from the last map that supplies a non-blank
+- * value, so the most recent export wins.
++ * Chapters are keyed by `chapterIndex` **and file name**, so maps covering different
++ * ranges simply concatenate. The file name is part of the key because one EPUB chapter
++ * can be several audio files: since chapters are merged, every fragment of a split
++ * chapter shares its chapter's index, and keying by index alone dropped every fragment
++ * after the first — read-along then stopped half-way through the chapter. Where two maps
++ * describe the *same* file, the entry with more sentences wins, because that is the more
++ * complete recording; a tie keeps the first. Book-level metadata is taken from the last
++ * map that supplies a non-blank value, so the most recent export wins.
+  *
+  * Pure Kotlin with no Android dependencies, so it is directly unit-testable.
+  */
+@@ -22,16 +25,17 @@ object SyncMapMerger {
+     fun merge(maps: List<BookSyncMap>): BookSyncMap? {
+         if (maps.isEmpty()) return null
+ 
+-        val byIndex = LinkedHashMap<Int, SyncMapChapterEntry>()
++        val byChapterAndFile = LinkedHashMap<Pair<Int, String>, SyncMapChapterEntry>()
+         for (map in maps) {
+             for (chapter in map.chapters) {
+-                val existing = byIndex[chapter.chapterIndex]
++                val key = chapter.chapterIndex to chapter.fileName
++                val existing = byChapterAndFile[key]
+                 if (existing == null || chapter.sentences.size > existing.sentences.size) {
+-                    byIndex[chapter.chapterIndex] = chapter
++                    byChapterAndFile[key] = chapter
+                 }
+             }
+         }
+-        if (byIndex.isEmpty()) return null
++        if (byChapterAndFile.isEmpty()) return null
+ 
+         fun lastNonBlank(select: (BookSyncMap) -> String): String =
+             maps.asReversed().firstNotNullOfOrNull { select(it).takeIf(String::isNotBlank) } ?: ""
+@@ -45,7 +49,9 @@ object SyncMapMerger {
+             coverPath = maps.asReversed().firstNotNullOfOrNull { it.coverPath },
+             sourceEpubKey = maps.asReversed().firstNotNullOfOrNull { it.sourceEpubKey },
+             sourceEpubIsDirect = maps.any { it.sourceEpubIsDirect },
+-            chapters = byIndex.values.sortedBy { it.chapterIndex }
++            // Stable sort: the several files of one merged chapter keep the order the maps
++            // listed them in, which is the order they play in.
++            chapters = byChapterAndFile.values.sortedBy { it.chapterIndex }
+         )
+     }
+ 
+@@ -56,13 +62,16 @@ object SyncMapMerger {
+     fun isUpToDate(consolidated: BookSyncMap?, merged: BookSyncMap): Boolean {
+         if (consolidated == null) return false
+         if (consolidated.chapters.size != merged.chapters.size) return false
+-        if (consolidated.chapters.map { it.chapterIndex } != merged.chapters.map { it.chapterIndex }) {
++        val keys = merged.chapters.map { it.chapterIndex to it.fileName }
++        if (consolidated.chapters.map { it.chapterIndex to it.fileName } != keys) {
+             return false
+         }
+         // Sentence counts count too. A richer sibling map can add sentences to a
+         // chapter that is already present, and comparing only the chapter set left
+         // the consolidated file on disk permanently behind what playback used.
+-        val onDisk = consolidated.chapters.associate { it.chapterIndex to it.sentences.size }
+-        return merged.chapters.all { onDisk[it.chapterIndex] == it.sentences.size }
++        val onDisk = consolidated.chapters.associate {
++            (it.chapterIndex to it.fileName) to it.sentences.size
++        }
++        return merged.chapters.all { onDisk[it.chapterIndex to it.fileName] == it.sentences.size }
+     }
+ }
+diff --git a/app/src/main/java/com/example/data/db/Daos.kt b/app/src/main/java/com/example/data/db/Daos.kt
+index aabd9d0..73c4070 100644
+--- a/app/src/main/java/com/example/data/db/Daos.kt
++++ b/app/src/main/java/com/example/data/db/Daos.kt
+@@ -150,6 +150,39 @@ interface BookDao {
+     @Query("UPDATE books SET pagedRatio = :ratio WHERE id = :bookId")
+     suspend fun updatePagedRatio(bookId: Long, ratio: Float)
+ 
++    /**
++     * The merged chapter count, written once the reader has actually parsed the book.
++     *
++     * `books.chapterCount` comes from the package document's spine, so a 407-chapter novel
++     * whose chapters are split over 692 documents is stored as 692 until someone parses it.
++     */
++    @Query("UPDATE books SET chapterCount = :chapterCount WHERE id = :bookId")
++    suspend fun updateChapterCount(bookId: Long, chapterCount: Int)
++
++    /**
++     * Moves a book's saved place onto the merged chapter list, once.
++     *
++     * Written by ChapterIndexMigrator only, and deliberately does not touch progressPercent:
++     * the migrator runs at start-up, before the reader knows anything else about the book.
++     */
++    @Query(
++        """
++        UPDATE books SET
++            currentChapterIndex = :chapterIndex,
++            currentSentenceIndex = :sentenceIndex,
++            scrollOffset = :scrollOffset,
++            pagedRatio = :pagedRatio
++        WHERE id = :bookId
++        """
++    )
++    suspend fun migrateChapterPosition(
++        bookId: Long,
++        chapterIndex: Int,
++        sentenceIndex: Int,
++        scrollOffset: Int,
++        pagedRatio: Float
++    )
++
+     @Query("UPDATE books SET shelfId = :shelfId WHERE id = :bookId")
+     suspend fun updateBookShelf(bookId: Long, shelfId: Long)
+ 
+@@ -267,6 +300,13 @@ interface BookmarkDao {
+     @Query("SELECT * FROM bookmarks WHERE id = :id LIMIT 1")
+     suspend fun getBookmarkById(id: Long): BookmarkEntity?
+ 
++    /**
++     * A bookmark's chapter and sentence after the chapter list was merged. Written by
++     * ChapterIndexMigrator; the selected text, note and offsets are left exactly as they were.
++     */
++    @Query("UPDATE bookmarks SET chapterIndex = :chapterIndex, sentenceIndex = :sentenceIndex WHERE id = :id")
++    suspend fun migrateBookmarkPosition(id: Long, chapterIndex: Int, sentenceIndex: Int)
++
+     @Query("DELETE FROM bookmarks WHERE id = :id")
+     suspend fun deleteBookmark(id: Long)
+ 
+@@ -392,6 +432,15 @@ interface AudiobookDao {
+     @Query("UPDATE audiobooks SET lastPositionMs = :positionMs, lastPlayedAt = :playedAt WHERE id = :id")
+     suspend fun updatePlaybackProgress(id: Long, positionMs: Long, playedAt: Long)
+ 
++    /**
++     * Drops a link whose sync map could not be remapped onto the merged chapter list.
++     *
++     * The audio files and the map stay where they are; clearing the link is what makes the
++     * player say "sync needs re-linking" instead of jumping to a chapter that moved.
++     */
++    @Query("UPDATE audiobooks SET sourceEpubKey = NULL, sourceEpubIsDirect = 0 WHERE id = :id")
++    suspend fun clearSourceEpubLink(id: Long)
++
+     @Query("DELETE FROM audiobooks WHERE id = :id")
+     suspend fun deleteAudiobook(id: Long)
+ }
+diff --git a/app/src/main/java/com/example/data/prefs/PreferencesRepository.kt b/app/src/main/java/com/example/data/prefs/PreferencesRepository.kt
+index d45ac8e..e318fdb 100644
+--- a/app/src/main/java/com/example/data/prefs/PreferencesRepository.kt
++++ b/app/src/main/java/com/example/data/prefs/PreferencesRepository.kt
+@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
+ import androidx.datastore.preferences.preferencesDataStore
+ import com.example.ui.theme.ReaderThemeMode
+ import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.map
+ import org.json.JSONArray
+ import org.json.JSONObject
+@@ -162,6 +163,8 @@ class PreferencesRepository(private val context: Context) {
+ 
+         val AUDIOBOOK_REWIND_SEC = intPreferencesKey("audiobook_rewind_sec")
+         val AUDIOBOOK_FORWARD_SEC = intPreferencesKey("audiobook_forward_sec")
++
++        val CHAPTER_INDEX_VERSION = intPreferencesKey("chapter_index_version")
+     }
+ 
+     private fun decodeReaderSettings(prefs: Preferences): ReaderSettings {
+@@ -333,6 +336,20 @@ class PreferencesRepository(private val context: Context) {
+         context.dataStore.edit { it[Keys.APP_THEME_MODE] = mode.name }
+     }
+ 
++    /**
++     * Which chapter numbering the stored chapter indices were written in.
++     *
++     * 1 = one chapter per spine document, which is every build before chapters were merged;
++     * 2 = merged chapters. An install that has never run the migrator reads 1, which is what
++     * makes the migration run exactly once and never again.
++     */
++    suspend fun getChapterIndexVersion(): Int =
++        context.dataStore.data.first()[Keys.CHAPTER_INDEX_VERSION] ?: 1
++
++    suspend fun setChapterIndexVersion(version: Int) {
++        context.dataStore.edit { it[Keys.CHAPTER_INDEX_VERSION] = version }
++    }
++
+     suspend fun setGridView(grid: Boolean) {
+         context.dataStore.edit { it[Keys.LIBRARY_GRID_VIEW] = grid }
+     }
+diff --git a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+index 9e3e6d8..4586cc4 100644
+--- a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
++++ b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+@@ -1120,6 +1120,173 @@ class AudiobookRepository(
+      * when the same name is copied twice: `sync_map (1).json`, `sync_map_1.json`,
+      * `sync_map-2.json`.
+      */
++    /** What [remapSyncMapsForBook] did, so the caller can log or report it. */
++    data class SyncRemapOutcome(val remapped: Int = 0, val unlinked: Int = 0)
++
++    /**
++     * Rewrites the chapter indices of every sync map that belongs to an audiobook exported from
++     * [bookFileKey], then rebuilds the flattened timeline the player actually reads.
++     *
++     * Only the JSON changes: the MP3/M4B files are untouched. An audiobook whose maps cannot be
++     * read, or whose chapters cannot be mapped, is **unlinked** rather than left pointing at a
++     * chapter that moved — the player then asks to re-link instead of jumping to the wrong place.
++     */
++    suspend fun remapSyncMapsForBook(
++        bookFileKey: String,
++        remapChapter: suspend (oldChapterIndex: Int) -> Int?,
++        remapSentence: suspend (oldChapterIndex: Int, oldSentenceIndex: Int, text: String) -> Int
++    ): SyncRemapOutcome = withContext(Dispatchers.IO) {
++        var remapped = 0
++        var unlinked = 0
++        val linked = runCatching { audiobookDao.getAllAudiobooksOnce() }
++            .getOrDefault(emptyList())
++            .filter { it.sourceEpubKey == bookFileKey }
++        for (audiobook in linked) {
++            val ok = runCatching { remapOneAudiobook(audiobook, remapChapter, remapSentence) }
++                .getOrDefault(false)
++            if (ok) {
++                remapped++
++            } else {
++                audiobookDao.clearSourceEpubLink(audiobook.id)
++                unlinked++
++            }
++        }
++        SyncRemapOutcome(remapped = remapped, unlinked = unlinked)
++    }
++
++    /**
++     * Remaps one audiobook's maps in place, then rewrites the consolidated map and the timeline.
++     *
++     * Every map in the folder is rewritten, not just `sync_map.json`: the folder scan merges all
++     * of them by chapter index, so a stale duplicate left behind would merge the old numbering
++     * straight back in.
++     */
++    private suspend fun remapOneAudiobook(
++        audiobook: AudiobookEntity,
++        remapChapter: suspend (oldChapterIndex: Int) -> Int?,
++        remapSentence: suspend (oldChapterIndex: Int, oldSentenceIndex: Int, text: String) -> Int
++    ): Boolean {
++        val folder = audiobook.folderUri?.takeIf { it.isNotBlank() } ?: return false
++        var unmapped = false
++
++        suspend fun remap(map: BookSyncMap): BookSyncMap {
++            val chapters = map.chapters.map { chapter ->
++                val newIndex = remapChapter(chapter.chapterIndex)
++                if (newIndex == null) {
++                    unmapped = true
++                    chapter
++                } else {
++                    chapter.copy(
++                        chapterIndex = newIndex,
++                        sentences = chapter.sentences.map { sentence ->
++                            sentence.copy(
++                                sentenceIndex = remapSentence(
++                                    chapter.chapterIndex,
++                                    sentence.sentenceIndex,
++                                    sentence.text
++                                )
++                            )
++                        }
++                    )
++                }
++            }
++            return map.copy(chapters = chapters.sortedBy { it.chapterIndex })
++        }
++
++        // Decode and remap everything first, so a map that cannot be remapped leaves the folder
++        // exactly as it was instead of half-written.
++        val targets = mutableListOf<Pair<Any, BookSyncMap>>()
++        if (audiobook.isDirectPath) {
++            val dir = File(folder)
++            if (!dir.isDirectory) return false
++            val files = (dir.listFiles() ?: emptyArray()).filter { it.isFile && isSyncMapFileName(it.name) }
++            if (files.isEmpty()) return false
++            for (file in files) {
++                val map = runCatching { SyncAlignmentSerializer.decodeBookSyncMap(file.readText()) }
++                    .getOrNull() ?: return false
++                targets += file to remap(map)
++            }
++        } else {
++            val dirUri = Uri.parse(folder)
++            val uris = listSyncMapUris(dirUri)
++            if (uris.isEmpty()) return false
++            for (uri in uris) {
++                val map = runCatching {
++                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
++                        SyncAlignmentSerializer.decodeBookSyncMap(reader.readText())
++                    }
++                }.getOrNull() ?: return false
++                targets += uri to remap(map)
++            }
++        }
++        if (unmapped || targets.isEmpty()) return false
++
++        for ((target, map) in targets) {
++            if (target is File) {
++                writeConsolidatedSyncMapToFile(target, map)
++            } else if (target is Uri) {
++                writeSyncMapToDocument(target, map)
++            }
++        }
++
++        val consolidated = SyncMapMerger.merge(targets.map { it.second }) ?: return false
++        if (consolidated.chapters.isEmpty()) return false
++        if (audiobook.isDirectPath) {
++            writeConsolidatedSyncMapToFile(File(folder, SYNC_MAP_FILE_NAME), consolidated)
++        } else {
++            writeConsolidatedSyncMapToDocument(Uri.parse(folder), consolidated)
++        }
++        writeFlattenedSyncFor(audiobook, consolidated)
++        return true
++    }
++
++    /** Rebuilds the local timeline file the player reads, from the remapped map. */
++    private fun writeFlattenedSyncFor(audiobook: AudiobookEntity, map: BookSyncMap) {
++        val flattened = SyncAlignmentSerializer.flattenToTimeline(map)
++        if (flattened.segments.isEmpty()) return
++        val target = audiobook.syncJsonPath?.takeIf { it.isNotBlank() }?.let { File(it) }
++            ?: File(
++                File(context.filesDir, "sync").apply { mkdirs() },
++                "${sha256("folder://${audiobook.folderUri}")}.json"
++            )
++        target.parentFile?.mkdirs()
++        SyncAlignmentSerializer.saveSegments(target, flattened.segments)
++    }
++
++    /** Overwrites an existing sync map document, keeping its name. */
++    private fun writeSyncMapToDocument(documentUri: Uri, map: BookSyncMap) {
++        runCatching {
++            val json = SyncAlignmentSerializer.encodeBookSyncMap(map)
++            context.contentResolver.openOutputStream(documentUri, "wt")?.use { out ->
++                out.write(json.toByteArray(StandardCharsets.UTF_8))
++                out.flush()
++            }
++        }
++    }
++
++    /** Every `sync_map*.json` directly inside a tree-backed folder. */
++    private fun listSyncMapUris(dirUri: Uri): List<Uri> = runCatching {
++        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
++            dirUri, DocumentsContract.getDocumentId(dirUri)
++        )
++        val projection = arrayOf(
++            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
++            DocumentsContract.Document.COLUMN_DISPLAY_NAME
++        )
++        val found = mutableListOf<Uri>()
++        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
++            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
++            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
++            while (cursor.moveToNext()) {
++                val name = cursor.getString(nameIdx) ?: continue
++                if (!isSyncMapFileName(name)) continue
++                val id = cursor.getString(idIdx) ?: continue
++                found += DocumentsContract.buildDocumentUriUsingTree(dirUri, id)
++            }
++        }
++        found
++    }.getOrDefault(emptyList())
++
+     private fun isSyncMapFileName(name: String): Boolean {
+         val n = name.trim().lowercase(Locale.ROOT)
+         return n.startsWith("sync_map") && n.endsWith(".json")
+diff --git a/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt b/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
+index 98a9301..9220b23 100644
+--- a/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
++++ b/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
+@@ -10,6 +10,8 @@ import com.example.attribution.ChapterCastEvidence
+ import com.example.attribution.WholeBookScanSession
+ import com.example.attribution.CharacterCastJsonStore
+ import com.example.epub.EpubParser
++import com.example.epub.allHrefs
++import com.example.epub.continuationHrefs
+ import com.example.attribution.CharacterProfile
+ import com.example.attribution.Gender
+ import com.example.attribution.SpeakerAttributionEngine
+@@ -464,6 +466,12 @@ class CharacterVoiceRepository(
+     /** One chapter, read once and reused by both analysis passes. */
+     private data class LoadedChapter(
+         val index: Int,
++        /**
++         * Every document of the chapter, `|`-joined, not just the first.
++         *
++         * The book signature hashes this: when a converter splits a chapter differently, the
++         * grouping changes while no chapter's text does, and the saved scan has to be re-run.
++         */
+         val href: String,
+         val title: String,
+         val rawXhtml: String?,
+@@ -547,7 +555,10 @@ class CharacterVoiceRepository(
+                         context = ctx,
+                         fileKey = fileKey,
+                         isDirectPath = isDirectPath,
+-                        chapterHref = summary.href
++                        chapterHref = summary.href,
++                        // A split chapter is one chapter: its later fragments carry dialogue the
++                        // first fragment never sees, and the hash below must cover all of them.
++                        continuationHrefs = summary.continuationHrefs
+                     )
+                 }.getOrNull()
+                 // Built from the markup just read, rather than opening the archive a second time
+@@ -571,7 +582,8 @@ class CharacterVoiceRepository(
+                             chapterHref = summary.href,
+                             chapterTitle = summary.title,
+                             visualRules = emptyList(),
+-                            bookId = bookId
++                            bookId = bookId,
++                            continuationHrefs = summary.continuationHrefs
+                         ).sentences
+                     }
+                 }.getOrDefault(emptyList())
+@@ -586,7 +598,7 @@ class CharacterVoiceRepository(
+                 loaded.add(
+                     LoadedChapter(
+                         index = index,
+-                        href = summary.href,
++                        href = summary.allHrefs.joinToString("|"),
+                         title = summary.title,
+                         rawXhtml = rawXhtml,
+                         sentences = sentences,
+diff --git a/app/src/main/java/com/example/data/repo/LibraryRepository.kt b/app/src/main/java/com/example/data/repo/LibraryRepository.kt
+index fd2bb8b..ef66e49 100644
+--- a/app/src/main/java/com/example/data/repo/LibraryRepository.kt
++++ b/app/src/main/java/com/example/data/repo/LibraryRepository.kt
+@@ -270,6 +270,17 @@ class LibraryRepository(
+         bookDao.updatePagedRatio(bookId, ratio.coerceIn(0f, 1f))
+     }
+ 
++    /**
++     * The chapter count as the reader counts it.
++     *
++     * Indexing can only read the package document, where a chapter split over four files counts
++     * as four; once a book has actually been parsed, the merged count is the true one and every
++     * "Ch 5 / 692" on the shelf should say 407.
++     */
++    suspend fun updateChapterCount(bookId: Long, chapterCount: Int) = withContext(Dispatchers.IO) {
++        bookDao.updateChapterCount(bookId, chapterCount.coerceAtLeast(1))
++    }
++
+     suspend fun updateBookShelf(bookId: Long, shelfId: Long) = withContext(Dispatchers.IO) {
+         bookDao.updateBookShelf(bookId, shelfId)
+     }
+diff --git a/app/src/main/java/com/example/epub/ChapterIndexMigration.kt b/app/src/main/java/com/example/epub/ChapterIndexMigration.kt
+new file mode 100644
+index 0000000..4b9d3db
+--- /dev/null
++++ b/app/src/main/java/com/example/epub/ChapterIndexMigration.kt
+@@ -0,0 +1,346 @@
++package com.example.epub
++
++import android.content.Context
++import com.example.data.db.BookEntity
++import com.example.data.db.BookmarkEntity
++import com.example.data.db.LexiDatabase
++import com.example.data.prefs.PreferencesRepository
++import com.example.data.repo.AudiobookRepository
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import org.json.JSONArray
++import org.json.JSONObject
++import java.io.File
++
++/**
++ * The spine, in order, as the reader saw it the last time this book's chapter numbering changed.
++ *
++ * One small file per book under `filesDir/chapterIndexSnapshot`. It exists so a *future* change to
++ * the chapter list can still translate indices written by this build: without it, the only copy of
++ * the old numbering is the reader's stored data, and that is exactly what has to be rewritten.
++ */
++class ChapterIndexSnapshotStore(private val context: Context) {
++
++    private fun directory(): File = File(context.filesDir, DIRECTORY_NAME).apply { mkdirs() }
++
++    private fun fileFor(bookId: Long): File = File(directory(), "$bookId.json")
++
++    /**
++     * The recorded order, or null when this book has no snapshot.
++     *
++     * [version] is the chapter-numbering version the hrefs were recorded *for*: the migration
++     * treats a snapshot at [ChapterIndexMigrator.CURRENT_VERSION] as "this book is already done",
++     * which is what makes a re-run after an interrupted migration harmless.
++     */
++    fun read(bookId: Long): Snapshot? = runCatching {
++        val file = fileFor(bookId)
++        if (!file.exists()) return null
++        val root = JSONObject(file.readText())
++        val array = root.optJSONArray("hrefs") ?: return null
++        val hrefs = (0 until array.length()).mapNotNull { idx ->
++            array.optString(idx).takeIf { it.isNotBlank() }
++        }
++        Snapshot(version = root.optInt("version", 1), fileKey = root.optString("fileKey"), hrefs = hrefs)
++    }.getOrNull()
++
++    fun write(bookId: Long, fileKey: String, hrefs: List<String>, version: Int) {
++        runCatching {
++            val root = JSONObject().apply {
++                put("version", version)
++                put("fileKey", fileKey)
++                put("hrefs", JSONArray(hrefs))
++            }
++            val target = fileFor(bookId)
++            val temp = File(target.parentFile, target.name + ".tmp")
++            temp.writeText(root.toString())
++            if (target.exists()) target.delete()
++            temp.renameTo(target)
++        }
++    }
++
++    fun delete(bookId: Long) {
++        runCatching { fileFor(bookId).delete() }
++    }
++
++    data class Snapshot(val version: Int, val fileKey: String?, val hrefs: List<String>)
++
++    companion object {
++        const val DIRECTORY_NAME = "chapterIndexSnapshot"
++    }
++}
++
++/** What one migration pass did. Logged at start-up; nothing in the UI depends on it yet. */
++data class ChapterIndexMigrationReport(
++    val booksMigrated: Int = 0,
++    val booksSkipped: Int = 0,
++    val booksUnreadable: Int = 0,
++    val positionsMoved: Int = 0,
++    val bookmarksMoved: Int = 0,
++    val audiobooksRemapped: Int = 0,
++    val audiobooksUnlinked: Int = 0
++)
++
++/**
++ * Translates every stored chapter index from "one chapter per spine document" to "one chapter per
++ * real chapter", once.
++ *
++ * Merging renumbers the list, and nothing at runtime can tell an old index from a new one: chapter
++ * 10 of the old list is inside merged chapter 7, and a bookmark left at 10 would open the wrong
++ * page without saying so. So the translation happens at start-up, is recorded per book, and is
++ * never repeated.
++ *
++ * Why this can ship in the same release as the merge: the merged list keeps *every* document, in
++ * spine order, so flattening `hrefs` reproduces the old list exactly and `oldIndex -> href ->
++ * mergedIndex` is recoverable without a snapshot from an earlier release. The snapshot is still
++ * honoured when one exists (an install that shipped the writer first), and is written from now on
++ * so the next renumbering has a record.
++ */
++class ChapterIndexMigrator(
++    private val context: Context,
++    private val database: LexiDatabase,
++    private val preferencesRepository: PreferencesRepository,
++    private val audiobookRepository: AudiobookRepository
++) {
++
++    private val snapshots = ChapterIndexSnapshotStore(context)
++
++    suspend fun migrateIfNeeded(): ChapterIndexMigrationReport {
++        if (preferencesRepository.getChapterIndexVersion() >= CURRENT_VERSION) {
++            return ChapterIndexMigrationReport()
++        }
++        return withContext(Dispatchers.IO) {
++            val report = runCatching { migrateAllBooks() }.getOrDefault(ChapterIndexMigrationReport())
++            // Only now, with every book done, is the version safe to record. A crash part-way
++            // leaves the flag at 1 and the per-book snapshot is what stops a re-run from
++            // translating an already-translated book twice.
++            preferencesRepository.setChapterIndexVersion(CURRENT_VERSION)
++            report
++        }
++    }
++
++    private suspend fun migrateAllBooks(): ChapterIndexMigrationReport {
++        var report = ChapterIndexMigrationReport()
++        val books = database.bookDao().getAllBooksOnce()
++        val bookmarksByBook = database.bookmarkDao().getAllBookmarksOnce().groupBy { it.bookId }
++
++        for (book in books) {
++            val outcome = runCatching {
++                migrateBook(book, bookmarksByBook[book.id].orEmpty())
++            }.getOrNull()
++            report = when (outcome) {
++                null -> report.copy(booksUnreadable = report.booksUnreadable + 1)
++                true -> report.copy(booksMigrated = report.booksMigrated + 1)
++                false -> report.copy(booksSkipped = report.booksSkipped + 1)
++            }
++        }
++        return report
++    }
++
++    /**
++     * True when the book's stored indices were translated, false when there was nothing to do,
++     * null when the book could not be read (its data is then left exactly as it was).
++     */
++    private suspend fun migrateBook(book: BookEntity, bookmarks: List<BookmarkEntity>): Boolean? {
++        val recorded = snapshots.read(book.id)
++        // A snapshot at the current version means this book was already translated by a run that
++        // did not finish the whole library.
++        if (recorded?.version == CURRENT_VERSION) return false
++
++        val structure = runCatching {
++            EpubParser.parseBookStructure(context, book.fileKey, book.isDirectPath, book.title)
++        }.getOrNull() ?: return null
++        val chapters = structure.chapters
++        if (chapters.isEmpty()) return null
++
++        val flat = chapters.flatMap { it.allHrefs }
++        // One summary per document means nothing was merged — no contents, or contents without a
++        // chapter in them — so every stored index still means what it meant.
++        if (flat.size == chapters.size) return false
++
++        val oldOrder = recorded?.hrefs?.takeIf { it == flat } ?: flat
++        val newIndexForHref = HashMap<String, Int>(flat.size * 2)
++        chapters.forEach { chapter ->
++            chapter.allHrefs.forEach { href -> newIndexForHref.putIfAbsent(href, chapter.index) }
++        }
++        val bookContext = BookContext(book, chapters, oldOrder, newIndexForHref)
++
++        database.bookDao().updateChapterCount(book.id, chapters.size)
++        migrateReadingPosition(bookContext)
++        migrateBookmarks(bookContext, bookmarks)
++        // Claim the book before the sync maps: a re-run must not translate this book twice, and
++        // the reading position is the part that cannot be recovered if it is.
++        snapshots.write(book.id, book.fileKey, flat, CURRENT_VERSION)
++        // A saved cast script is keyed by chapter index and holds one assignment per sentence.
++        // Both numbers just moved, so the script is cheaper to rebuild than to translate.
++        database.characterVoiceDao().clearScriptsForBook(book.id)
++        migrateSyncMaps(bookContext)
++        return true
++    }
++
++    private suspend fun migrateReadingPosition(bookContext: BookContext) {
++        val book = bookContext.book
++        val oldChapterIndex = book.currentChapterIndex
++        val oldHref = bookContext.oldOrder.getOrNull(oldChapterIndex) ?: return
++        val newChapterIndex = bookContext.newIndexForHref[oldHref] ?: return
++        val chapter = bookContext.chapters.getOrNull(newChapterIndex) ?: return
++        val ordinal = chapter.allHrefs.indexOf(oldHref).coerceAtLeast(0)
++        val sentenceIndex = if (newChapterIndex == oldChapterIndex && ordinal == 0) {
++            book.currentSentenceIndex
++        } else {
++            remapSentence(bookContext, chapter, ordinal, book.currentSentenceIndex, text = null)
++        }
++        if (newChapterIndex == oldChapterIndex && sentenceIndex == book.currentSentenceIndex) return
++
++        database.bookDao().migrateChapterPosition(
++            bookId = book.id,
++            chapterIndex = newChapterIndex,
++            sentenceIndex = sentenceIndex,
++            // A chapter that now starts in a different document has a different page zero, so a
++            // pixel offset into the old page points at nothing.
++            scrollOffset = if (newChapterIndex == oldChapterIndex) book.scrollOffset else 0,
++            pagedRatio = if (newChapterIndex == oldChapterIndex) book.pagedRatio else -1f
++        )
++    }
++
++    private suspend fun migrateBookmarks(bookContext: BookContext, bookmarks: List<BookmarkEntity>) {
++        for (bookmark in bookmarks) {
++            val oldHref = bookContext.oldOrder.getOrNull(bookmark.chapterIndex) ?: continue
++            val newChapterIndex = bookContext.newIndexForHref[oldHref] ?: continue
++            val chapter = bookContext.chapters.getOrNull(newChapterIndex) ?: continue
++            val ordinal = chapter.allHrefs.indexOf(oldHref).coerceAtLeast(0)
++            // The selected text is what makes this exact: it survives the renumbering even when
++            // the sentence it sat on moved, and a highlight with no text (a bare bookmark) falls
++            // back to the fragment's offset.
++            val sentenceIndex = remapSentence(
++                bookContext = bookContext,
++                chapter = chapter,
++                ordinal = ordinal,
++                oldSentenceIndex = bookmark.sentenceIndex,
++                text = bookmark.selectedText
++            )
++            if (newChapterIndex == bookmark.chapterIndex && sentenceIndex == bookmark.sentenceIndex) continue
++            database.bookmarkDao().migrateBookmarkPosition(bookmark.id, newChapterIndex, sentenceIndex)
++        }
++    }
++
++    private suspend fun migrateSyncMaps(bookContext: BookContext) {
++        val book = bookContext.book
++        audiobookRepository.remapSyncMapsForBook(
++            bookFileKey = book.fileKey,
++            remapChapter = { oldChapterIndex ->
++                bookContext.oldOrder.getOrNull(oldChapterIndex)?.let { bookContext.newIndexForHref[it] }
++            },
++            remapSentence = { oldChapterIndex, oldSentenceIndex, text ->
++                val oldHref = bookContext.oldOrder.getOrNull(oldChapterIndex)
++                val chapter = oldHref
++                    ?.let { bookContext.newIndexForHref[it] }
++                    ?.let { bookContext.chapters.getOrNull(it) }
++                if (oldHref == null || chapter == null) {
++                    oldSentenceIndex
++                } else {
++                    val ordinal = chapter.allHrefs.indexOf(oldHref).coerceAtLeast(0)
++                    remapSentence(bookContext, chapter, ordinal, oldSentenceIndex, text)
++                }
++            }
++        )
++    }
++
++    /**
++     * Where sentence [oldSentenceIndex] of the document at [ordinal] now sits in its chapter.
++     *
++     * Matched by text when the caller has it: merging drops the chapter heading that converters
++     * repeat at the top of every fragment, which shifts every sentence after it by one, so
++     * counting alone lands one sentence early. Without text the fragment's own start is used as
++     * the offset, and the result is clamped into the merged chapter.
++     */
++    private suspend fun remapSentence(
++        bookContext: BookContext,
++        chapter: EpubChapterSummary,
++        ordinal: Int,
++        oldSentenceIndex: Int,
++        text: String?
++    ): Int {
++        val payload = payloadFor(bookContext, chapter.index)
++        val total = payload?.sentences?.size ?: 0
++        val fallback = (sentencesBefore(bookContext, chapter, ordinal) + oldSentenceIndex.coerceAtLeast(0))
++            .coerceIn(0, (total - 1).coerceAtLeast(0))
++        if (payload == null || text.isNullOrBlank()) return fallback
++
++        val sentences = payload.sentences
++        sentences.getOrNull(fallback)?.let { if (it.text == text) return fallback }
++        val exact = sentences.indexOfFirst { it.text == text }
++        if (exact >= 0) return exact
++        // A highlight stores the selection, which can be a prefix of its sentence.
++        val prefix = sentences.indexOfFirst { it.text.startsWith(text) }
++        if (prefix >= 0) return prefix
++        return fallback
++    }
++
++    private suspend fun payloadFor(
++        bookContext: BookContext,
++        chapterIndex: Int
++    ): EpubParser.WebChapterPayload? {
++        bookContext.payloads[chapterIndex]?.let { return it.payload }
++        val chapter = bookContext.chapters.getOrNull(chapterIndex)
++        val payload = chapter?.let {
++            runCatching {
++                EpubParser.loadChapterForWebView(
++                    context = context,
++                    fileKey = bookContext.book.fileKey,
++                    isDirectPath = bookContext.book.isDirectPath,
++                    chapterIndex = it.index,
++                    chapterHref = it.href,
++                    chapterTitle = it.title,
++                    continuationHrefs = it.continuationHrefs
++                )
++            }.getOrNull()
++        }
++        bookContext.payloads[chapterIndex] = PayloadSlot(payload)
++        return payload
++    }
++
++    /** Sentences in the merged chapter before the document at [ordinal] begins. */
++    private suspend fun sentencesBefore(
++        bookContext: BookContext,
++        chapter: EpubChapterSummary,
++        ordinal: Int
++    ): Int {
++        if (ordinal <= 0) return 0
++        val key = chapter.index to ordinal
++        bookContext.prefixCounts[key]?.let { return it }
++        val prefix = runCatching {
++            EpubParser.loadChapterForWebView(
++                context = context,
++                fileKey = bookContext.book.fileKey,
++                isDirectPath = bookContext.book.isDirectPath,
++                chapterIndex = chapter.index,
++                chapterHref = chapter.href,
++                chapterTitle = chapter.title,
++                continuationHrefs = chapter.allHrefs.drop(1).take(ordinal - 1)
++            )
++        }.getOrNull()
++        val count = prefix?.sentences?.size ?: 0
++        bookContext.prefixCounts[key] = count
++        return count
++    }
++
++    /** One book's parse, kept for the length of its migration so nothing is loaded twice. */
++    private class BookContext(
++        val book: BookEntity,
++        val chapters: List<EpubChapterSummary>,
++        /** Document per old chapter index: the old list, exactly. */
++        val oldOrder: List<String>,
++        val newIndexForHref: Map<String, Int>
++    ) {
++        val payloads = HashMap<Int, PayloadSlot>()
++        val prefixCounts = HashMap<Pair<Int, Int>, Int>()
++    }
++
++    /** Distinguishes "not loaded yet" from "loaded and empty". */
++    private class PayloadSlot(val payload: EpubParser.WebChapterPayload?)
++
++    companion object {
++        /** 1 = one chapter per spine document; 2 = one chapter per real chapter. */
++        const val CURRENT_VERSION = 2
++    }
++}
+diff --git a/app/src/main/java/com/example/epub/EpubModels.kt b/app/src/main/java/com/example/epub/EpubModels.kt
+index 1ac26dd..b7a9ce4 100644
+--- a/app/src/main/java/com/example/epub/EpubModels.kt
++++ b/app/src/main/java/com/example/epub/EpubModels.kt
+@@ -9,9 +9,25 @@ data class EpubIndexedMetadata(
+ )
+ 
+ data class EpubChapterSummary(
++    /** Position in the merged list: 0-based, contiguous, front matter included. */
+     val index: Int,
+     val title: String,
++    /**
++     * The document the chapter starts in.
++     *
++     * Kept as its own field because dozens of call sites read it, and because it is what a
++     * table-of-contents entry points at. [hrefs] is the authoritative list.
++     */
+     val href: String,
++    /**
++     * Every spine document that makes up this chapter, in reading order, [href] first.
++     *
++     * Converters split long chapters across several files (`…_part1.xhtml`,
++     * `…_scare_1.xhtml`, `…_part2.xhtml`); those documents are one chapter, not four.
++     * Empty on summaries built by hand (export requests, tests) — read [allHrefs] instead of
++     * this field, and the "one document" case needs no special handling.
++     */
++    val hrefs: List<String> = emptyList(),
+     val wordCount: Int = 0,
+     val estimatedMinutes: Int = 1,
+     /**
+@@ -20,15 +36,24 @@ data class EpubChapterSummary(
+      * It stays in the list, because it is part of the book and the table of contents links to it,
+      * but it is not a chapter and must not consume a chapter number.
+      */
+-    val isFrontMatter: Boolean = false,
+-    /**
+-     * A document that continues the chapter before it rather than starting a new one. Converters
+-     * split long chapters into `-part1` / `-part2` / `-scare_1` files, and counting each as its own
+-     * chapter turned a 406-chapter novel into a 692-chapter one.
+-     */
+-    val continuesChapter: Boolean = false
++    val isFrontMatter: Boolean = false
+ )
+ 
++/** [EpubChapterSummary.hrefs], or just [EpubChapterSummary.href] when none were recorded. */
++val EpubChapterSummary.allHrefs: List<String>
++    get() = if (hrefs.isEmpty()) listOf(href) else hrefs
++
++/** The documents after the first: what a loader has to append to the chapter's own file. */
++val EpubChapterSummary.continuationHrefs: List<String>
++    get() = allHrefs.drop(1).filter { it != href }
++
++/**
++ * The id [EpubParser] gives the first block of a continuation document inside the merged
++ * chapter, so a table-of-contents entry that points at a continuation can scroll to where
++ * that document begins. `ordinal` is the document's position in [allHrefs].
++ */
++fun continuationAnchorId(ordinal: Int): String = "lexi-doc-$ordinal"
++
+ data class ReaderSentence(
+     val globalIndex: Int,
+     val paragraphIndex: Int,
+diff --git a/app/src/main/java/com/example/epub/EpubParser.kt b/app/src/main/java/com/example/epub/EpubParser.kt
+index a945d1b..d03e075 100644
+--- a/app/src/main/java/com/example/epub/EpubParser.kt
++++ b/app/src/main/java/com/example/epub/EpubParser.kt
+@@ -157,28 +157,13 @@ object EpubParser {
+                 val firstStoryIndex = spineEntries.indexOfFirst { (_, path) ->
+                     CHAPTER_TITLE.containsMatchIn(tocMap[normalizePath(path)].orEmpty())
+                 }
+-                val chapters = spineEntries.mapIndexed { idx, (_, path) ->
+-                    val normalized = normalizePath(path)
+-                    val tocTitle = tocMap[normalized]
+-                    val title = tocTitle
+-                        ?: extractTitleFromHtmlQuick(zip, path)
+-                        ?: "Chapter ${idx + 1}"
+-                    val entry = getZipEntryIgnoreCase(zip, path)
+-                    val approxWords = ((entry?.size ?: 0L).coerceAtLeast(0L) / 12L).toInt().coerceAtLeast(50)
+-                    val estMin = (approxWords / 155).coerceAtLeast(1)
+-                    val frontMatter = firstStoryIndex > 0 && idx < firstStoryIndex
+-                    val continuation = firstStoryIndex >= 0 && !frontMatter &&
+-                        idx > firstStoryIndex && tocTitle == null
+-                    EpubChapterSummary(
+-                        index = idx,
+-                        title = title,
+-                        href = path,
+-                        wordCount = approxWords,
+-                        estimatedMinutes = estMin,
+-                        isFrontMatter = frontMatter,
+-                        continuesChapter = continuation
+-                    )
+-                }
++                val chapters = buildChapterList(
++                    zip = zip,
++                    spineEntries = spineEntries,
++                    tocMap = tocMap,
++                    firstStoryIndex = firstStoryIndex,
++                    frontMatterEnd = frontMatterCount(firstStoryIndex, spineEntries.size)
++                )
+ 
+                 val coverPath = opf.coverHref?.let {
+                     saveCoverThumbnail(context, zip, resolvePath(opf.opfDir, it), fileKey)
+@@ -199,6 +184,94 @@ object EpubParser {
+         }
+     }
+ 
++    /**
++     * One summary per real chapter: a table-of-contents entry plus every following spine
++     * document that the contents do not list, up to the next entry.
++     *
++     * `Got_Dropped_into_a_Ghost_Story_Complete_Styled.epub` has 692 spine documents, 409
++     * contents entries and 407 chapters. Counting documents made the reader say "Chapter 4 of
++     * 692" on the page titled "Chapter 1 - Orientation", and made one chapter page-turn as if
++     * its four fragments were four chapters.
++     *
++     * Documents are grouped by position, never by name: a document repeated in the spine stays
++     * repeated, and a contents entry that points outside the spine cannot start a chapter.
++     */
++    private fun buildChapterList(
++        zip: ZipFile,
++        spineEntries: List<Pair<String, String>>,
++        tocMap: Map<String, String>,
++        firstStoryIndex: Int,
++        frontMatterEnd: Int
++    ): List<EpubChapterSummary> {
++        // Merging needs an anchor to merge onto. With no contents at all, or contents that
++        // never name a chapter, the old behaviour is the correct one: one summary per
++        // document, so nothing changes for a book that has no table of contents.
++        val merging = firstStoryIndex >= 0 && tocMap.isNotEmpty()
++
++        class Draft(val title: String, val hrefs: MutableList<String>, val isFrontMatter: Boolean)
++
++        val drafts = mutableListOf<Draft>()
++        // The chapter a document with no contents entry would continue, if one is open.
++        var open: Draft? = null
++
++        spineEntries.forEachIndexed { idx, (_, path) ->
++            val tocTitle = tocMap[normalizePath(path)]
++            when {
++                !merging -> {
++                    drafts += Draft(
++                        title = tocTitle ?: extractTitleFromHtmlQuick(zip, path) ?: "Chapter ${idx + 1}",
++                        hrefs = mutableListOf(path),
++                        isFrontMatter = false
++                    )
++                    open = null
++                }
++                idx < frontMatterEnd -> {
++                    drafts += Draft(
++                        title = tocTitle ?: extractTitleFromHtmlQuick(zip, path) ?: "Front Matter ${idx + 1}",
++                        hrefs = mutableListOf(path),
++                        isFrontMatter = true
++                    )
++                    // Front matter is never continued: the next story document opens a chapter.
++                    open = null
++                }
++                tocTitle != null -> {
++                    val draft = Draft(tocTitle, mutableListOf(path), isFrontMatter = false)
++                    drafts += draft
++                    open = draft
++                }
++                open != null -> open!!.hrefs += path
++                else -> {
++                    // A story document the contents skipped before any chapter was open. It
++                    // carries real text, so it stays its own summary rather than being lost.
++                    drafts += Draft(
++                        title = extractTitleFromHtmlQuick(zip, path) ?: "Chapter ${idx + 1}",
++                        hrefs = mutableListOf(path),
++                        isFrontMatter = false
++                    )
++                    open = null
++                }
++            }
++        }
++
++        return drafts.mapIndexed { idx, draft ->
++            // Approximate words from the archive's uncompressed sizes, as before, but summed
++            // over the whole chapter so a split chapter is not reported as four short ones.
++            val bytes = draft.hrefs.sumOf { href ->
++                (getZipEntryIgnoreCase(zip, href)?.size ?: 0L).coerceAtLeast(0L)
++            }
++            val approxWords = (bytes / 12L).toInt().coerceAtLeast(50)
++            EpubChapterSummary(
++                index = idx,
++                title = draft.title,
++                href = draft.hrefs.first(),
++                hrefs = draft.hrefs.toList(),
++                wordCount = approxWords,
++                estimatedMinutes = (approxWords / 155).coerceAtLeast(1),
++                isFrontMatter = draft.isFrontMatter
++            )
++        }
++    }
++
+     /**
+      * Prepares a chapter for WebView rendering with full original CSS/images preserved AND
+      * every sentence wrapped in `<span class="lexi-s" data-idx="N">` for live highlighting & tapping.
+@@ -214,14 +287,14 @@ object EpubParser {
+         context: Context,
+         fileKey: String,
+         isDirectPath: Boolean,
+-        chapterHref: String
++        chapterHref: String,
++        continuationHrefs: List<String> = emptyList()
+     ): String? {
+         val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return null
+         val shouldDelete = !isDirectPath
+         return try {
+             ZipFile(localZipFile).use { zip ->
+-                val entry = getZipEntryIgnoreCase(zip, chapterHref) ?: return null
+-                zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
++                readChapterHtml(zip, chapterHref, continuationHrefs)
+             }
+         } catch (_: Exception) {
+             null
+@@ -230,6 +303,139 @@ object EpubParser {
+         }
+     }
+ 
++    /**
++     * The chapter's markup as one document: the file at [chapterHref], then the body of each
++     * continuation appended to it.
++     *
++     * Null when the chapter's own file is missing, which every caller already treats as
++     * "nothing to read". A missing *continuation* is skipped instead: losing one fragment must
++     * not cost the reader the rest of the chapter.
++     */
++    private fun readChapterHtml(
++        zip: ZipFile,
++        chapterHref: String,
++        continuationHrefs: List<String>
++    ): String? {
++        val entry = getZipEntryIgnoreCase(zip, chapterHref) ?: return null
++        val raw = runCatching {
++            zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
++        }.getOrNull() ?: return null
++        if (continuationHrefs.isEmpty()) return raw
++        return mergeContinuationBodies(zip, chapterHref, raw, continuationHrefs)
++    }
++
++    /**
++     * Appends the body of every continuation document to the chapter's own document.
++     *
++     * The chapter keeps the first document's `<head>`, so its stylesheet and viewport apply to
++     * the whole chapter, and the payload's base URL stays the first document's folder — which is
++     * why a continuation's relative `src`/`href` has to be rewritten on the way in.
++     */
++    private fun mergeContinuationBodies(
++        zip: ZipFile,
++        chapterHref: String,
++        chapterHtml: String,
++        continuationHrefs: List<String>
++    ): String {
++        val doc = Jsoup.parse(chapterHtml)
++        doc.outputSettings().prettyPrint(false)
++        val body = doc.body()
++        val chapterDir = directoryOf(chapterHref)
++        val ownHeading = normalizeHeadingText(body.selectFirst("h1, h2, h3")?.text())
++
++        continuationHrefs.forEachIndexed { offset, path ->
++            if (normalizePath(path) == normalizePath(chapterHref)) return@forEachIndexed
++            val entry = getZipEntryIgnoreCase(zip, path) ?: return@forEachIndexed
++            val raw = runCatching {
++                zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
++            }.getOrNull() ?: return@forEachIndexed
++
++            val continuation = Jsoup.parse(raw)
++            continuation.outputSettings().prettyPrint(false)
++            val continuationBody = continuation.body()
++            val continuationDir = directoryOf(path)
++
++            // A relative path in the continuation resolves against *its* folder. Once the body
++            // lives inside the chapter's document it resolves against the chapter's folder, so
++            // rewrite it into a path that still means the same file from there.
++            continuationBody.select("[src], [href], [poster]").forEach { element ->
++                listOf("src", "href", "poster").forEach { attribute ->
++                    if (element.hasAttr(attribute)) {
++                        rebaseResourcePath(element.attr(attribute), continuationDir, chapterDir)
++                            ?.let { element.attr(attribute, it) }
++                    }
++                }
++            }
++
++            val children = continuationBody.childNodes().toList()
++            // Converters repeat the chapter heading in every fragment. Left in, the chapter
++            // title appears again in the middle of its own text — and, because sentences are
++            // numbered in order, shifts every sentence after it.
++            val firstBlock = children.firstOrNull { node ->
++                node is Element && node.text().isNotBlank()
++            } as? Element
++            val dropHeading = firstBlock != null &&
++                firstBlock.tagName().lowercase(Locale.ROOT) in setOf("h1", "h2") &&
++                ownHeading.isNotEmpty() &&
++                normalizeHeadingText(firstBlock.text()) == ownHeading
++
++            var anchorAssigned = false
++            children.forEach { node ->
++                if (dropHeading && node === firstBlock) return@forEach
++                body.appendChild(node)
++                if (!anchorAssigned && node is Element && node.text().isNotBlank()) {
++                    // A contents entry can point at this fragment, and the merged chapter is one
++                    // document: give the fragment an id to scroll to.
++                    if (!node.hasAttr("id")) node.attr("id", continuationAnchorId(offset + 1))
++                    anchorAssigned = true
++                }
++            }
++        }
++
++        return doc.outerHtml()
++    }
++
++    /** The folder part of a zip path, with a trailing slash, or empty at the root. */
++    private fun directoryOf(path: String): String =
++        path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
++
++    private fun normalizeHeadingText(raw: String?): String =
++        raw.orEmpty().replace(Regex("\\s+"), " ").trim()
++
++    /**
++     * [value] rewritten so it resolves to the same zip entry from [toDir] instead of [fromDir].
++     *
++     * Null when nothing has to change: an absolute URL, a `data:` payload, a bare fragment, or a
++     * path that already means the same thing from both folders.
++     */
++    private fun rebaseResourcePath(value: String, fromDir: String, toDir: String): String? {
++        val trimmed = value.trim()
++        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("/")) return null
++        if (trimmed.startsWith("data:", ignoreCase = true)) return null
++        if (trimmed.contains("://")) return null
++        val pathPart = trimmed.substringBefore('#').substringBefore('?')
++        if (pathPart.isEmpty()) return null
++        val fragment = trimmed.substringAfter('#', "").let { if (it.isEmpty()) "" else "#$it" }
++        val resolved = normalizePath("$fromDir$pathPart")
++        val relative = relativizePath(resolved, toDir)
++        if (relative == pathPart) return null
++        return relative + fragment
++    }
++
++    /** [target], a zip path, expressed relative to the folder [fromDir]. */
++    private fun relativizePath(target: String, fromDir: String): String {
++        val targetParts = target.split('/').filter { it.isNotEmpty() }
++        val dirParts = fromDir.split('/').filter { it.isNotEmpty() }
++        var common = 0
++        while (common < dirParts.size && common < targetParts.size - 1 &&
++            dirParts[common] == targetParts[common]
++        ) {
++            common++
++        }
++        val up = List(dirParts.size - common) { ".." }
++        return (up + targetParts.drop(common)).joinToString("/")
++    }
++
+     fun loadChapterForWebView(
+         context: Context,
+         fileKey: String,
+@@ -238,16 +444,16 @@ object EpubParser {
+         chapterHref: String,
+         chapterTitle: String,
+         visualRules: List<PronunciationRuleEntity> = emptyList(),
+-        bookId: Long? = null
++        bookId: Long? = null,
++        continuationHrefs: List<String> = emptyList()
+     ): WebChapterPayload {
+         val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath)
+             ?: return emptyWebPayload(chapterIndex, chapterTitle, chapterHref)
+         val shouldDelete = !isDirectPath
+         return try {
+             ZipFile(localZipFile).use { zip ->
+-                val entry = getZipEntryIgnoreCase(zip, chapterHref)
++                val rawHtml = readChapterHtml(zip, chapterHref, continuationHrefs)
+                     ?: return emptyWebPayload(chapterIndex, chapterTitle, chapterHref)
+-                val rawHtml = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                 buildWebChapterPayload(
+                     chapterIndex = chapterIndex,
+                     chapterTitle = chapterTitle,
+@@ -1202,7 +1408,8 @@ document.addEventListener('selectionchange', function() {
+         isDirectPath: Boolean,
+         chapterIndex: Int,
+         chapterHref: String,
+-        chapterTitle: String
++        chapterTitle: String,
++        continuationHrefs: List<String> = emptyList()
+     ): EpubChapterContent {
+         val webPayload = loadChapterForWebView(
+             context = context,
+@@ -1210,7 +1417,8 @@ document.addEventListener('selectionchange', function() {
+             isDirectPath = isDirectPath,
+             chapterIndex = chapterIndex,
+             chapterHref = chapterHref,
+-            chapterTitle = chapterTitle
++            chapterTitle = chapterTitle,
++            continuationHrefs = continuationHrefs
+         )
+         return EpubChapterContent(
+             index = chapterIndex,
+@@ -1238,8 +1446,7 @@ document.addEventListener('selectionchange', function() {
+             ZipFile(localZipFile).use { zip ->
+                 for (chapter in chapters) {
+                     if (results.size >= maxResults) break
+-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
+-                    val rawHtml = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
++                    val rawHtml = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
+                     val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, rawHtml)
+                     for (sentence in payload.sentences) {
+                         if (sentence.text.contains(needle, ignoreCase = true)) {
+@@ -1276,8 +1483,7 @@ document.addEventListener('selectionchange', function() {
+             ZipFile(localZipFile).use { zip ->
+                 val result = linkedMapOf<Int, List<ReaderSentence>>()
+                 for (chapter in chapters) {
+-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
+-                    val html = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
++                    val html = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
+                     val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, html)
+                     result[chapter.index] = payload.sentences
+                 }
+@@ -1302,8 +1508,7 @@ document.addEventListener('selectionchange', function() {
+             ZipFile(localZipFile).use { zip ->
+                 val result = linkedMapOf<Int, String>()
+                 for (chapter in chapters) {
+-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
+-                    val html = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
++                    val html = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
+                     result[chapter.index] = Jsoup.parse(html).body().text()
+                 }
+                 result
+@@ -1638,9 +1843,34 @@ document.addEventListener('selectionchange', function() {
+             )
+         }
+ 
+-    /** Titles that name a chapter rather than a section of the front matter. */
+-    private val CHAPTER_TITLE =
+-        Regex("""^\s*(chapter|part|prologue|epilogue|interlude|book|volume|arc)\b""", RegexOption.IGNORE_CASE)
++    /**
++     * Titles that name a chapter rather than a section of the front matter.
++     *
++     * Two shapes, because books use both. A word — "Chapter 12", "Part II", "Prologue" — and a
++     * bare number: "1. Practice Game, Until Now" is how most translated web novels label a
++     * chapter, and a contents list made only of those used to look like front matter from end to
++     * end.
++     */
++    private val CHAPTER_TITLE = Regex(
++        """^\s*((chapter|part|prologue|epilogue|interlude|book|volume|arc)\b|\d{1,4}\s*[.):\-–—]\s*\S|[IVXLC]{1,6}\s*[.):\-–—]\s*\S)""",
++        RegexOption.IGNORE_CASE
++    )
++
++    /**
++     * How many leading documents are front matter, given the first chapter the contents name.
++     *
++     * Front matter is a short run at the front of the book: a cover, a title page, a synopsis, a
++     * table of contents. A contents list whose only "Chapter" label sits near the end — a book
++     * that numbers its chapters "1. …" until the last few, which then read "Chapter 329" — would
++     * otherwise mark the whole book as front matter, and every chapter would lose its number:
++     * the reader said "Front matter" on every page. Past this limit the label is not trusted and
++     * the book is read with no front matter at all, which is the safe way to be wrong.
++     */
++    private fun frontMatterCount(firstStoryIndex: Int, spineSize: Int): Int {
++        if (firstStoryIndex <= 0) return 0
++        val limit = (spineSize / 10).coerceIn(3, 30)
++        return if (firstStoryIndex <= limit) firstStoryIndex else 0
++    }
+ 
+     private fun buildTocTitleMap(zip: ZipFile, opf: OpfInfo): Map<String, String> {
+         val map = linkedMapOf<String, String>()
+diff --git a/app/src/main/java/com/example/export/AudioExportService.kt b/app/src/main/java/com/example/export/AudioExportService.kt
+index d5db6fa..4d2193d 100644
+--- a/app/src/main/java/com/example/export/AudioExportService.kt
++++ b/app/src/main/java/com/example/export/AudioExportService.kt
+@@ -210,7 +210,14 @@ class AudioExportService : Service() {
+                 val needSentenceWavs = buildM4b || wantSentenceSync
+ 
+                 val chapterSummaries = config.chapters.map {
+-                    EpubChapterSummary(index = it.index, title = it.originalTitle, href = it.href)
++                    // hrefs travels with the request: an export of a split chapter has to read
++                    // every document of it, not just the one the chapter starts in.
++                    EpubChapterSummary(
++                        index = it.index,
++                        title = it.originalTitle,
++                        href = it.href,
++                        hrefs = it.hrefs
++                    )
+                 }
+ 
+                 val chapterSentencesMap: Map<Int, List<ReaderSentence>> =
+diff --git a/app/src/main/java/com/example/export/ChapterDragSelect.kt b/app/src/main/java/com/example/export/ChapterDragSelect.kt
+index a35360b..674084e 100644
+--- a/app/src/main/java/com/example/export/ChapterDragSelect.kt
++++ b/app/src/main/java/com/example/export/ChapterDragSelect.kt
+@@ -20,6 +20,8 @@ data class SelectableExportChapter(
+     val originalTitle: String,
+     var exportTitle: String,
+     val href: String,
++    /** Every document of the chapter, [href] first. See [ExportChapterRequest.hrefs]. */
++    val hrefs: List<String> = emptyList(),
+     val wordCount: Int,
+     val estimatedMinutes: Int,
+     val plainTextOverride: String? = null,
+diff --git a/app/src/main/java/com/example/export/ExportChaptersActivity.kt b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+index 7f4468b..dd5db4a 100644
+--- a/app/src/main/java/com/example/export/ExportChaptersActivity.kt
++++ b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+@@ -99,6 +99,7 @@ import coil.compose.AsyncImage
+ import com.example.LexiVoiceApplication
+ import com.example.data.prefs.SavedExportFolder
+ import com.example.epub.EpubParser
++import com.example.epub.allHrefs
+ import com.example.tts.TtsPlaybackService
+ import com.example.tts.TtsStateHolder
+ import com.example.ui.components.ChapterTitleDialog
+@@ -296,6 +297,7 @@ private fun ExportChaptersScreen(
+                         originalTitle = ch.title,
+                         exportTitle = ch.title,
+                         href = ch.href,
++                        hrefs = ch.allHrefs,
+                         wordCount = ch.wordCount,
+                         estimatedMinutes = ch.estimatedMinutes,
+                         isSelected = true
+@@ -384,6 +386,7 @@ private fun ExportChaptersScreen(
+                     originalTitle = it.originalTitle,
+                     exportTitle = it.exportTitle,
+                     href = it.href,
++                    hrefs = it.hrefs,
+                     wordCount = it.wordCount,
+                     estimatedMinutes = it.estimatedMinutes,
+                     plainTextOverride = it.plainTextOverride
+diff --git a/app/src/main/java/com/example/export/ExportModels.kt b/app/src/main/java/com/example/export/ExportModels.kt
+index 263c303..30edfba 100644
+--- a/app/src/main/java/com/example/export/ExportModels.kt
++++ b/app/src/main/java/com/example/export/ExportModels.kt
+@@ -10,6 +10,12 @@ data class ExportChapterRequest(
+     val originalTitle: String,
+     val exportTitle: String,
+     val href: String,
++    /**
++     * Every document of the chapter, [href] first. Empty means "just [href]", which is what a
++     * scratchpad export and an older caller produce. Without it an export of a split chapter
++     * would write only its first fragment.
++     */
++    val hrefs: List<String> = emptyList(),
+     val wordCount: Int,
+     val estimatedMinutes: Int,
+     val plainTextOverride: String? = null
+diff --git a/app/src/main/java/com/example/tts/TtsPlaybackService.kt b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+index 95b6d6b..867bf0c 100644
+--- a/app/src/main/java/com/example/tts/TtsPlaybackService.kt
++++ b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+@@ -32,6 +32,7 @@ import com.example.data.db.BookCharacterEntity
+ import com.example.data.repo.ChapterCastResult
+ import com.example.epub.EpubParser
+ import com.example.epub.ReaderSentence
++import com.example.epub.continuationHrefs
+ import com.example.overlay.FloatingOverlayController
+ import com.example.overlay.UnifiedOverlaySource
+ import kotlinx.coroutines.CoroutineScope
+@@ -1833,7 +1834,10 @@ class TtsPlaybackService : Service() {
+                     isDirectPath = session.isDirectPath,
+                     chapterIndex = targetChapterIdx,
+                     chapterHref = chapterSummary.href,
+-                    chapterTitle = chapterSummary.title
++                    chapterTitle = chapterSummary.title,
++                    // Playback of a split chapter has to speak its later fragments too,
++                    // otherwise it stops part-way and jumps to the next chapter.
++                    continuationHrefs = chapterSummary.continuationHrefs
+                 )
+             }
+             if (content.sentences.isEmpty()) {
+diff --git a/app/src/main/java/com/example/ui/ReaderViewModel.kt b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+index 5830f0d..5758615 100644
+--- a/app/src/main/java/com/example/ui/ReaderViewModel.kt
++++ b/app/src/main/java/com/example/ui/ReaderViewModel.kt
+@@ -23,6 +23,9 @@ import com.example.data.repo.WholeBookCastStateHolder
+ import com.example.data.prefs.ReaderSettings
+ import com.example.epub.EpubChapterSummary
+ import com.example.epub.EpubParser
++import com.example.epub.allHrefs
++import com.example.epub.continuationAnchorId
++import com.example.epub.continuationHrefs
+ import com.example.export.EpubExportResult
+ import com.example.export.EpubExporter
+ import com.example.tts.CharacterVoiceCatalog
+@@ -385,7 +388,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application)
+                             chapterHref = summary.href,
+                             chapterTitle = summary.title,
+                             visualRules = visualRules,
+-                            bookId = current.book.id
++                            bookId = current.book.id,
++                            continuationHrefs = summary.continuationHrefs
+                         )
+                     }
+                     _uiState.value = _uiState.value.copy(
+@@ -447,6 +451,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application)
+             }
+ 
+             val hasPendingJump = pendingJumpBookId == bookId && pendingJumpChapter >= 0
++            // Indexing only reads the package document, where a chapter split over four files
++            // counts as four. Now that the real list is known, store the real count so the
++            // shelf and the book screen stop saying "Ch 5 / 692" for a 407-chapter book.
++            if (book.chapterCount != chapters.size) {
++                libraryRepo.updateChapterCount(book.id, chapters.size)
++            }
+             val targetChapterIdx = if (hasPendingJump) {
+                 pendingJumpChapter.coerceIn(0, chapters.lastIndex)
+             } else {
+@@ -480,7 +490,8 @@ chapterIndex = targetChapterIdx,
+ chapterHref = chapters[targetChapterIdx].href,
+ chapterTitle = chapters[targetChapterIdx].title,
+ visualRules = visualRules,
+-bookId = book.id
++bookId = book.id,
++continuationHrefs = chapters[targetChapterIdx].continuationHrefs
+ )
+ }
+ _uiState.value = ReaderUiState(
+@@ -531,7 +542,8 @@ pushSessionToTts(book, chapters, targetChapterIdx, payload)
+                         chapterHref = chapters[index].href,
+                         chapterTitle = chapters[index].title,
+                         visualRules = visualRules,
+-                        bookId = book.id
++                        bookId = book.id,
++                        continuationHrefs = chapters[index].continuationHrefs
+                     )
+                 }.getOrNull()
+             }
+@@ -564,7 +576,8 @@ chapterIndex = chapterIndex,
+ chapterHref = summary.href,
+ chapterTitle = summary.title,
+ visualRules = visualRules,
+-bookId = book.id
++bookId = book.id,
++continuationHrefs = summary.continuationHrefs
+ )
+ }
+ _uiState.value = _uiState.value.copy(
+@@ -606,7 +619,8 @@ chapterIndex = ttsChapterIndex,
+ chapterHref = summary.href,
+ chapterTitle = summary.title,
+ visualRules = visualRules,
+-bookId = current.book.id
++bookId = current.book.id,
++continuationHrefs = summary.continuationHrefs
+ )
+ }
+ _uiState.value = _uiState.value.copy(
+@@ -631,7 +645,8 @@ chapterIndex = current.currentChapterIndex,
+ chapterHref = summary.href,
+ chapterTitle = summary.title,
+ visualRules = visualRules,
+-bookId = book.id
++bookId = book.id,
++continuationHrefs = summary.continuationHrefs
+ )
+ }
+ _uiState.value = _uiState.value.copy(
+@@ -907,7 +922,8 @@ customFontName = fontNameWithoutExt
+             _isAnalyzingCast.value = true
+             _castingError.value = null
+             val ttsState = TtsStateHolder.state.value
+-            val chapterHref = current.chapters.getOrNull(current.currentChapterIndex)?.href.orEmpty()
++            val currentSummary = current.chapters.getOrNull(current.currentChapterIndex)
++            val chapterHref = currentSummary?.href.orEmpty()
+             // The raw XHTML, so the pre-processor sees scene breaks and real paragraph tags
+             // rather than the flattened text the reader renders.
+             val rawXhtml = withContext(Dispatchers.IO) {
+@@ -916,7 +932,10 @@ customFontName = fontNameWithoutExt
+                         context = app,
+                         fileKey = book.fileKey,
+                         isDirectPath = book.isDirectPath,
+-                        chapterHref = chapterHref
++                        chapterHref = chapterHref,
++                        // A split chapter's later fragments hold half its dialogue; without
++                        // them the cast is attributed from the first fragment alone.
++                        continuationHrefs = currentSummary.continuationHrefs
+                     )
+                 } else null
+             } ?: current.webChapterPayload?.htmlWithSentenceSpans.orEmpty()
+@@ -1176,18 +1195,33 @@ customFontName = fontNameWithoutExt
+                 EpubParser.normalizeZipPath("$currentDir$decodedPath")
+             }
+ 
+-            val matchedIndex = chapters.indexOfFirst { ch ->
+-                EpubParser.normalizeZipPath(ch.href).equals(resolvedPath, ignoreCase = true)
++            val matched = chapters.indexOfFirst { ch ->
++                ch.allHrefs.any { href ->
++                    EpubParser.normalizeZipPath(href).equals(resolvedPath, ignoreCase = true)
++                }
+             }.takeIf { it >= 0 } ?: chapters.indexOfFirst { ch ->
+-                val normCh = EpubParser.normalizeZipPath(ch.href)
+                 val normRaw = EpubParser.normalizeZipPath(decodedPath)
+-                normCh.equals(normRaw, ignoreCase = true) ||
+-                    normCh.endsWith("/$normRaw", ignoreCase = true) ||
+-                    normRaw.endsWith("/$normCh", ignoreCase = true) ||
+-                    File(normCh).name.equals(File(resolvedPath).name, ignoreCase = true)
++                ch.allHrefs.any { href ->
++                    val normCh = EpubParser.normalizeZipPath(href)
++                    normCh.equals(normRaw, ignoreCase = true) ||
++                        normCh.endsWith("/$normRaw", ignoreCase = true) ||
++                        normRaw.endsWith("/$normCh", ignoreCase = true) ||
++                        File(normCh).name.equals(File(resolvedPath).name, ignoreCase = true)
++                }
+             }
+ 
+-            return matchedIndex to anchorPart
++            // A contents entry can point at a fragment that is no longer its own chapter.
++            // The chapter is the same either way; the fragment just says where inside it to
++            // land, so hand back the anchor the merged document gave that fragment.
++            val chapter = chapters.getOrNull(matched)
++            val anchorInsideChapter = if (chapter != null && anchorPart == null) {
++                val ordinal = chapter.allHrefs.indexOfFirst { href ->
++                    EpubParser.normalizeZipPath(href).equals(resolvedPath, ignoreCase = true)
++                }
++                if (ordinal > 0) continuationAnchorId(ordinal) else null
++            } else null
++
++            return matched to (anchorPart ?: anchorInsideChapter)
+         }
+     }
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt b/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
+index 55e3ad8..7639a41 100644
+--- a/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/M4bPlayerScreen.kt
+@@ -137,6 +137,7 @@ import com.example.audiobook.SyncReconciler
+ import com.example.data.prefs.ReaderSettings
+ import com.example.epub.EpubChapterSummary
+ import com.example.epub.EpubParser
++import com.example.epub.continuationHrefs
+ import com.example.epub.ReaderParagraph
+ import com.example.overlay.FloatingOverlayController
+ import com.example.tts.SleepTimerMode
+@@ -258,7 +259,10 @@ fun M4bPlayerScreen(
+                     isDirectPath = playerState.sourceEpubIsDirect,
+                     chapterIndex = targetCh.index,
+                     chapterHref = targetCh.href,
+-                    chapterTitle = targetCh.title
++                    chapterTitle = targetCh.title,
++                    // The read-along text must cover the whole chapter, or the subtitle box
++                    // goes blank half-way through a split one.
++                    continuationHrefs = targetCh.continuationHrefs
+                 )
+             }
+             loadedWebPayload = payload
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index d46ffad..0d3dff0 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -1123,14 +1123,13 @@ fun ReaderScreen(
+                             )
+                             // Chapter position only: the chapter name belongs in the
+                             // footer, and the same figure must not appear twice (8.5.1).
+-                            // The list carries front matter and continuation documents, so the
+-                            // raw index is not a chapter number: cover, information and synopsis
+-                            // used to make chapter 1 read "Chapter 4 of 692".
++                            // Front matter is in the list but is not a chapter, so the raw index
++                            // is not a chapter number: cover, information and synopsis used to
++                            // make chapter 1 read "Chapter 4 of 692". A split chapter is one
++                            // entry now, so its fragments no longer consume a number either.
+                             val chaptersNow = uiState.chapters
+                             val currentChapter = chaptersNow.getOrNull(uiState.currentChapterIndex)
+-                            val numberedTotal = chaptersNow.count {
+-                                !it.isFrontMatter && !it.continuesChapter
+-                            }
++                            val numberedTotal = chaptersNow.count { !it.isFrontMatter }
+                             val chNum = when {
+                                 chaptersNow.isEmpty() -> ""
+                                 currentChapter == null -> ""
+@@ -1140,9 +1139,8 @@ fun ReaderScreen(
+                                 else -> {
+                                     val position = chaptersNow
+                                         .take(uiState.currentChapterIndex + 1)
+-                                        .count { !it.isFrontMatter && !it.continuesChapter }
+-                                    "Chapter $position of $numberedTotal" +
+-                                        if (currentChapter.continuesChapter) " (cont.)" else ""
++                                        .count { !it.isFrontMatter }
++                                    "Chapter $position of $numberedTotal"
+                                 }
+                             }
+                             Text(
+@@ -1246,9 +1244,9 @@ fun ReaderScreen(
+             } else {
+                 val barChapters = uiState.chapters
+                 val barCurrent = barChapters.getOrNull(uiState.currentChapterIndex)
+-                val barNumberedTotal = barChapters.count { !it.isFrontMatter && !it.continuesChapter }
++                val barNumberedTotal = barChapters.count { !it.isFrontMatter }
+                 val barPosition = barChapters.take(uiState.currentChapterIndex + 1)
+-                    .count { !it.isFrontMatter && !it.continuesChapter }
++                    .count { !it.isFrontMatter }
+                 ReaderAppearanceBottomBar(
+                     readerSettings = readerSettings,
+                     currentChapterIndex = uiState.currentChapterIndex,
+diff --git a/app/src/test/java/com/example/LexiVoiceCoreTest.kt b/app/src/test/java/com/example/LexiVoiceCoreTest.kt
+index 1c29e24..c63df97 100644
+--- a/app/src/test/java/com/example/LexiVoiceCoreTest.kt
++++ b/app/src/test/java/com/example/LexiVoiceCoreTest.kt
+@@ -16,6 +16,7 @@ import com.example.data.db.BookEntity
+ import com.example.data.db.LexiDatabase
+ import com.example.data.db.LibrarySortOption
+ import com.example.epub.EpubParser
++import com.example.epub.continuationHrefs
+ import com.example.export.ChapterTiming
+ import com.example.export.M4aMetadataConfig
+ import com.example.export.Mp3AudioEncoder
+@@ -1499,6 +1500,319 @@ class LexiVoiceCoreTest {
+         file.writeBytes(bb.array())
+     }
+ 
++    /**
++     * A chapter split across two documents must read as one chapter.
++     *
++     * Converters split long chapters into `_part1` / `_part2` files and repeat the chapter heading
++     * in each. Counting documents turned a 407-chapter novel into a 692-chapter one, and the
++     * reader paged a single chapter as if its fragments were separate chapters.
++     */
++    @Test
++    fun splitChapterMergesIntoOneChapterWithEveryFragment() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val epubFile = File(context.cacheDir, "split-chapter.epub")
++        createSplitChapterEpub(epubFile)
++
++        val structure = EpubParser.parseBookStructure(
++            context = context,
++            fileKey = epubFile.absolutePath,
++            isDirectPath = true,
++            fallbackTitle = "Split"
++        )
++
++        assertEquals(3, structure.chapters.size)
++        assertTrue(structure.chapters[0].isFrontMatter)
++        assertEquals("Chapter 1 - Orientation", structure.chapters[1].title)
++        assertEquals("OEBPS/ch1_part1.xhtml", structure.chapters[1].href)
++        assertEquals(
++            listOf("OEBPS/ch1_part1.xhtml", "OEBPS/ch1_part2.xhtml"),
++            structure.chapters[1].hrefs
++        )
++        assertEquals("Chapter 2 - Next", structure.chapters[2].title)
++
++        val chapter = structure.chapters[1]
++        val payload = EpubParser.loadChapterForWebView(
++            context = context,
++            fileKey = epubFile.absolutePath,
++            isDirectPath = true,
++            chapterIndex = chapter.index,
++            chapterHref = chapter.href,
++            chapterTitle = chapter.title,
++            continuationHrefs = chapter.continuationHrefs
++        )
++        // Both fragments are in the rendered chapter, not just the one it starts in.
++        assertTrue(payload.htmlWithSentenceSpans.contains("The first fragment ends here."))
++        assertTrue(payload.htmlWithSentenceSpans.contains("The second fragment begins here."))
++        // The heading the converter repeated at the top of the second fragment appears once:
++        // the chapter's own.
++        val body = payload.htmlWithSentenceSpans.substringAfter("<body")
++        assertEquals(1, Regex("Chapter 1 - Orientation").findAll(body).count())
++
++        val raw = EpubParser.loadChapterXhtmlRaw(
++            context = context,
++            fileKey = epubFile.absolutePath,
++            isDirectPath = true,
++            chapterHref = chapter.href,
++            continuationHrefs = chapter.continuationHrefs
++        ).orEmpty()
++        assertTrue(raw.contains("The first fragment ends here."))
++        assertTrue(raw.contains("The second fragment begins here."))
++
++        // Reading the chapter's own document alone still works, which is what every caller that
++        // has not been taught about continuations keeps doing.
++        val single = EpubParser.loadChapterXhtmlRaw(
++            context = context,
++            fileKey = epubFile.absolutePath,
++            isDirectPath = true,
++            chapterHref = chapter.href
++        ).orEmpty()
++        assertTrue(single.contains("The first fragment ends here."))
++        assertTrue(!single.contains("The second fragment begins here."))
++
++        epubFile.delete()
++    }
++
++    /**
++     * A contents list of bare numbers — "1. The Tribulation of Inner Demons" — is a chapter list.
++     *
++     * Reading it as front matter put a cover, a synopsis and a table of contents in the chapter
++     * list and gave the reader "Chapter 1 of 448" on the cover page.
++     */
++    @Test
++    fun numberedChapterLabelsFindTheFirstChapter() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val epubFile = File(context.cacheDir, "numbered-chapters.epub")
++        createEpubWithToc(
++            dest = epubFile,
++            documents = listOf(
++                "Cover" to "cover.xhtml",
++                "Synopsis" to "synopsis.xhtml",
++                "1. The Tribulation of Inner Demons" to "ch1.xhtml",
++                "2. I've already completed my tribulation" to "ch2.xhtml"
++            )
++        )
++
++        val structure = EpubParser.parseBookStructure(
++            context = context,
++            fileKey = epubFile.absolutePath,
++            isDirectPath = true,
++            fallbackTitle = "Numbered"
++        )
++
++        assertEquals(4, structure.chapters.size)
++        assertTrue(structure.chapters[0].isFrontMatter)
++        assertTrue(structure.chapters[1].isFrontMatter)
++        assertEquals("1. The Tribulation of Inner Demons", structure.chapters[2].title)
++        assertEquals(2, structure.chapters.count { !it.isFrontMatter })
++        epubFile.delete()
++    }
++
++    /**
++     * One "Chapter" label near the end of an otherwise numbered contents list must not turn the
++     * whole book into front matter: that made every chapter lose its number and the reader said
++     * "Front matter" on every page.
++     */
++    @Test
++    fun aChapterLabelOnlyNearTheEndDoesNotMakeTheWholeBookFrontMatter() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val epubFile = File(context.cacheDir, "late-chapter-label.epub")
++        createEpubWithToc(
++            dest = epubFile,
++            documents = listOf(
++                "Cover" to "cover.xhtml",
++                "First" to "ch1.xhtml",
++                "Second" to "ch2.xhtml",
++                "Third" to "ch3.xhtml",
++                "Fourth" to "ch4.xhtml",
++                "Chapter 9" to "ch5.xhtml"
++            )
++        )
++
++        val structure = EpubParser.parseBookStructure(
++            context = context,
++            fileKey = epubFile.absolutePath,
++            isDirectPath = true,
++            fallbackTitle = "Late label"
++        )
++
++        assertEquals(6, structure.chapters.size)
++        assertEquals(0, structure.chapters.count { it.isFrontMatter })
++        epubFile.delete()
++    }
++
++    /** A minimal EPUB 2 book: one spine document per pair, labelled by the contents list. */
++    private fun createEpubWithToc(dest: File, documents: List<Pair<String?, String>>) {
++        ZipOutputStream(FileOutputStream(dest)).use { zip ->
++            fun entry(name: String, body: String) {
++                zip.putNextEntry(ZipEntry(name))
++                zip.write(body.toByteArray())
++                zip.closeEntry()
++            }
++
++            entry("mimetype", "application/epub+zip")
++            entry(
++                "META-INF/container.xml",
++                """
++                <?xml version="1.0"?>
++                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
++                  <rootfiles>
++                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
++                  </rootfiles>
++                </container>
++                """.trimIndent()
++            )
++            val manifest = documents.mapIndexed { idx, (_, file) ->
++                """    <item id="d$idx" href="$file" media-type="application/xhtml+xml"/>"""
++            }.joinToString("\n")
++            val spine = documents.indices.joinToString("\n") { idx ->
++                """    <itemref idref="d$idx"/>"""
++            }
++            entry(
++                "OEBPS/content.opf",
++                """
++                <?xml version="1.0" encoding="utf-8"?>
++                <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
++                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
++                    <dc:title>Contents List Book</dc:title>
++                    <dc:creator>A. Writer</dc:creator>
++                    <dc:language>en</dc:language>
++                  </metadata>
++                  <manifest>
++                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
++                $manifest
++                  </manifest>
++                  <spine toc="ncx">
++                $spine
++                  </spine>
++                </package>
++                """.trimIndent()
++            )
++            val navPoints = documents.mapIndexedNotNull { idx, (label, file) ->
++                if (label == null) return@mapIndexedNotNull null
++                """
++                    <navPoint id="np$idx" playOrder="${idx + 1}">
++                      <navLabel><text>$label</text></navLabel>
++                      <content src="$file"/>
++                    </navPoint>
++                """.trimIndent()
++            }.joinToString("\n")
++            entry(
++                "OEBPS/toc.ncx",
++                """
++                <?xml version="1.0" encoding="UTF-8"?>
++                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
++                  <navMap>
++                $navPoints
++                  </navMap>
++                </ncx>
++                """.trimIndent()
++            )
++            documents.forEach { (label, file) ->
++                entry(
++                    "OEBPS/$file",
++                    "<html><body><h1>${label ?: file}</h1><p>Text of $file.</p></body></html>"
++                )
++            }
++        }
++    }
++
++    private fun createSplitChapterEpub(dest: File) {
++        ZipOutputStream(FileOutputStream(dest)).use { zip ->
++            fun entry(name: String, body: String) {
++                zip.putNextEntry(ZipEntry(name))
++                zip.write(body.toByteArray())
++                zip.closeEntry()
++            }
++
++            entry("mimetype", "application/epub+zip")
++            entry(
++                "META-INF/container.xml",
++                """
++                <?xml version="1.0"?>
++                <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
++                  <rootfiles>
++                    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
++                  </rootfiles>
++                </container>
++                """.trimIndent()
++            )
++            entry(
++                "OEBPS/content.opf",
++                """
++                <?xml version="1.0" encoding="utf-8"?>
++                <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
++                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
++                    <dc:title>Split Chapter Book</dc:title>
++                    <dc:creator>A. Writer</dc:creator>
++                    <dc:language>en</dc:language>
++                  </metadata>
++                  <manifest>
++                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
++                    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
++                    <item id="p1" href="ch1_part1.xhtml" media-type="application/xhtml+xml"/>
++                    <item id="p2" href="ch1_part2.xhtml" media-type="application/xhtml+xml"/>
++                    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
++                  </manifest>
++                  <spine toc="ncx">
++                    <itemref idref="cover"/>
++                    <itemref idref="p1"/>
++                    <itemref idref="p2"/>
++                    <itemref idref="c2"/>
++                  </spine>
++                </package>
++                """.trimIndent()
++            )
++            entry(
++                "OEBPS/toc.ncx",
++                """
++                <?xml version="1.0" encoding="UTF-8"?>
++                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
++                  <navMap>
++                    <navPoint id="np1" playOrder="1">
++                      <navLabel><text>Chapter 1 - Orientation</text></navLabel>
++                      <content src="ch1_part1.xhtml"/>
++                    </navPoint>
++                    <navPoint id="np2" playOrder="2">
++                      <navLabel><text>Chapter 2 - Next</text></navLabel>
++                      <content src="ch2.xhtml"/>
++                    </navPoint>
++                  </navMap>
++                </ncx>
++                """.trimIndent()
++            )
++            entry(
++                "OEBPS/cover.xhtml",
++                """
++                <html><body><h1>Cover</h1><p>Cover page text.</p></body></html>
++                """.trimIndent()
++            )
++            entry(
++                "OEBPS/ch1_part1.xhtml",
++                """
++                <html><head><title>Chapter 1 - Orientation</title></head><body>
++                <h1>Chapter 1 - Orientation</h1>
++                <p>The first fragment ends here.</p>
++                </body></html>
++                """.trimIndent()
++            )
++            entry(
++                "OEBPS/ch1_part2.xhtml",
++                """
++                <html><head><title>Chapter 1 - Orientation</title></head><body>
++                <h1>Chapter 1 - Orientation</h1>
++                <p>The second fragment begins here.</p>
++                </body></html>
++                """.trimIndent()
++            )
++            entry(
++                "OEBPS/ch2.xhtml",
++                """
++                <html><body><h1>Chapter 2 - Next</h1><p>Another chapter entirely.</p></body></html>
++                """.trimIndent()
++            )
++        }
++    }
++
+     private fun createSampleEpub(dest: File) {
+         ZipOutputStream(FileOutputStream(dest)).use { zip ->
+             zip.putNextEntry(ZipEntry("mimetype"))
+diff --git a/app/src/test/java/com/example/audiobook/SyncMapMergerTest.kt b/app/src/test/java/com/example/audiobook/SyncMapMergerTest.kt
+index 7be4ede..cbd7c6f 100644
+--- a/app/src/test/java/com/example/audiobook/SyncMapMergerTest.kt
++++ b/app/src/test/java/com/example/audiobook/SyncMapMergerTest.kt
+@@ -59,13 +59,29 @@ class SyncMapMergerTest {
+     }
+ 
+     @Test
+-    fun `duplicate chapter keeps the first when equally complete`() {
+-        val first = book("B", "LexiVoice", listOf(chapter(1, 3, fileName = "from-first.mp3")))
+-        val second = book("B", "LexiVoice", listOf(chapter(1, 3, fileName = "from-second.mp3")))
++    fun `the same file described twice keeps the first when equally complete`() {
++        val first = book("B", "LexiVoice", listOf(chapter(1, 3, fileName = "same.mp3")))
++        val second = book("B", "LexiVoice", listOf(chapter(1, 3, fileName = "same.mp3")))
+ 
+         val merged = SyncMapMerger.merge(listOf(first, second))!!
+ 
+-        assertEquals("from-first.mp3", merged.chapters[0].fileName)
++        assertEquals(1, merged.chapters.size)
++        assertEquals("same.mp3", merged.chapters[0].fileName)
++    }
++
++    @Test
++    fun `several files of one merged chapter are all kept`() {
++        // One EPUB chapter split over three documents is three MP3 files sharing its chapter
++        // index. Collapsing them by index alone dropped every file after the first, and
++        // read-along stopped half-way through the chapter.
++        val part1 = book("B", "LexiVoice", listOf(chapter(7, 3, fileName = "part1.mp3")))
++        val part2 = book("B", "LexiVoice", listOf(chapter(7, 2, fileName = "part2.mp3")))
++
++        val merged = SyncMapMerger.merge(listOf(part1, part2))!!
++
++        assertEquals(2, merged.chapters.size)
++        assertEquals(listOf("part1.mp3", "part2.mp3"), merged.chapters.map { it.fileName })
++        assertEquals(listOf(7, 7), merged.chapters.map { it.chapterIndex })
+     }
+ 
+     @Test
+diff --git a/docs/PHASE_LOG.md b/docs/PHASE_LOG.md
+index 288b8a7..e440869 100644
+--- a/docs/PHASE_LOG.md
++++ b/docs/PHASE_LOG.md
+@@ -866,3 +866,89 @@ Deviations from the Master Plan, one bullet each. The plan document is not edite
+ - **Deliberately not done.** The parameter and the property keep their names. Renaming either
+   would touch the reader's call site for no benefit, and the qualifier is what the file already
+   does for the neighbouring callback.
++
++## Phase 15.8 — one chapter per real chapter, and every stored chapter index migrated
++
++- **Cause.** `parseBookStructure` built one `EpubChapterSummary` per spine document. A converter
++  that splits a long chapter into `…_part1.xhtml`, `…_scare_1.xhtml`, `…_part2.xhtml` therefore
++  made a 407-chapter novel a 692-chapter book: the reader said "Chapter 4 of 692" on the page
++  titled "Chapter 1 - Orientation", and one chapter page-turned as if its fragments were separate
++  chapters. Patch 0026 fixed the *label* only, because renumbering the list breaks every stored
++  chapter index. This is the full version, including that migration.
++- **Parser.** `buildChapterList` walks the spine once: a document the contents list starts a
++  chapter, every following document the contents do not list is appended to it, and documents
++  before the first contents entry that names a chapter are front matter (kept in the list, not
++  numbered). Merging only happens when a contents entry actually names a chapter — with no NCX and
++  no nav, or a contents list without a chapter in it, the result is one summary per document,
++  exactly as before.
++- **Loader.** `loadChapterXhtmlRaw`, `loadChapterForWebView` and `loadChapterContent` take
++  `continuationHrefs` and append each continuation's **body** to the chapter's own document.
++  The first document keeps its `<head>`, so its stylesheet and the payload's base URL still apply
++  to the whole chapter; a continuation's relative `src`/`href` is rewritten into the equivalent
++  path from the first document's folder. A repeated chapter heading at the top of a continuation
++  is dropped — it appeared in the middle of the chapter's own text and shifted every sentence
++  after it by one. Each continuation's first block gets `id="lexi-doc-N"`, so a contents entry
++  that points at a fragment can scroll to where that fragment begins.
++- **Consumers.** All seven reader load sites, neighbour preload, TTS chapter load, the M4b
++  read-along payload, the cast scan (both the raw read and the `loadChapterForWebView` fallback)
++  and the export pipeline (`SelectableExportChapter.hrefs` → `ExportChapterRequest.hrefs` →
++  `AudioExportService`'s `EpubChapterSummary`) now pass the full list. `EpubWebView` needed no
++  change: it never read `chapter.href`; neighbours arrive as payloads from the view model.
++- **Migration.** `ChapterIndexMigrator` runs once from `Application.onCreate` and translates
++  `books.currentChapterIndex`, `books.currentSentenceIndex`, `books.scrollOffset`,
++  `bookmarks.chapterIndex`/`sentenceIndex` and every `sync_map*.json` of the audiobooks exported
++  from the book, then drops `chapter_speaker_scripts` for that book (cheap to rebuild, and both of
++  its keys just moved). Old index → document → merged index is recoverable because the merged list
++  keeps every document in spine order, so flattening `hrefs` *is* the old list; a per-book snapshot
++  under `filesDir/chapterIndexSnapshot` records the order the indices were written for and is what
++  makes a re-run after an interrupted migration harmless.
++- **Sentence indices.** They are chapter-local, so they had to move with the chapter. Bookmarks and
++  sync entries are matched **by text** — a bookmark's `selectedText`, a sync entry's sentence text —
++  because dropping a repeated heading shifts the count by one; the reading position has no text, so
++  it uses the fragment's start as the offset and is clamped into the merged chapter. When a chapter
++  now starts in a different document, `scrollOffset` goes to 0 and `pagedRatio` to `-1f`: a pixel
++  offset into the old page points at nothing.
++- **Audiobook sync.** Every `sync_map*.json` in the folder is rewritten, not only `sync_map.json`,
++  because the folder scan merges all of them by chapter index and a stale duplicate would merge the
++  old numbering back in. The consolidated map and the flattened timeline file the player reads are
++  rebuilt from the rewritten maps. An audiobook whose map cannot be read, or whose chapters cannot
++  be mapped, has `sourceEpubKey` cleared rather than left pointing at a chapter that moved.
++  `SyncMapMerger` now keys chapters by `(chapterIndex, fileName)` rather than `chapterIndex`: one
++  merged chapter is several MP3s sharing its index, and keying by index alone dropped every file
++  after the first, which would have cut read-along off half-way through 86 chapters of the fixture
++  book on the next folder scan.
++- **Checked.** `parseBookStructure` mirrored in Python over the 25 MB fixture: 692 spine documents,
++  409 contents entries, 3 front matter, 407 story chapters, 86 split chapters, every document
++  rendered exactly once and in order; chapter 20's three fragments all present, heading once. Unit
++  test `splitChapterMergesIntoOneChapterWithEveryFragment` builds a split-chapter EPUB and asserts
++  the merge, the heading drop, both fragments in the rendered payload, and that a caller which
++  passes no continuations still reads the first document alone.
++- **Deliberately not done.** The migration ships in the same release as the parser change rather
++  than a release earlier: the snapshot is not needed for correctness here, only as a record for the
++  next renumbering. `chapter_speaker_scripts` are dropped, not translated. The audiobook's own
++  chapter list (`chaptersJson`, the MP3 files) is untouched — those are audio chapters; only the
++  EPUB-facing indices in the sync map move.
++
++## Phase 15.9 — every chapter said "Front matter" in the bottom bar
++
++- **Symptom.** `The_Nebula_s_Civilization.epub` read "Front matter · N%" in the bottom bar on every
++  page instead of "Chapter N of 334".
++- **Cause.** Front matter was "everything before the first document whose contents label matches
++  `^(chapter|part|prologue|…)`". That book labels its chapters "1. Practice Game, Until Now" …
++  "330. …", and only its last four entries read "Chapter 329"–"Chapter 332", so the first match was
++  document 332 of 338: 332 documents became front matter and 4 became chapters.
++  `What_Should_I_Do_If_the_Me_Inside_the_Simulator_Wants_to_Tea.epub` is the other half of the same
++  bug — every label there is a bare number, nothing matched, so its cover, synopsis, title page and
++  table of contents were chapters 1–4.
++- **Fix.** `CHAPTER_TITLE` also accepts a bare number or a roman numeral followed by a separator
++  ("1. …", "12 — …", "IV. …"), which is how most translated web novels label a chapter.
++  `frontMatterCount` bounds the front-matter run to `(spineSize / 10).coerceIn(3, 30)` documents: a
++  first-chapter label past that is not trusted, and the book is read with no front matter at all
++  rather than losing every chapter number.
++- **Checked.** All three fixtures through the same rules: Ghost Story unchanged (3 front matter,
++  407 chapters, 86 split); Nebula 4 front matter + 334 chapters; Simulator 4 front matter + 444
++  chapters. Two unit tests — numbered labels find the first chapter, and a lone late "Chapter 9"
++  leaves 6 chapters and no front matter.
++- **Deliberately not done.** The test is still a title heuristic. A contents list with no
++  chapter-shaped label at all gets no front matter and no merging, which is the old behaviour and
++  cannot mislabel a chapter.
