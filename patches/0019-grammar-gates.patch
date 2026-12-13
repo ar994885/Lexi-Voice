@@ -1,0 +1,315 @@
+diff --git a/app/src/main/java/com/example/attribution/BayesianGenderClassifier.kt b/app/src/main/java/com/example/attribution/BayesianGenderClassifier.kt
+index 253ab68..ecb6049 100644
+--- a/app/src/main/java/com/example/attribution/BayesianGenderClassifier.kt
++++ b/app/src/main/java/com/example/attribution/BayesianGenderClassifier.kt
+@@ -104,6 +104,7 @@ internal class CharacterEvidenceCollector {
+         if (key in ignored) return clean
+         val ev = evidence.getOrPut(key) { CharacterEvidence(rawName = clean, canonicalName = clean) }
+         ev.mentionCount++
++        if (NameLexicon.isSpeechAdjacent(contextText, clean)) ev.speechTagHits++
+         NameLexicon.extractLeadingHonorific(clean)?.let { ev.detectedTitles.add(it) }
+         if (ev.firstMentionLine.isBlank()) {
+             ev.firstMentionLine = sentenceContaining(contextText, clean)
+@@ -620,6 +621,7 @@ internal class BayesianGenderClassifier(
+                     gender = gender,
+                     confidence = confidence,
+                     mentionCount = mentions.coerceAtLeast(1),
++                    speechTagHits = group.sumOf { it.speechTagHits },
+                     archetype = archetype,
+                     assignedVoiceId = existing?.assignedVoiceId.orEmpty(),
+                     assignedEnginePackage = existing?.assignedEnginePackage.orEmpty(),
+diff --git a/app/src/main/java/com/example/attribution/CastReconciler.kt b/app/src/main/java/com/example/attribution/CastReconciler.kt
+index 686e13f..3ab99da 100644
+--- a/app/src/main/java/com/example/attribution/CastReconciler.kt
++++ b/app/src/main/java/com/example/attribution/CastReconciler.kt
+@@ -70,6 +70,18 @@ object CastReconciler {
+             }
+         }
+ 
++        // How often each name sat directly beside a speech verb. This is the syntactic test: a
++        // person is named in speech tags constantly, a cultivation term never is.
++        val speechTagHits = HashMap<String, Int>()
++        for (chapter in chapters) {
++            for (profile in chapter.characters) {
++                val key = NameLexicon.key(profile.canonicalName)
++                if (profile.speechTagHits > 0) {
++                    speechTagHits[key] = (speechTagHits[key] ?: 0) + profile.speechTagHits
++                }
++            }
++        }
++
+         // One merged view of each name, across all chapters.
+         class Aggregate(
+             var name: String,
+@@ -166,7 +178,11 @@ object CastReconciler {
+             // cast: "Zhou Family" is a faction whether or not a bad attribution gave it a line.
+             val kind = NameLexicon.classifyKind(saved.canonicalName, chaptersSpoken)
+             val notACharacter = kind == NameKind.FACTION || kind == NameKind.PLACE
+-            if (userOwned || keepBecauseUnreadable || (proven && !notACharacter)) {
++            // Grammar, not vocabulary: a person is named in speech tags, a thing is not. A title
++            // ("Elder Xu") is accepted in place of the tag count, because titles are reliable.
++            val behavesLikeASpeaker = (speechTagHits[key] ?: 0) >= MIN_SPEECH_TAGS ||
++                NameLexicon.hasTitleToken(saved.canonicalName)
++            if (userOwned || keepBecauseUnreadable || (proven && !notACharacter && behavesLikeASpeaker)) {
+                 keep(key, saved.canonicalName)
+             }
+         }
+@@ -178,6 +194,9 @@ object CastReconciler {
+             if (chaptersSpoken < MIN_SPEAKING_CHAPTERS) continue
+             val kind = NameLexicon.classifyKind(aggregate.name, chaptersSpoken)
+             if (kind == NameKind.FACTION || kind == NameKind.PLACE) continue
++            val behavesLikeASpeaker = (speechTagHits[key] ?: 0) >= MIN_SPEECH_TAGS ||
++                NameLexicon.hasTitleToken(aggregate.name)
++            if (!behavesLikeASpeaker) continue
+             keep(key, aggregate.name)
+         }
+ 
+@@ -214,7 +233,8 @@ object CastReconciler {
+                 gender = aggregate.gender,
+                 confidence = aggregate.confidence,
+                 mentionCount = aggregate.mentionCount,
+-                triggerLine = "Spoke in $chaptersSpoken of ${chapters.size} chapters"
++                triggerLine = "Spoke in $chaptersSpoken of ${chapters.size} chapters, " +
++                    "${speechTagHits[key] ?: 0} beside a speech verb"
+             )
+         }
+ 
+@@ -243,4 +263,13 @@ object CastReconciler {
+      * number that rules out a single slip without dropping the minor cast.
+      */
+     private const val MIN_SPEAKING_CHAPTERS = 2
++
++    /**
++     * Times a name must sit beside a speech verb to count as a speaker.
++     *
++     * This is the signal that separates a person from a cultivation term, and it is grammatical
++     * rather than lexical: `"…," said Chen Yuan` happens constantly, `"…," said Divine Sense`
++     * never does. Two is enough to rule out one stray match.
++     */
++    private const val MIN_SPEECH_TAGS = 2
+ }
+diff --git a/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt b/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
+index d5e8a0a..ae6ca04 100644
+--- a/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
++++ b/app/src/main/java/com/example/attribution/SpeakerAttributionEngine.kt
+@@ -35,7 +35,13 @@ class SpeakerAttributionEngine {
+         existingCast: List<CharacterProfile> = emptyList(),
+         narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
+         /** Names the reader marked "Ignore in this book"; they are never added again. */
+-        ignoredNames: Set<String> = emptySet()
++        ignoredNames: Set<String> = emptySet(),
++        /**
++         * Words this book also writes in lowercase. A candidate whose head is one of them is a
++         * common noun wearing capitals, not a name. Empty for a single-chapter analysis, where
++         * there is no book-wide evidence to draw on.
++         */
++        commonWords: Set<String> = emptySet()
+     ): ChapterAttributionResult {
+         val paragraphs = if (!rawXhtml.isNullOrBlank()) {
+             val parsed = XhtmlParagraphPreprocessor.parseXhtml(rawXhtml)
+@@ -48,7 +54,8 @@ class SpeakerAttributionEngine {
+             sentences = sentences,
+             existingCast = existingCast,
+             narrativeConfig = narrativeConfig,
+-            ignoredNames = ignoredNames
++            ignoredNames = ignoredNames,
++            commonWords = commonWords
+         )
+     }
+ 
+@@ -58,9 +65,13 @@ class SpeakerAttributionEngine {
+         sentences: List<ReaderSentence> = emptyList(),
+         existingCast: List<CharacterProfile> = emptyList(),
+         narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
+-        ignoredNames: Set<String> = emptySet()
++        ignoredNames: Set<String> = emptySet(),
++        commonWords: Set<String> = emptySet()
+     ): ChapterAttributionResult {
+         val collector = CharacterEvidenceCollector()
++        // A name the reader already owns is never dropped by the common-word test: their decision
++        // outranks the book's statistics.
++        val protectedKeys = existingCast.map { NameLexicon.key(it.canonicalName) }.toSet()
+         val existingGenderMap = linkedMapOf<String, Pair<Gender, Float>>()
+ 
+         // "Ignore in this book" is applied before anything is scanned, so an ignored name
+@@ -107,6 +118,10 @@ class SpeakerAttributionEngine {
+             val p = paragraphs[i]
+             val mentions = (evidence.first + evidence.second.filter { NameLexicon.key(it.first) in strongNames })
+                 .sortedBy { it.second }
++                .filterNot { mention ->
++                    NameLexicon.key(mention.first) !in protectedKeys &&
++                        NameLexicon.headIsCommonWord(mention.first, commonWords)
++                }
+             paragraphMentions[i] = mentions
+             val namesHere = mentions.map { it.first }.distinct()
+             namesHere.forEach { lastMentionIndex[NameLexicon.key(it)] = i }
+diff --git a/app/src/main/java/com/example/attribution/SpeakerAttributionLexicon.kt b/app/src/main/java/com/example/attribution/SpeakerAttributionLexicon.kt
+index 9788c65..2305da0 100644
+--- a/app/src/main/java/com/example/attribution/SpeakerAttributionLexicon.kt
++++ b/app/src/main/java/com/example/attribution/SpeakerAttributionLexicon.kt
+@@ -339,7 +339,22 @@ internal object SpeakerLexicon {
+         "river", "sea", "ocean", "valley", "cave", "temple", "pagoda", "tower",
+         "gate", "gates", "palace", "palaces", "hall", "halls", "pavilion", "pavilions",
+         "peak", "peaks", "kingdom", "kingdoms", "empire", "province", "provinces",
+-        "leopard", "dragon", "tiger", "phoenix", "serpent"
++        "leopard", "dragon", "tiger", "phoenix", "serpent",
++        // Cultivation vocabulary that recurs hundreds of times and picks up a line from a bad
++        // attribution. Every one of these was a top-60 entry by mention count in a real book, so
++        // no threshold would have removed them. The book-wide common-word test above is the
++        // general fix; this list is the fast path for words that test cannot see.
++        "law", "laws", "sense", "senses", "ability", "abilities", "beast", "beasts",
++        "cultivation", "cultivator", "cultivators", "clone", "clones", "path", "abyss",
++        "territory", "core", "cores", "refining", "qi", "chaos", "root", "roots",
++        "ore", "karma", "ring", "rings", "wheel", "mahayana", "bitterness", "transmigration",
++        "mortal", "mortals", "foundation", "underworld", "integration", "pressure",
++        "perfection", "point", "points", "aura", "price", "year", "years", "space",
++        "boat", "plate", "interstice", "mimicry", "slip", "covenant", "bureau", "furnace",
++        "lighthouse", "lighthouses", "light", "shadow", "shadows", "shore", "pass",
++        "daos", "cultivate", "starfield", "starfields", "fortress", "federation",
++        "pollution", "trampoline", "remnants", "border", "wilderness", "sovereign",
++        "being", "beings"
+     )
+ 
+     /** Head words that make a phrase an organisation, never a person. */
+@@ -558,6 +573,44 @@ internal object NameLexicon {
+         return NameKind.UNKNOWN
+     }
+ 
++    /**
++     * True when the head of [name] is a word this book also writes in lowercase.
++     *
++     * This is the book teaching its own grammar: `Divine Sense` is a common noun wearing capitals
++     * because the same book writes `his divine sense` — while `Chen Yuan` survives, because `yuan`
++     * is never lowercase here. No word list, so it carries to the next book unchanged.
++     */
++    fun headIsCommonWord(name: String, commonWords: Set<String>): Boolean {
++        if (commonWords.isEmpty()) return false
++        val stripped = stripLeadingHonorific(name)
++        val head = stripped.split(WHITESPACE).lastOrNull()?.lowercase(Locale.ROOT)?.trimEnd('.')
++            ?: return false
++        return head.isNotEmpty() && head in commonWords
++    }
++
++    /** True when any part of [name] is a title: `Elder Xu`, `Professor Morris`, `Celestial Venerable Huanxi`. */
++    fun hasTitleToken(name: String): Boolean =
++        name.trim().split(WHITESPACE).any {
++            it.lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.SINGLE_WORD_HONORIFICS
++        }
++
++    /**
++     * True when [name] sits directly beside a speech verb: `said Lin`, `Lin said`, `asked Lin`.
++     *
++     * The one syntactic signal that separates a speaker from a thing. `Divine Sense` is never
++     * `"…," said Divine Sense`; a person is, constantly.
++     */
++    fun isSpeechAdjacent(text: String, name: String): Boolean {
++        val idx = text.indexOf(name)
++        if (idx < 0) return false
++        val before = text.substring(0, idx).trimEnd()
++        val after = text.substring((idx + name.length).coerceAtMost(text.length)).trimStart()
++        val beforeWord = before.takeLastWhile { it.isLetter() || it == '\'' }.lowercase(Locale.ROOT)
++        val afterWord = after.takeWhile { it.isLetter() || it == '\'' }.lowercase(Locale.ROOT)
++        return beforeWord in SpeakerLexicon.SPEECH_VERB_SET ||
++            afterWord in SpeakerLexicon.SPEECH_VERB_SET
++    }
++
+     /** True when the character before [index] opens dialogue: a quote mark or a dash. */
+     fun followsDialogueMark(text: String, index: Int): Boolean {
+         var i = index - 1
+diff --git a/app/src/main/java/com/example/attribution/SpeakerAttributionModels.kt b/app/src/main/java/com/example/attribution/SpeakerAttributionModels.kt
+index 12cc3a6..8f3d1c7 100644
+--- a/app/src/main/java/com/example/attribution/SpeakerAttributionModels.kt
++++ b/app/src/main/java/com/example/attribution/SpeakerAttributionModels.kt
+@@ -60,7 +60,9 @@ data class CharacterProfile(
+     val assignedVoiceId: String = "",
+     val assignedEnginePackage: String = "",
+     val assignedLocaleTag: String = "",
+-    val colorHex: String = "#C96528"
++    val colorHex: String = "#C96528",
++    /** Times this name sat beside a speech verb, summed across the chapters that found it. */
++    val speechTagHits: Int = 0
+ )
+ 
+ /** Narrator voice plus the optional first-person protagonist used to resolve `I said`. */
+@@ -188,6 +190,8 @@ internal data class CharacterEvidence(
+     var malePronounHits: Int = 0,
+     var femalePronounHits: Int = 0,
+     val detectedTitles: MutableSet<String> = linkedSetOf(),
++    /** How often this name sat directly beside a speech verb: `said Lin`, `Lin said`. */
++    var speechTagHits: Int = 0,
+     /** The sentence the name first appeared in, shown when a candidate is reviewed. */
+     var firstMentionLine: String = "",
+     var firstParagraphIndex: Int = -1
+diff --git a/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt b/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
+index f497589..197eeaa 100644
+--- a/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
++++ b/app/src/main/java/com/example/data/repo/CharacterVoiceRepository.kt
+@@ -535,6 +535,10 @@ class CharacterVoiceRepository(
+             // Read once: nothing is written until the single save at the end, so the cast does not
+             // change while the scan runs. This used to be a full cast query per chapter, twice.
+             val castAtStart = countCast(bookId)
++            // Every word this book also writes in lowercase. A name whose head word is in here is
++            // a common noun wearing capitals, which is what "Divine Sense" and "Reincarnation Law"
++            // are. Collected once, over the whole book, so the test needs no word list.
++            val lowercaseCounts = HashMap<String, Int>()
+             val loaded = ArrayList<LoadedChapter>(chapters.size)
+             for ((index, summary) in chapters.withIndex()) {
+                 coroutineContext.ensureActive()
+@@ -572,6 +576,13 @@ class CharacterVoiceRepository(
+                     }
+                 }.getOrDefault(emptyList())
+ 
++                if (!rawXhtml.isNullOrBlank()) {
++                    for (match in LOWERCASE_WORD.findAll(rawXhtml)) {
++                        val word = match.value
++                        lowercaseCounts[word] = (lowercaseCounts[word] ?: 0) + 1
++                    }
++                }
++
+                 loaded.add(
+                     LoadedChapter(
+                         index = index,
+@@ -598,6 +609,10 @@ class CharacterVoiceRepository(
+                 )
+             }
+ 
++            val commonWords = lowercaseCounts
++                .filterValues { it >= COMMON_WORD_FLOOR }
++                .keys
++
+             // ---- Pass 2: evidence only. Nothing is written. ----
+             WholeBookCastStateHolder.phase("Finding characters", chapters.size)
+             // The reader's own decisions are the only prior: a stale auto entry must not be
+@@ -615,7 +630,8 @@ class CharacterVoiceRepository(
+                             sentences = chapter.sentences,
+                             existingCast = pinnedPrior,
+                             narrativeConfig = narrativeConfig,
+-                            ignoredNames = ignoredNames
++                            ignoredNames = ignoredNames,
++                            commonWords = commonWords
+                         )
+                     }.getOrNull()
+                     if (result != null) {
+@@ -671,7 +687,8 @@ class CharacterVoiceRepository(
+                         sentences = chapter.sentences,
+                         existingCast = reconciliation.profiles,
+                         narrativeConfig = narrativeConfig,
+-                        ignoredNames = ignoredNames
++                        ignoredNames = ignoredNames,
++                        commonWords = commonWords
+                     )
+                     finalResults.add(
+                         WholeBookCommit.ChapterResult(
+@@ -779,6 +796,12 @@ class CharacterVoiceRepository(
+         const val MAX_SAVED_CANDIDATES = 60
+     }
+ 
++    /** Words already lowercase in the source: the book telling us what its common nouns are. */
++    private val LOWERCASE_WORD = Regex("""\b[a-z][a-z'\u2019-]{2,}\b""")
++
++    /** Lowercase occurrences before a word counts as ordinary vocabulary rather than a name. */
++    private val COMMON_WORD_FLOOR = 3
++
+     /** Characters in the saved cast, narrator excluded. */
+     private suspend fun countCast(bookId: Long): Int = dao.getCharactersForBook(bookId)
+         .count { !it.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true) }
