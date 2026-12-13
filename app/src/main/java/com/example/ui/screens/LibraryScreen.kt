@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.widget.Toast
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -90,6 +92,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.content.FileProvider
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +113,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.epub.EpubParser
 import com.example.data.db.BookEntity
 import com.example.data.db.LibrarySortOption
 import com.example.data.db.ShelfEntity
@@ -122,7 +126,9 @@ import com.example.data.repo.WholeBookCastStateHolder
 import com.example.ui.components.LexiProgressRow
 import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * S1 — Library (home), section 8.1.
@@ -975,6 +981,50 @@ fun LibraryScreen(
                             onOpenBook(id)
                         }
                         .testTag("book_action_read")
+                )
+
+                // Shares the EPUB itself, not a link and not the edited copy: the file the reader
+                // imported, copied into the share cache so the FileProvider can hand it out.
+                ListItem(
+                    headlineContent = { Text("Share book file") },
+                    supportingContent = { Text("Send the EPUB to another app or device") },
+                    leadingContent = { Icon(Icons.Default.Share, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            val book = actionBook
+                            selectedBookForAction = null
+                            scope.launch {
+                                val file = withContext(Dispatchers.IO) {
+                                    EpubParser.copyBookForSharing(
+                                        context = context,
+                                        fileKey = book.fileKey,
+                                        isDirectPath = book.isDirectPath,
+                                        title = book.title
+                                    )
+                                }
+                                if (file == null) {
+                                    Toast.makeText(
+                                        context,
+                                        "This book's file could not be read.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } else {
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        file
+                                    )
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/epub+zip"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_SUBJECT, book.title)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(send, "Share book"))
+                                }
+                            }
+                        }
+                        .testTag("book_action_share_file")
                 )
 
                 // Analysis is an explicit action, never a side effect of opening the menu:

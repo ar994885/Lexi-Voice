@@ -1743,6 +1743,37 @@ document.addEventListener('selectionchange', function() {
         }.getOrNull()
     }
 
+    /**
+     * A readable copy of a book for sharing.
+     *
+     * The book itself when it is a plain path, a cache copy when it arrived as a content URI, and
+     * always under `cache/share/` so the FileProvider can hand it out. Null when it cannot be read,
+     * which the caller shows as a message rather than a silent no-op.
+     */
+    fun copyBookForSharing(
+        context: Context,
+        fileKey: String,
+        isDirectPath: Boolean,
+        title: String
+    ): File? {
+        val source = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return null
+        val dir = File(context.cacheDir, "share").apply { mkdirs() }
+        val safeName = title.ifBlank { "book" }
+            .replace(Regex("[^A-Za-z0-9 _-]"), "_")
+            .trim()
+            .take(60)
+            .ifBlank { "book" }
+        val target = File(dir, "$safeName.epub")
+        return runCatching {
+            source.inputStream().use { input ->
+                target.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            }
+            target
+        }.getOrNull()
+    }
+
     private fun resolveReadableZipFile(
         context: Context,
         fileKey: String,

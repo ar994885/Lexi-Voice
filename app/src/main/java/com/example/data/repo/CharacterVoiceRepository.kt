@@ -997,6 +997,31 @@ class CharacterVoiceRepository(
             CastImportResult(added, updated, skipped, "")
         }
 
+    /**
+     * Removes every character, every chapter script and both JSON snapshots for one book.
+     *
+     * All of it goes, in one transaction: a cast without its scripts would leave export pointing at
+     * speakers that no longer exist, and a scan record left behind would make the next whole-book
+     * scan answer "already analysed" over an empty cast. The narrator is put back afterwards, since
+     * it is not a character the reader chose.
+     */
+    suspend fun clearCast(bookId: Long) = withContext(Dispatchers.IO) {
+        if (bookId <= 0L) return@withContext
+        suspend fun wipe() {
+            for (character in dao.getCharactersForBook(bookId)) {
+                dao.deleteCharacter(character.id)
+            }
+            for (script in dao.getAllChapterScripts(bookId)) {
+                dao.deleteChapterScript(bookId, script.chapterIndex)
+            }
+            jsonStore?.clear(bookId)
+            jsonStore?.clearScanRecord(bookId)
+        }
+        val db = database
+        if (db != null) db.withTransaction { wipe() } else wipe()
+        ensureNarratorExists(bookId)
+    }
+
     suspend fun deleteCharacter(character: BookCharacterEntity) = withContext(Dispatchers.IO) {
         if (character.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) return@withContext
         dao.deleteCharacter(character.id)

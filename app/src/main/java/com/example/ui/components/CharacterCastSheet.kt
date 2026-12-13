@@ -107,12 +107,43 @@ fun CharacterCastSheet(
     onExportCast: () -> Unit = {},
     /** Merges a cast snapshot the reader picked from storage into this book. */
     onImportCast: () -> Unit = {},
+    /** Deletes every character for this book, once the reader confirms. */
+    onClearCast: () -> Unit = {},
     onTestVoice: (BookCharacterEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var confirmingClear by remember { mutableStateOf(false) }
     var pickingFor by remember { mutableStateOf<BookCharacterEntity?>(null) }
     var addingCharacter by remember { mutableStateOf(false) }
+
+    if (confirmingClear) {
+        AlertDialog(
+            onDismissRequest = { confirmingClear = false },
+            title = { Text("Delete every character?") },
+            text = {
+                Text(
+                    "Removes all ${characters.size} characters, their voices and the stored speaker " +
+                        "scripts for this book. The book file and your reading position are left " +
+                        "alone. This cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmingClear = false
+                        onClearCast()
+                    },
+                    modifier = Modifier.testTag("clear_cast_confirm")
+                ) {
+                    Text("Delete all", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingClear = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         LazyColumn(
@@ -158,6 +189,16 @@ fun CharacterCastSheet(
                         ) {
                             Text("Import cast JSON", style = MaterialTheme.typography.labelMedium)
                         }
+                    }
+                    TextButton(
+                        onClick = { confirmingClear = true },
+                        modifier = Modifier.testTag("clear_cast_button")
+                    ) {
+                        Text(
+                            text = "Delete all characters",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
                 }
             }

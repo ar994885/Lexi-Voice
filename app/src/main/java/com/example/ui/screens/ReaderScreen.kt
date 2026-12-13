@@ -1606,6 +1606,7 @@ fun ReaderScreen(
                 }
             },
             onImportCast = { castImportLauncher.launch(arrayOf("*/*")) },
+            onClearCast = { viewModel.clearCast() },
             onTestVoice = { viewModel.testVoice(it) },
             onDismiss = { showCharacterCastSheet = false }
         )

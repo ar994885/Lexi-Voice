@@ -1066,6 +1066,15 @@ customFontName = fontNameWithoutExt
         }
     }
 
+    /** Deletes every character for the open book, after the sheet has confirmed it. */
+    fun clearCast() {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            app.characterVoiceRepository.clearCast(bookId)
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
     /** Drops auto-detected characters that never speak; manual ones and their voices stay. */
     fun pruneWeakCast() {
         val bookId = _uiState.value.book?.id ?: return
