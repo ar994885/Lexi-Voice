@@ -352,6 +352,10 @@ internal object SpeakerLexicon {
         "perfection", "point", "points", "aura", "price", "year", "years", "space",
         "boat", "plate", "interstice", "mimicry", "slip", "covenant", "bureau", "furnace",
         "lighthouse", "lighthouses", "light", "shadow", "shadows", "shore", "pass",
+        "room", "rooms", "office", "offices", "building", "buildings", "hospital", "clinic",
+        "station", "store", "shop", "company", "agency", "library", "basement", "floor",
+        "floors", "branch", "headquarters", "mart", "inc", "corp", "corporation", "name",
+        "note", "notes", "worker", "workers", "tv", "cctv",
         "daos", "cultivate", "starfield", "starfields", "fortress", "federation",
         "pollution", "trampoline", "remnants", "border", "wilderness", "sovereign",
         "being", "beings"
@@ -483,6 +487,9 @@ internal object NameLexicon {
         // rather than arriving as two more characters beside it.
         val base = stripPossessive(collapsed)
         if (base.length < 2) return null
+        // A contraction is a verb form wearing a capital, and it survives every other test:
+        // "I'd" and "I'm" were the top two entries by mention count in a real book.
+        if (CONTRACTION_TAIL.containsMatchIn(base)) return null
 
         val rawTokens = base.split(' ').filter { it.isNotBlank() }
         val trimmedTokens = rawTokens.dropWhile { token ->
@@ -547,6 +554,9 @@ internal object NameLexicon {
     fun stripPossessive(raw: String): String =
         raw.split(POSSESSIVE_INNER).last().replace(POSSESSIVE_TRAILING, "").trim()
 
+    /** Contraction tails. `'s` is excluded on purpose: that one is the possessive, stripped above. */
+    private val CONTRACTION_TAIL = Regex("""(?i)n['’]t$|['’](m|ll|d|ve|re)$""")
+
     private val POSSESSIVE_INNER = Regex("""['’]s\s+""")
     private val POSSESSIVE_TRAILING = Regex("""['’]s?$""")
 
@@ -601,15 +611,32 @@ internal object NameLexicon {
      * `"…," said Divine Sense`; a person is, constantly.
      */
     fun isSpeechAdjacent(text: String, name: String): Boolean {
-        val idx = text.indexOf(name)
-        if (idx < 0) return false
-        val before = text.substring(0, idx).trimEnd()
-        val after = text.substring((idx + name.length).coerceAtMost(text.length)).trimStart()
-        val beforeWord = before.takeLastWhile { it.isLetter() || it == '\'' }.lowercase(Locale.ROOT)
-        val afterWord = after.takeWhile { it.isLetter() || it == '\'' }.lowercase(Locale.ROOT)
-        return beforeWord in SpeakerLexicon.SPEECH_VERB_SET ||
-            afterWord in SpeakerLexicon.SPEECH_VERB_SET
+        if (name.isBlank()) return false
+        var from = 0
+        while (true) {
+            val idx = text.indexOf(name, from)
+            if (idx < 0) return false
+            val before = text.substring(0, idx)
+            val after = text.substring((idx + name.length).coerceAtMost(text.length))
+            // Three words either side, not one: "Eun Haje-ssi said" and "said the young Xu Haoming"
+            // both put a word between the name and its verb, and reading only the adjacent token
+            // made every honorific-suffixed name look like it never speaks.
+            val beforeWords = WORD.findAll(before).toList()
+                .takeLast(3)
+                .map { it.value.lowercase(Locale.ROOT) }
+            val afterWords = WORD.findAll(after).take(3)
+                .map { it.value.lowercase(Locale.ROOT) }
+                .toList()
+            if (beforeWords.any { it in SpeakerLexicon.SPEECH_VERB_SET } ||
+                afterWords.any { it in SpeakerLexicon.SPEECH_VERB_SET }
+            ) {
+                return true
+            }
+            from = idx + 1
+        }
     }
+
+    private val WORD = Regex("""[\p{L}']+""")
 
     /** True when the character before [index] opens dialogue: a quote mark or a dash. */
     fun followsDialogueMark(text: String, index: Int): Boolean {
