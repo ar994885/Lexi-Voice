@@ -1,0 +1,35 @@
+diff --git a/app/src/main/java/com/example/ui/components/EpubWebView.kt b/app/src/main/java/com/example/ui/components/EpubWebView.kt
+index 053eb14..a4305f7 100644
+--- a/app/src/main/java/com/example/ui/components/EpubWebView.kt
++++ b/app/src/main/java/com/example/ui/components/EpubWebView.kt
+@@ -364,8 +364,11 @@ private class LexiBookWebView(context: Context) : WebView(context) {
+                     onUserScrollStarted?.invoke()
+                 }
+                 val maxScrollY = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(0)
++                // A view that reports no scrollable range made atBottom true at the top of every
++                // chapter, so the first upward drag armed a chapter pull instead of scrolling.
++                val canScroll = maxScrollY > 8
+                 val atTop = scrollY <= 3
+-                val atBottom = scrollY >= (maxScrollY - 4).coerceAtLeast(0)
++                val atBottom = canScroll && scrollY >= (maxScrollY - 4).coerceAtLeast(0)
+ 
+                 if (activePull == ChapterPullDirection.NONE) {
+                     if (atBottom && dy < -24f) {
+@@ -1454,6 +1457,17 @@ internal fun buildThemeInjectionScript(
+             overflow-x: hidden !important;
+             word-wrap: break-word !important;
+             overflow-wrap: break-word !important;
++            /*
++             * Publishers that pin the document to the viewport leave the WebView with no
++             * scrollable range: the content overflows the 100%-tall body, the view reports
++             * range == extent, the reader arms pull-to-next at the top of the chapter, and a
++             * long chapter can never be scrolled. Continuous Flow always sizes the document
++             * by its content, whatever the book's stylesheet asks for.
++             */
++            height: auto !important;
++            min-height: 0 !important;
++            max-height: none !important;
++            overflow-y: auto !important;
+         }
+         img, svg, figure {
+             max-width: 100% !important;
