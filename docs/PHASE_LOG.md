@@ -2,6 +2,9 @@
 
 Deviations from the Master Plan, one bullet each. The plan document is not edited.
 
+> The Master Plan itself is not in this repository. Each entry stands on its own: what was
+> changed, and why.
+
 ## Phase 7A — Settings group headers
 
 - The nine S17 groups are not in place yet: the existing cards keep their order and only
