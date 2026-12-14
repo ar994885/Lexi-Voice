@@ -15,11 +15,7 @@ name: Build & Publish Signed APKs
 #   abi          — all four variants, or just one of them.
 #   publish      — publish a GitHub Release, or leave the APKs as artifacts.
 #
-# What a run produces: both editions (standard and pro), each split into four
-# APKs — universal, arm64-v8a, armeabi-v7a, x86_64 — so eight installables. The
-# ABI split comes from `splits { abi { ... } }` in app/build.gradle.kts; see
-# abi-splits.patch. Without that block the workflow still works and simply
-# publishes the single universal APK per edition.
+# What a run produces: both editions (standard and pro)
 #
 # alpha and beta are the release build type: same R8, same signing key, same
 # applicationId. They differ only in that the published release is marked
@@ -27,7 +23,7 @@ name: Build & Publish Signed APKs
 # build: no R8, debug signing, so it will not install over a release build.
 #
 # Two numbers, on purpose. The tag is a name: v0.0.6 for a stable, v0.0.7-beta.2
-# for a prerelease. The versionCode is a separate counter, 100 + run number, which
+# for a prerelease. The versionCode is a separate counter, 200 + run number, which
 # only ever increases — that is what lets Android install one build over another.
 # Keeping them apart is what allows a stable tag to carry no build number at all.
 
