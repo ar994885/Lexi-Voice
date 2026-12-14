@@ -90,6 +90,7 @@ object EpubCheckRunner {
 
     /** True when the engine has been downloaded and looks complete. */
     fun isAvailable(context: Context): Boolean {
+        if (!com.example.BuildConfig.EPUBCHECK) return false
         val engine = File(installDir(context), ENGINE_FILE)
         return engine.isFile && engine.length() > ENGINE_MIN_BYTES
     }
@@ -105,6 +106,9 @@ object EpubCheckRunner {
         context: Context,
         onProgress: (Float) -> Unit = {}
     ): Boolean = withContext(Dispatchers.IO) {
+        // Belt and braces: the callers are hidden in a build without the validator, and this
+        // refuses anyway, so no code path can reach the network for it.
+        if (!com.example.BuildConfig.EPUBCHECK) return@withContext false
         val dir = installDir(context)
         if (!dir.exists() && !dir.mkdirs()) return@withContext false
         File(dir, "formatters").mkdirs()

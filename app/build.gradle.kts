@@ -1,4 +1,3 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -6,7 +5,6 @@ plugins {
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
 }
 
 // Version identity is driven by CI and falls back to a strictly increasing local
@@ -30,6 +28,12 @@ android {
     targetSdk = 36
     versionCode = lexiVersionCode
     versionName = lexiVersionName
+    // Every edition except `foss` can update itself from the GitHub releases page.
+    buildConfigField("boolean", "IN_APP_UPDATER", "true")
+    // The official EPUBCheck validator is a 21 MB download of JavaScript from a CDN. The
+    // F-Droid build does not offer it: an app that fetches code at runtime is a policy
+    // question there, and the built-in structural check still runs.
+    buildConfigField("boolean", "EPUBCHECK", "true")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -54,6 +58,18 @@ android {
       dimension = "edition"
       applicationId = "app.lexivoice.reader"
       resValue("bool", "feature_all_files_scan", "false")
+    }
+    // The build F-Droid ships. Same application id and the same features as `standard`, minus
+    // the in-app updater: F-Droid delivers updates itself, and an app that downloads and
+    // installs APKs is both a policy problem there and a way to bypass its checks. The
+    // permission is removed in app/src/foss/AndroidManifest.xml and the settings card is
+    // hidden behind this flag.
+    create("foss") {
+      dimension = "edition"
+      applicationId = "app.lexivoice.reader"
+      resValue("bool", "feature_all_files_scan", "false")
+      buildConfigField("boolean", "IN_APP_UPDATER", "false")
+      buildConfigField("boolean", "EPUBCHECK", "false")
     }
     create("pro") {
       dimension = "edition"
@@ -159,8 +175,6 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
-
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
