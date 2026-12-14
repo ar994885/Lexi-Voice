@@ -10,26 +10,32 @@ import com.example.LexiVoiceApplication
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
 import com.example.data.db.LibrarySortOption
+import com.example.data.db.PronunciationScope
 import com.example.data.db.ShelfEntity
 import com.example.data.db.WatchedFolderEntity
 import com.example.data.repo.ScanProgressState
+import com.example.data.repo.WholeBookCastService
+import com.example.data.repo.WholeBookCastStateHolder
 import com.example.export.EpubExportResult
 import com.example.export.EpubExporter
 import com.example.library.FolderSyncWorker
+import com.example.tts.TtsStateHolder
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 private data class LibraryFilterCriteria(
     val query: String,
@@ -46,6 +52,21 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val libraryRepo = app.libraryRepository
     private val prefsRepo = app.preferencesRepository
     private val shelfDao = app.database.shelfDao()
+
+    /**
+     * Starts the whole-book character scan for one book, from the Library long-press menu.
+     *
+     * The work runs in [WholeBookCastService], a foreground service with a wake lock and a
+     * progress notification: leaving the Library, opening another book or switching apps
+     * must not abandon a scan that is minutes from finishing.
+     */
+    fun startWholeBookScan(book: BookEntity, forceReanalyze: Boolean = false) {
+        WholeBookCastService.start(app, book, forceReanalyze)
+    }
+
+    fun cancelWholeBookScan() {
+        WholeBookCastService.cancel(app)
+    }
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery
@@ -86,6 +107,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     val folders: StateFlow<List<WatchedFolderEntity>> = libraryRepo.folders
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * Phase 1 — S4 reads one book by id. Read-only addition: it forwards the repository
+     * flow that already exists (LibraryRepository.observeBook) and changes no existing
+     * member, key or signature.
+     */
+    fun observeBook(bookId: Long): Flow<BookEntity?> = libraryRepo.observeBook(bookId)
 
     /** Audiobooks, so the folders screen can show how many each folder produced. */
     val audiobooks: StateFlow<List<AudiobookEntity>> = app.database.audiobookDao()
@@ -189,6 +217,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             if (_selectedShelfId.value == shelfId) {
                 _selectedShelfId.value = null
             }
+            // Books on this shelf stay in the library: clear the assignment first so
+            // they fall back to "No shelf" rather than pointing at a deleted row.
+            libraryRepo.clearShelfAssignment(shelfId)
             shelfDao.deleteShelf(shelfId)
         }
     }
@@ -214,8 +245,44 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun deleteBook(book: BookEntity, deleteFilePermanently: Boolean) {
         viewModelScope.launch {
             libraryRepo.deleteBook(book, deleteFilePermanently)
+            // Bookmarks and book-scoped rules belong to this book row. Left behind, they
+            // kept counts alive for a book that no longer exists, and a re-import gets a
+            // new id, so the user's highlights never came back.
+            purgeBookArtifacts(listOf(book.id))
         }
     }
+
+    /**
+     * Deletes the rows that hang off a book without touching the schema: the bookmark
+     * DAO and the rules repository already expose a per-item delete, so this reads with
+     * the existing queries and loops them. Global rules are never touched.
+     */
+    private suspend fun purgeBookArtifacts(bookIds: List<Long>) {
+        if (bookIds.isEmpty()) return
+        val bookmarkDao = app.database.bookmarkDao()
+        bookmarkDao.getAllBookmarksOnce()
+            .filter { it.bookId in bookIds }
+            .forEach { bookmark -> bookmarkDao.deleteBookmark(bookmark.id) }
+        // One query for every book-scoped rule, then a per-item delete: a folder removal
+        // can touch thousands of books, and this stays a constant number of queries.
+        val rulesRepo = app.pronunciationRepository
+        rulesRepo.observeAllRules().first()
+            .filter { rule ->
+                rule.scope == PronunciationScope.BOOK &&
+                    rule.bookId?.let { id -> bookIds.contains(id) } == true
+            }
+            .forEach { rule -> rulesRepo.deleteRule(rule.id) }
+    }
+
+    /** S4 needs the counts the Book screen shows, from queries that already exist. */
+    fun observeBookmarkCount(bookId: Long): Flow<Int> =
+        app.database.bookmarkDao().observeBookmarksForBook(bookId).map { it.size }
+
+    /** Total rules that apply to this book, and how many of those are book-scoped. */
+    fun observeRuleCounts(bookId: Long): Flow<Pair<Int, Int>> =
+        app.pronunciationRepository.observeRulesForBook(bookId).map { rules ->
+            rules.size to rules.count { it.scope == PronunciationScope.BOOK }
+        }
 
     fun scanDeviceForEpubs() {
         viewModelScope.launch {
@@ -273,7 +340,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             if (_selectedFolderFilter.value == uriOrPath) {
                 _selectedFolderFilter.value = null
             }
+            // Removing a folder deletes every book it produced, so their bookmarks and
+            // book-scoped rules have to go too.
+            val affectedIds = app.database.bookDao()
+                .getBooksForFolder(uriOrPath)
+                .map { it.id }
             libraryRepo.removeFolder(uriOrPath)
+            purgeBookArtifacts(affectedIds)
         }
     }
 
@@ -281,6 +354,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         FolderSyncWorker.triggerImmediate(app)
         viewModelScope.launch {
             libraryRepo.syncAllFolders()
+        }
+    }
+
+    /**
+     * Phase 2 — per-row Refresh in S16. Forwards the single-folder sync that already
+     * exists on the repository; no new query, no schema change.
+     */
+    fun syncFolder(folder: WatchedFolderEntity) {
+        viewModelScope.launch {
+            libraryRepo.syncSingleFolder(folder)
         }
     }
 

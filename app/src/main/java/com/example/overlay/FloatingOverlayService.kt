@@ -58,6 +58,10 @@ class FloatingOverlayService : Service() {
     private var savedExpandedY: Int = 0
     private var savedBubbleX: Int = 0
     private var savedBubbleY: Int = 0
+    /** True while the foreground notification is attached; false after STOP_FOREGROUND_DETACH. */
+    private var foregroundAttached: Boolean = false
+    /** False until the first view is built, so a rebuild keeps the user's last position. */
+    private var positionInitialised: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -113,10 +117,14 @@ class FloatingOverlayService : Service() {
         }
         runCatching {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+            foregroundAttached = true
         }.onFailure {
             // Some OEM ROMs reject the type; fall back to an untyped foreground
             // service rather than losing the overlay entirely.
-            runCatching { startForeground(NOTIFICATION_ID, notification) }
+            runCatching {
+                startForeground(NOTIFICATION_ID, notification)
+                foregroundAttached = true
+            }
         }
     }
 
@@ -145,18 +153,42 @@ class FloatingOverlayService : Service() {
         if (collectorJob?.isActive == true) return
         collectorJob = serviceScope.launch {
             FloatingOverlayController.state.collect { st ->
-                if (!st.isVisible || !Settings.canDrawOverlays(this@FloatingOverlayService)) {
-                    removeSystemOverlay()
-                    ServiceCompat.stopForeground(
-                        this@FloatingOverlayService,
-                        ServiceCompat.STOP_FOREGROUND_REMOVE
-                    )
-                    stopSelf()
-                } else {
-                    if (overlayView == null) {
-                        createCompactSystemOverlayView()
+                val canDraw = Settings.canDrawOverlays(this@FloatingOverlayService)
+                when {
+                    // Genuinely off: the user switched the feature off, or the permission
+                    // was revoked. End the service.
+                    !st.userEnabled || !canDraw -> {
+                        removeSystemOverlay()
+                        ServiceCompat.stopForeground(
+                            this@FloatingOverlayService,
+                            ServiceCompat.STOP_FOREGROUND_REMOVE
+                        )
+                        foregroundAttached = false
+                        stopSelf()
                     }
-                    updateOverlayContent(st)
+                    // Suppressed, not disabled: LexiVoice is in front, so the bubble must
+                    // not draw — but the service has to stay alive, because the moment the
+                    // app is backgrounded there is nothing else to draw it (Phase 12,
+                    // bug 1). Before this, isVisible == false here meant "stop", so the
+                    // service died whenever the app was in front and no bubble ever
+                    // appeared on the way out.
+                    !st.isVisible -> {
+                        removeSystemOverlay()
+                        ServiceCompat.stopForeground(
+                            this@FloatingOverlayService,
+                            ServiceCompat.STOP_FOREGROUND_DETACH
+                        )
+                        foregroundAttached = false
+                    }
+                    else -> {
+                        if (overlayView == null) {
+                            createCompactSystemOverlayView()
+                        }
+                        // Re-attach the notification that the suppressed branch detached,
+                        // or the system may kill the service while it is backgrounded.
+                        if (!foregroundAttached) startAsForeground()
+                        updateOverlayContent(st)
+                    }
                 }
             }
         }
@@ -284,10 +316,16 @@ class FloatingOverlayService : Service() {
         root.addView(expanded)
         root.addView(bubbleContainer)
 
-        savedExpandedX = dp(24)
-        savedExpandedY = dp(120)
-        savedBubbleX = dp(24)
-        savedBubbleY = dp(200)
+        // Only on the first build: a rebuild happens whenever the bubble comes back after
+        // being suppressed, and resetting here is what made it return to the default corner
+        // instead of where the user dragged it (Phase 12, bug 1 note).
+        if (!positionInitialised) {
+            savedExpandedX = dp(24)
+            savedExpandedY = dp(120)
+            savedBubbleX = dp(24)
+            savedBubbleY = dp(200)
+            positionInitialised = true
+        }
 
         val params = WindowManager.LayoutParams(
             dp(260),

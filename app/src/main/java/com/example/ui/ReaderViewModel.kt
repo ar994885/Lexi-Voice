@@ -10,14 +10,25 @@ import com.example.LexiVoiceApplication
 import com.example.audiobook.M4bPlaybackService
 import com.example.audiobook.SyncAlignmentSerializer
 import com.example.data.db.AudiobookEntity
+import com.example.attribution.CastCandidate
+import com.example.attribution.CastNarrativeConfig
+import com.example.attribution.Gender
+import com.example.data.db.BookCharacterEntity
 import com.example.data.db.BookEntity
 import com.example.data.db.BookmarkEntity
 import com.example.data.prefs.ReaderFontFamily
+import com.example.data.repo.ChapterCastResult
+import com.example.data.repo.WholeBookCastService
+import com.example.data.repo.WholeBookCastStateHolder
 import com.example.data.prefs.ReaderSettings
 import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
+import com.example.epub.allHrefs
+import com.example.epub.continuationAnchorId
+import com.example.epub.continuationHrefs
 import com.example.export.EpubExportResult
 import com.example.export.EpubExporter
+import com.example.tts.CharacterVoiceCatalog
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsSessionContent
 import com.example.tts.TtsSourceType
@@ -30,8 +41,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -183,6 +196,43 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             app.backupSyncRepository.scheduleAutoMirror()
         }
     }
+
+    // The chapters either side of the one on screen, parsed ahead of time so a page turned
+    // past the end of a chapter lands on the neighbour's real first page instead of a blank
+    // sheet. Only Paged mode reads these; Continuous Flow never asks.
+    private val _prevChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
+    val prevChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _prevChapterNeighbor
+    private val _nextChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
+    val nextChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _nextChapterNeighbor
+    private var neighborPreloadJob: Job? = null
+    private var scrollSaveJob: Job? = null
+
+    /** The cast for the open book, newest first, for the Character Voices sheet. */
+    val bookCharacters: StateFlow<List<BookCharacterEntity>> = _uiState
+        .map { it.book?.id ?: -1L }
+        .distinctUntilChanged()
+        .flatMapLatest { id ->
+            if (id > 0L) app.characterVoiceRepository.observeCharactersForBook(id)
+            else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Narrator gender and first-person protagonist, for the cast sheet's setup section. */
+    private val _narrativeConfig = MutableStateFlow(CastNarrativeConfig())
+    val narrativeConfig: StateFlow<CastNarrativeConfig> = _narrativeConfig
+
+    private val _isAnalyzingCast = MutableStateFlow(false)
+    val isAnalyzingCast: StateFlow<Boolean> = _isAnalyzingCast
+
+    private val _castingError = MutableStateFlow<String?>(null)
+    val castingError: StateFlow<String?> = _castingError
+
+    /**
+     * Names the last analysis found but did not promote: they never speak, so they are
+     * offered for review with the line that triggered them rather than added to the cast.
+     */
+    private val _castCandidates = MutableStateFlow<List<CastCandidate>>(emptyList())
+    val castCandidates: StateFlow<List<CastCandidate>> = _castCandidates
 
     private val _editedTerms = MutableStateFlow<List<com.example.data.db.PronunciationRuleEntity>>(emptyList())
     val editedTerms: StateFlow<List<com.example.data.db.PronunciationRuleEntity>> = _editedTerms
@@ -338,7 +388,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                             chapterHref = summary.href,
                             chapterTitle = summary.title,
                             visualRules = visualRules,
-                            bookId = current.book.id
+                            bookId = current.book.id,
+                            continuationHrefs = summary.continuationHrefs
                         )
                     }
                     _uiState.value = _uiState.value.copy(
@@ -361,7 +412,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun openBook(bookId: Long) {
         observeEditedTerms(bookId)
         viewModelScope.launch {
-            _uiState.value = ReaderUiState(isLoading = true)
+            // Re-entering the reader runs this again (ReaderScreen's LaunchedEffect(bookId)),
+            // and wiping the state here nulls webChapterPayload — which drops the WebView out
+            // of the composition, rebuilds it and re-parses the chapter. That is the three
+            // "chapter load" lines the Phase 14B log showed per entry (Phase 15.4). Keep the
+            // chapter that is already on screen while the re-open runs; the payload that
+            // comes back is byte-identical, so the WebView sees the same content key and
+            // does not reload.
+            val previous = _uiState.value
+            _uiState.value = if (previous.book?.id == bookId && previous.webChapterPayload != null) {
+                previous.copy(isLoading = true)
+            } else {
+                ReaderUiState(isLoading = true)
+            }
             val book = libraryRepo.getBookById(bookId)
             if (book == null) {
                 _uiState.value = ReaderUiState(isLoading = false, errorMessage = "Book not found")
@@ -388,18 +451,30 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val hasPendingJump = pendingJumpBookId == bookId && pendingJumpChapter >= 0
+            // Indexing only reads the package document, where a chapter split over four files
+            // counts as four. Now that the real list is known, store the real count so the
+            // shelf and the book screen stop saying "Ch 5 / 692" for a 407-chapter book.
+            if (book.chapterCount != chapters.size) {
+                libraryRepo.updateChapterCount(book.id, chapters.size)
+            }
             val targetChapterIdx = if (hasPendingJump) {
                 pendingJumpChapter.coerceIn(0, chapters.lastIndex)
             } else {
                 book.currentChapterIndex.coerceIn(0, chapters.lastIndex)
                 }
+                // A sentence index is chapter-relative, so it may only be applied to the
+                // chapter it was saved in. Without this guard a position from chapter 700
+                // was replayed at the same sentence number of whatever chapter opened —
+                // "it opens at the same spot in any chapter".
                 val jumpSentence = if (hasPendingJump) {
                     pendingJumpSentence.coerceAtLeast(0)
-                    } else if (book.currentSentenceIndex > 0) {
-book.currentSentenceIndex
-} else {
--1
-}
+                } else if (book.currentSentenceIndex > 0 &&
+                    book.currentChapterIndex == targetChapterIdx
+                ) {
+                    book.currentSentenceIndex
+                } else {
+                    -1
+                }
 if (hasPendingJump) {
 pendingJumpBookId = -1L
 pendingJumpChapter = -1
@@ -415,7 +490,8 @@ chapterIndex = targetChapterIdx,
 chapterHref = chapters[targetChapterIdx].href,
 chapterTitle = chapters[targetChapterIdx].title,
 visualRules = visualRules,
-bookId = book.id
+bookId = book.id,
+continuationHrefs = chapters[targetChapterIdx].continuationHrefs
 )
 }
 _uiState.value = ReaderUiState(
@@ -433,12 +509,49 @@ sentenceIndex = if (jumpSentence >= 0) jumpSentence else book.currentSentenceInd
 scrollOffset = book.scrollOffset,
 totalChapters = chapters.size
 )
+preloadNeighborChapters(book, chapters, targetChapterIdx)
+        refreshNarrativeConfig(bookId)
 val ttsState = TtsStateHolder.state.value
 if (!ttsState.isPlaying || ttsState.bookId == book.id) {
 pushSessionToTts(book, chapters, targetChapterIdx, payload)
 }
 }
 }
+    /**
+     * Parses the previous and next chapters in the background. Cancelled on every chapter
+     * change so a fast flip through a table of contents does not parse the whole book.
+     */
+    private fun preloadNeighborChapters(
+        book: BookEntity,
+        chapters: List<EpubChapterSummary>,
+        centerChapterIndex: Int
+    ) {
+        neighborPreloadJob?.cancel()
+        neighborPreloadJob = viewModelScope.launch(Dispatchers.IO) {
+            val visualRules = runCatching {
+                app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
+            }.getOrDefault(emptyList())
+            fun payloadAt(index: Int): EpubParser.WebChapterPayload? {
+                if (index !in chapters.indices) return null
+                return runCatching {
+                    EpubParser.loadChapterForWebView(
+                        context = app,
+                        fileKey = book.fileKey,
+                        isDirectPath = book.isDirectPath,
+                        chapterIndex = index,
+                        chapterHref = chapters[index].href,
+                        chapterTitle = chapters[index].title,
+                        visualRules = visualRules,
+                        bookId = book.id,
+                        continuationHrefs = chapters[index].continuationHrefs
+                    )
+                }.getOrNull()
+            }
+            _prevChapterNeighbor.value = payloadAt(centerChapterIndex - 1)
+            _nextChapterNeighbor.value = payloadAt(centerChapterIndex + 1)
+        }
+    }
+
 fun selectChapter(
 chapterIndex: Int,
 startPlayingFromSentence: Int? = null,
@@ -463,7 +576,8 @@ chapterIndex = chapterIndex,
 chapterHref = summary.href,
 chapterTitle = summary.title,
 visualRules = visualRules,
-bookId = book.id
+bookId = book.id,
+continuationHrefs = summary.continuationHrefs
 )
 }
 _uiState.value = _uiState.value.copy(
@@ -481,6 +595,7 @@ scrollOffset = 0,
 totalChapters = current.chapters.size
 )
 pushSessionToTts(book, current.chapters, chapterIndex, payload)
+preloadNeighborChapters(book, current.chapters, chapterIndex)
 if (autoSpeakSentence != null) {
 TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
 putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, autoSpeakSentence)
@@ -504,7 +619,8 @@ chapterIndex = ttsChapterIndex,
 chapterHref = summary.href,
 chapterTitle = summary.title,
 visualRules = visualRules,
-bookId = current.book.id
+bookId = current.book.id,
+continuationHrefs = summary.continuationHrefs
 )
 }
 _uiState.value = _uiState.value.copy(
@@ -529,7 +645,8 @@ chapterIndex = current.currentChapterIndex,
 chapterHref = summary.href,
 chapterTitle = summary.title,
 visualRules = visualRules,
-bookId = book.id
+bookId = book.id,
+continuationHrefs = summary.continuationHrefs
 )
 }
 _uiState.value = _uiState.value.copy(
@@ -563,16 +680,78 @@ metadata = metadata
 onResult(result)
 }
 }
-fun playFromSentence(sentenceIndex: Int) {
-val current = _uiState.value
-val book = current.book ?: return
-val payload = current.webChapterPayload ?: return
-_uiState.value = current.copy(jumpHighlightSentenceIndex = -1)
-pushSessionToTts(book, current.chapters, current.currentChapterIndex, payload)
-TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
-putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, sentenceIndex)
+    fun playFromSentence(sentenceIndex: Int) {
+        val current = _uiState.value
+        val book = current.book ?: return
+        val payload = current.webChapterPayload ?: return
+        _uiState.value = current.copy(jumpHighlightSentenceIndex = -1)
+        pushSessionToTts(book, current.chapters, current.currentChapterIndex, payload)
+        TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
+            putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, sentenceIndex)
+        }
+    }
+
+    fun stopTtsPlayback() {
+        val current = _uiState.value
+        val tts = TtsStateHolder.state.value
+        val isThisBook = current.book != null &&
+            tts.sourceType == TtsSourceType.BOOK &&
+            tts.bookId == current.book.id
+        val updatedBook = if (isThisBook && current.book != null && tts.chapterIndex == current.currentChapterIndex) {
+            current.book.copy(
+                currentChapterIndex = tts.chapterIndex,
+                currentSentenceIndex = tts.sentenceIndex.coerceAtLeast(0)
+            )
+        } else {
+            current.book
+        }
+        _uiState.value = current.copy(
+            book = updatedBook,
+            jumpHighlightSentenceIndex = -1
+        )
+        if (tts.isActive || tts.sourceType != TtsSourceType.NONE) {
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_STOP)
+        }
+    }
+private var pagedRatioJob: kotlinx.coroutines.Job? = null
+
+/**
+ * Where Paged mode was left, 0f..1f (Phase 15.6). Debounced: a page turn is a write, and a
+ * fast flick would otherwise put a database write behind every page. [flushPagedRatio] is the
+ * version to call when the reader is being left.
+ */
+fun savePagedRatio(ratio: Float) {
+    val bookId = _uiState.value.book?.id ?: return
+    pagedRatioJob?.cancel()
+    pagedRatioJob = viewModelScope.launch {
+        kotlinx.coroutines.delay(400)
+        libraryRepo.updatePagedRatio(bookId, ratio)
+    }
 }
+
+fun flushPagedRatio(ratio: Float) {
+    val bookId = _uiState.value.book?.id ?: return
+    pagedRatioJob?.cancel()
+    pagedRatioJob = viewModelScope.launch {
+        libraryRepo.updatePagedRatio(bookId, ratio)
+    }
 }
+
+/**
+ * Saves the scroll position as the reader scrolls, debounced.
+ *
+ * Saving only on the way out was the reason a swipe-away lost the place: the process can be
+ * killed before a coroutine launched at ON_STOP ever runs. With this, the row is never more
+ * than half a second behind, so whatever ends the session the position is already written.
+ */
+fun saveScrollProgressDebounced(scrollOffset: Int) {
+    scrollSaveJob?.cancel()
+    scrollSaveJob = viewModelScope.launch {
+        kotlinx.coroutines.delay(500)
+        saveScrollProgress(scrollOffset)
+    }
+}
+
 fun saveScrollProgress(scrollOffset: Int) {
 val current = _uiState.value
 val book = current.book ?: return
@@ -725,6 +904,252 @@ customFontName = fontNameWithoutExt
         }
     }
 
+    /**
+     * Runs the offline attribution engine on the chapter on screen.
+     *
+     * Manual only, by design: this is what the Analyze Chapter button calls, and nothing
+     * else calls it. Playback and export reuse whatever it produced.
+     */
+    fun analyzeCurrentChapterCast(forceReanalyze: Boolean = true) {
+        val current = _uiState.value
+        val book = current.book ?: return
+        val sentences = current.webChapterPayload?.sentences.orEmpty()
+        if (sentences.isEmpty()) {
+            _castingError.value = "This chapter has no speakable text to analyze."
+            return
+        }
+        viewModelScope.launch {
+            _isAnalyzingCast.value = true
+            _castingError.value = null
+            val ttsState = TtsStateHolder.state.value
+            val currentSummary = current.chapters.getOrNull(current.currentChapterIndex)
+            val chapterHref = currentSummary?.href.orEmpty()
+            // The raw XHTML, so the pre-processor sees scene breaks and real paragraph tags
+            // rather than the flattened text the reader renders.
+            val rawXhtml = withContext(Dispatchers.IO) {
+                if (chapterHref.isNotBlank()) {
+                    EpubParser.loadChapterXhtmlRaw(
+                        context = app,
+                        fileKey = book.fileKey,
+                        isDirectPath = book.isDirectPath,
+                        chapterHref = chapterHref,
+                        // A split chapter's later fragments hold half its dialogue; without
+                        // them the cast is attributed from the first fragment alone.
+                        continuationHrefs = currentSummary?.continuationHrefs.orEmpty()
+                    )
+                } else null
+            } ?: current.webChapterPayload?.htmlWithSentenceSpans.orEmpty()
+
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            val result = app.characterVoiceRepository.analyzeChapterManually(
+                bookId = book.id,
+                chapterIndex = current.currentChapterIndex,
+                rawXhtml = rawXhtml,
+                sentences = sentences,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag,
+                forceReanalyze = forceReanalyze
+            )
+            _isAnalyzingCast.value = false
+            when (result) {
+                is ChapterCastResult.Ready -> {
+                    _castingError.value = null
+                    _castCandidates.value = result.candidates
+                    TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+                }
+                is ChapterCastResult.Error -> _castingError.value = result.message
+            }
+        }
+    }
+
+    /**
+     * Loads the saved setup for a book, so the sheet opens with what was chosen last time.
+     *
+     * Also restores the saved whole-book review list: a scan writes its candidates with
+     * its record, so opening the book after a restart shows the same "Possible characters"
+     * without scanning anything again.
+     */
+    fun refreshNarrativeConfig(bookId: Long) {
+        if (bookId <= 0L) return
+        viewModelScope.launch {
+            _narrativeConfig.value = app.characterVoiceRepository.getNarrativeConfig(bookId)
+            if (_castCandidates.value.isEmpty()) {
+                _castCandidates.value =
+                    app.characterVoiceRepository.loadWholeBookScan(bookId)?.candidates.orEmpty()
+            }
+        }
+    }
+
+    /**
+     * Saves the setup and asks playback to reload the cast, so a change of narrator gender
+     * takes effect without a second Analyze press.
+     */
+    fun saveNarrativeConfig(config: CastNarrativeConfig) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            app.characterVoiceRepository.saveNarrativeConfig(
+                bookId = bookId,
+                config = config,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag
+            )
+            _narrativeConfig.value = config
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    fun updateCharacter(character: BookCharacterEntity) {
+        viewModelScope.launch {
+            app.characterVoiceRepository.updateCharacter(character)
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    fun addManualCharacter(name: String, gender: String, archetype: String) {
+        val bookId = _uiState.value.book?.id ?: return
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            app.characterVoiceRepository.addManualCharacter(
+                bookId = bookId,
+                name = name,
+                gender = gender,
+                archetype = archetype,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag
+            )
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /** Promotes a reviewed candidate into the cast, with a voice picked for its gender. */
+    fun promoteCastCandidate(candidate: CastCandidate) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            val gender = when (candidate.gender) {
+                Gender.MALE -> CharacterVoiceCatalog.GENDER_MALE
+                Gender.FEMALE -> CharacterVoiceCatalog.GENDER_FEMALE
+                else -> CharacterVoiceCatalog.GENDER_NEUTRAL
+            }
+            app.characterVoiceRepository.addManualCharacter(
+                bookId = bookId,
+                name = candidate.canonicalName,
+                gender = gender,
+                archetype = "Added from the review list",
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag
+            )
+            _castCandidates.value = _castCandidates.value
+                .filterNot { it.canonicalName.equals(candidate.canonicalName, ignoreCase = true) }
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /** "Ignore in this book": forgets the name now and in every later analysis of this book. */
+    fun ignoreCastCandidate(candidate: CastCandidate) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            app.characterVoiceRepository.ignoreCastCandidate(bookId, candidate.canonicalName)
+            _castCandidates.value = _castCandidates.value
+                .filterNot { it.canonicalName.equals(candidate.canonicalName, ignoreCase = true) }
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /**
+     * Applies a cast snapshot the reader picked from storage to the open book.
+     *
+     * The file is read and merged off the main thread; [onResult] runs on the main dispatcher with
+     * the sentence to show, which is either the counts or what was wrong with the file.
+     */
+    fun importCastSnapshot(uri: Uri, onResult: (String) -> Unit) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val json = runCatching {
+                app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+            if (json.isNullOrBlank()) {
+                onResult("Could not read that file.")
+                return@launch
+            }
+            val result = app.characterVoiceRepository.importCastSnapshot(bookId, json)
+            if (result.error.isBlank()) {
+                TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+            }
+            onResult(result.describe())
+        }
+    }
+
+    /** Deletes every character for the open book, after the sheet has confirmed it. */
+    fun clearCast() {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            app.characterVoiceRepository.clearCast(bookId)
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /** Drops auto-detected characters that never speak; manual ones and their voices stay. */
+    fun pruneWeakCast() {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            app.characterVoiceRepository.pruneWeakCharacters(bookId)
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /**
+     * Second entry point to the same whole-book scan the Library menu starts.
+     *
+     * Both screens hand it to [WholeBookCastService] rather than running it here, so the
+     * scan survives the reader being closed and reports progress in a notification.
+     */
+    fun startWholeBookScan(forceReanalyze: Boolean = false) {
+        val book = _uiState.value.book ?: return
+        WholeBookCastService.start(app, book, forceReanalyze)
+    }
+
+    fun cancelWholeBookScan() {
+        WholeBookCastService.cancel(app)
+    }
+
+    fun deleteCharacter(character: BookCharacterEntity) {
+        viewModelScope.launch {
+            app.characterVoiceRepository.deleteCharacter(character)
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    fun autoReassignVoices() {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            app.characterVoiceRepository.autoReassignVoices(
+                bookId = bookId,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag
+            )
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+        }
+    }
+
+    /** Speaks one character's line through their own engine, without moving the book. */
+    fun testVoice(character: BookCharacterEntity) {
+        TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_TEST_CHARACTER_VOICE) {
+            putExtra(TtsPlaybackService.EXTRA_VOICE_LOCAL, character.localVoiceName)
+            putExtra(TtsPlaybackService.EXTRA_ENGINE_LOCAL, character.localEnginePackage)
+            putExtra(TtsPlaybackService.EXTRA_LOCALE, character.localLocaleTag)
+            putExtra(TtsPlaybackService.EXTRA_FLOAT, character.pitchOffset)
+            putExtra(TtsPlaybackService.EXTRA_RATE_OFFSET, character.rateOffset)
+        }
+    }
+
     companion object {
         /**
          * Resolves an internal EPUB link (relative path, resolved ASSET_BASE_URL, or #anchor).
@@ -770,18 +1195,33 @@ customFontName = fontNameWithoutExt
                 EpubParser.normalizeZipPath("$currentDir$decodedPath")
             }
 
-            val matchedIndex = chapters.indexOfFirst { ch ->
-                EpubParser.normalizeZipPath(ch.href).equals(resolvedPath, ignoreCase = true)
+            val matched = chapters.indexOfFirst { ch ->
+                ch.allHrefs.any { href ->
+                    EpubParser.normalizeZipPath(href).equals(resolvedPath, ignoreCase = true)
+                }
             }.takeIf { it >= 0 } ?: chapters.indexOfFirst { ch ->
-                val normCh = EpubParser.normalizeZipPath(ch.href)
                 val normRaw = EpubParser.normalizeZipPath(decodedPath)
-                normCh.equals(normRaw, ignoreCase = true) ||
-                    normCh.endsWith("/$normRaw", ignoreCase = true) ||
-                    normRaw.endsWith("/$normCh", ignoreCase = true) ||
-                    File(normCh).name.equals(File(resolvedPath).name, ignoreCase = true)
+                ch.allHrefs.any { href ->
+                    val normCh = EpubParser.normalizeZipPath(href)
+                    normCh.equals(normRaw, ignoreCase = true) ||
+                        normCh.endsWith("/$normRaw", ignoreCase = true) ||
+                        normRaw.endsWith("/$normCh", ignoreCase = true) ||
+                        File(normCh).name.equals(File(resolvedPath).name, ignoreCase = true)
+                }
             }
 
-            return matchedIndex to anchorPart
+            // A contents entry can point at a fragment that is no longer its own chapter.
+            // The chapter is the same either way; the fragment just says where inside it to
+            // land, so hand back the anchor the merged document gave that fragment.
+            val chapter = chapters.getOrNull(matched)
+            val anchorInsideChapter = if (chapter != null && anchorPart == null) {
+                val ordinal = chapter.allHrefs.indexOfFirst { href ->
+                    EpubParser.normalizeZipPath(href).equals(resolvedPath, ignoreCase = true)
+                }
+                if (ordinal > 0) continuationAnchorId(ordinal) else null
+            } else null
+
+            return matched to (anchorPart ?: anchorInsideChapter)
         }
     }
 }

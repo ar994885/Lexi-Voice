@@ -9,11 +9,14 @@ package com.example.audiobook
  * and what happens whenever recordings made on one device are moved to another —
  * every chapter outside the first file was invisible and sync silently stopped.
  *
- * Chapters are keyed by `chapterIndex`, so maps covering different ranges simply
- * concatenate. Where two maps cover the *same* chapter, the entry with more
- * sentences wins, because that is the more complete recording; a tie keeps the
- * first. Book-level metadata is taken from the last map that supplies a non-blank
- * value, so the most recent export wins.
+ * Chapters are keyed by `chapterIndex` **and file name**, so maps covering different
+ * ranges simply concatenate. The file name is part of the key because one EPUB chapter
+ * can be several audio files: since chapters are merged, every fragment of a split
+ * chapter shares its chapter's index, and keying by index alone dropped every fragment
+ * after the first — read-along then stopped half-way through the chapter. Where two maps
+ * describe the *same* file, the entry with more sentences wins, because that is the more
+ * complete recording; a tie keeps the first. Book-level metadata is taken from the last
+ * map that supplies a non-blank value, so the most recent export wins.
  *
  * Pure Kotlin with no Android dependencies, so it is directly unit-testable.
  */
@@ -22,16 +25,17 @@ object SyncMapMerger {
     fun merge(maps: List<BookSyncMap>): BookSyncMap? {
         if (maps.isEmpty()) return null
 
-        val byIndex = LinkedHashMap<Int, SyncMapChapterEntry>()
+        val byChapterAndFile = LinkedHashMap<Pair<Int, String>, SyncMapChapterEntry>()
         for (map in maps) {
             for (chapter in map.chapters) {
-                val existing = byIndex[chapter.chapterIndex]
+                val key = chapter.chapterIndex to chapter.fileName
+                val existing = byChapterAndFile[key]
                 if (existing == null || chapter.sentences.size > existing.sentences.size) {
-                    byIndex[chapter.chapterIndex] = chapter
+                    byChapterAndFile[key] = chapter
                 }
             }
         }
-        if (byIndex.isEmpty()) return null
+        if (byChapterAndFile.isEmpty()) return null
 
         fun lastNonBlank(select: (BookSyncMap) -> String): String =
             maps.asReversed().firstNotNullOfOrNull { select(it).takeIf(String::isNotBlank) } ?: ""
@@ -45,7 +49,9 @@ object SyncMapMerger {
             coverPath = maps.asReversed().firstNotNullOfOrNull { it.coverPath },
             sourceEpubKey = maps.asReversed().firstNotNullOfOrNull { it.sourceEpubKey },
             sourceEpubIsDirect = maps.any { it.sourceEpubIsDirect },
-            chapters = byIndex.values.sortedBy { it.chapterIndex }
+            // Stable sort: the several files of one merged chapter keep the order the maps
+            // listed them in, which is the order they play in.
+            chapters = byChapterAndFile.values.sortedBy { it.chapterIndex }
         )
     }
 
@@ -56,13 +62,16 @@ object SyncMapMerger {
     fun isUpToDate(consolidated: BookSyncMap?, merged: BookSyncMap): Boolean {
         if (consolidated == null) return false
         if (consolidated.chapters.size != merged.chapters.size) return false
-        if (consolidated.chapters.map { it.chapterIndex } != merged.chapters.map { it.chapterIndex }) {
+        val keys = merged.chapters.map { it.chapterIndex to it.fileName }
+        if (consolidated.chapters.map { it.chapterIndex to it.fileName } != keys) {
             return false
         }
         // Sentence counts count too. A richer sibling map can add sentences to a
         // chapter that is already present, and comparing only the chapter set left
         // the consolidated file on disk permanently behind what playback used.
-        val onDisk = consolidated.chapters.associate { it.chapterIndex to it.sentences.size }
-        return merged.chapters.all { onDisk[it.chapterIndex] == it.sentences.size }
+        val onDisk = consolidated.chapters.associate {
+            (it.chapterIndex to it.fileName) to it.sentences.size
+        }
+        return merged.chapters.all { onDisk[it.chapterIndex to it.fileName] == it.sentences.size }
     }
 }

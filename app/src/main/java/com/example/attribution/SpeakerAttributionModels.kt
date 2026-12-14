@@ -1,0 +1,219 @@
+package com.example.attribution
+
+import com.example.tts.SentenceSpeakerAssignment
+
+/**
+ * Resolved gender of a character. `NEUTRAL` means "the evidence does not point either way"
+ * and `UNKNOWN` means "never scored"; both are safe to fall back to a neutral voice.
+ */
+enum class Gender {
+    MALE,
+    FEMALE,
+    NEUTRAL,
+    UNKNOWN
+}
+
+/** Which pass of the pipeline produced a speaker assignment. Kept for debugging and UI badges. */
+enum class AttributionMethod {
+    /** Pass 1: an explicit speech verb with a named subject (`said Lin`, `Lin said`). */
+    EXPLICIT_REGEX,
+    /** Pass 2, Sieve B: the speaker performs a physical action next to the quote. */
+    ACTION_BEAT,
+    /** Pass 2, Sieve C: a pronoun in the tag resolved to the nearest compatible antecedent. */
+    HOBBS_PRONOUN,
+    /** Pass 3: the scene-scoped sequence decoder chose the globally best speaker. */
+    VITERBI_HMM,
+    /** `I said`, resolved through the configured first-person protagonist. */
+    FIRST_PERSON,
+    /** Narration, spoken by the narrator voice. */
+    NARRATOR
+}
+
+/** One ordered block of chapter text. `isSceneBreak` marks `***`, `---`, `<hr/>` and blank blocks. */
+data class ParagraphNode(
+    val index: Int,
+    val rawText: String,
+    val isSceneBreak: Boolean = false
+)
+
+/** One spoken or narrated span, ready for per-speaker voice selection. */
+data class DialogueSegment(
+    val paragraphIndex: Int,
+    val quoteIndex: Int,
+    val sentenceIndices: List<Int> = emptyList(),
+    val speaker: String,
+    val gender: Gender,
+    val confidence: Float,
+    val text: String,
+    val isDialogue: Boolean,
+    val method: AttributionMethod
+)
+
+/** A character as persisted in `character_cast.json` and mirrored into Room. */
+data class CharacterProfile(
+    val canonicalName: String,
+    val aliases: List<String> = emptyList(),
+    val gender: Gender = Gender.NEUTRAL,
+    val confidence: Float = 0.5f,
+    val mentionCount: Int = 0,
+    val archetype: String = "",
+    val assignedVoiceId: String = "",
+    val assignedEnginePackage: String = "",
+    val assignedLocaleTag: String = "",
+    val colorHex: String = "#C96528",
+    /** Times this name sat beside a speech verb, summed across the chapters that found it. */
+    val speechTagHits: Int = 0
+)
+
+/** Narrator voice plus the optional first-person protagonist used to resolve `I said`. */
+data class CastNarrativeConfig(
+    val narratorGender: Gender = Gender.NEUTRAL,
+    val firstPersonProtagonistName: String = "",
+    val firstPersonProtagonistGender: Gender = Gender.NEUTRAL
+)
+
+/** The whole persisted cast for one book. */
+data class CharacterCast(
+    val bookId: Long,
+    val narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
+    val characters: List<CharacterProfile> = emptyList(),
+    /**
+     * Names the reader told the book to forget ("Ignore in this book").
+     *
+     * Persisted with the cast so the next chapter, the next analysis and the next cold
+     * start all agree; without it, ignoring a false positive only lasted until the
+     * engine ran again.
+     */
+    val ignoredNames: List<String> = emptyList()
+)
+
+/**
+ * Persisted proof that a book was analysed from the first chapter to the last.
+ *
+ * Written only when a scan reaches the end, so its presence answers "has this book been
+ * analysed?" — a cancelled or crashed scan leaves no record behind.
+ */
+data class CastScanRecord(
+    val completedAt: Long = 0L,
+    val chapterCount: Int = 0,
+    val characterCount: Int = 0,
+    /** Chapter list plus sizes: the same signature means the file has not changed. */
+    val contentSignature: String = "",
+    /**
+     * Every name the scan found but did not promote, from all chapters.
+     *
+     * Stored with the record because the review list is a property of the whole book, not
+     * of whichever chapter happened to be analysed last.
+     */
+    val candidates: List<CastCandidate> = emptyList()
+)
+
+/**
+ * A name the engine found but did not promote into the cast.
+ *
+ * Candidates exist because a name in the narration is not the same thing as a character
+ * who speaks: two chapters of a busy fantasy novel can produce eighty of them. They are
+ * offered for review, with the line that triggered them, and never voiced until the
+ * reader adds one.
+ */
+data class CastCandidate(
+    val canonicalName: String,
+    val aliases: List<String> = emptyList(),
+    val gender: Gender = Gender.NEUTRAL,
+    val confidence: Float = 0.5f,
+    val mentionCount: Int = 0,
+    /** The sentence the name was first found in. */
+    val triggerLine: String = "",
+    val firstParagraphIndex: Int = -1
+)
+
+/** Everything one chapter produces. */
+data class ChapterAttributionResult(
+    val segments: List<DialogueSegment>,
+    val sentenceSpeakers: Map<Int, SentenceSpeakerAssignment>,
+    val characters: List<CharacterProfile>,
+    /** Names that were found but not promoted, for the reader to review. */
+    val candidates: List<CastCandidate> = emptyList()
+)
+
+// ---------------------------------------------------------------------------------------------
+// Internal working types shared by the passes. Not part of the public surface.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A single quoted span with the narrative immediately before and after it, plus everything the
+ * passes learn about who said it.
+ *
+ * `speaker == null` means "still unresolved"; `confidence` orders the evidence (1.0 is an explicit
+ * speech-verb tag, 0.85 an action beat, 0.74 a resolved pronoun, below 0.70 a decoder guess).
+ */
+internal data class QuoteExtraction(
+    val quoteId: Int,
+    val paragraphIndex: Int,
+    val sceneId: Int,
+    val orderInParagraph: Int,
+    val quoteText: String,
+    val preContext: String,
+    val postContext: String,
+    val fullParagraphText: String,
+    /** Character offsets of the quoted span inside [fullParagraphText], quotes included. */
+    val startOffset: Int = 0,
+    val endOffset: Int = 0,
+    /** Offset of the speech tag that resolved this quote, used to order Hobbs antecedents. */
+    var tagAnchorPosition: Int = -1,
+    var speaker: String? = null,
+    var rawTargetPronoun: String? = null,
+    var deliveryCue: String = "",
+    var confidence: Float = 0f,
+    var method: AttributionMethod = AttributionMethod.NARRATOR,
+    /** Characters addressed *inside* this quote; they can never be its speaker. */
+    val excludedSpeakers: MutableSet<String> = linkedSetOf(),
+    /** The other half of a `"…," he said, "…"` split quote in the same paragraph. */
+    var splitPartnerQuoteId: Int? = null
+)
+
+/**
+ * Accumulated evidence for one character across the chapter.
+ *
+ * Pronoun evidence is stored as a distance-weighted double (`Σ 1/d`, spec §5.1) as well as raw hit
+ * counts, because the two answer different questions: the weight drives the Bayesian score, the
+ * count tells the UI how much support the decision actually has.
+ */
+internal data class CharacterEvidence(
+    val rawName: String,
+    var canonicalName: String = rawName,
+    val aliases: MutableSet<String> = linkedSetOf(rawName),
+    var mentionCount: Int = 0,
+    var malePronounWeight: Double = 0.0,
+    var femalePronounWeight: Double = 0.0,
+    var neutralPronounWeight: Double = 0.0,
+    var malePronounHits: Int = 0,
+    var femalePronounHits: Int = 0,
+    val detectedTitles: MutableSet<String> = linkedSetOf(),
+    /** How often this name sat directly beside a speech verb: `said Lin`, `Lin said`. */
+    var speechTagHits: Int = 0,
+    /** The sentence the name first appeared in, shown when a candidate is reviewed. */
+    var firstMentionLine: String = "",
+    var firstParagraphIndex: Int = -1
+)
+
+/**
+ * The full log-odds breakdown behind one gender decision. Exposed internally so the score can be
+ * explained (and asserted in tests) instead of being a single opaque number.
+ *
+ * Positive [logOdds] means female, negative means male.
+ */
+internal data class GenderDecision(
+    val gender: Gender,
+    val confidence: Float,
+    val logOdds: Double,
+    val priorLogOdds: Double = 0.0,
+    val honorificLogOdds: Double = 0.0,
+    val pronounLogOdds: Double = 0.0,
+    val namePriorLogOdds: Double = 0.0,
+    val morphologyLogOdds: Double = 0.0,
+    val pronounWeightTotal: Double = 0.0
+) {
+    /** True when narrative pronouns (the primary signal) contributed anything at all. */
+    val hasPronounEvidence: Boolean get() = pronounWeightTotal > 0.0
+}

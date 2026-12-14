@@ -122,6 +122,26 @@
             android:foregroundServiceType="mediaPlayback" />
 
         <!--
+          A whole-book character scan reads and analyses every chapter twice. On a normal
+          novel that is minutes; on a 5,000-chapter book it is hours, so it cannot use
+          dataSync, which carries a 6-hour-per-24-hour budget on Android 15 and would cut
+          the run off part-way. specialUse has no such budget, and the subtype property is
+          the declaration Play reviews - the same shape as the overlay service above.
+
+          stopWithTask="false" so swiping the app out of Recents does not kill it: the
+          reader is meant to be able to start a scan and go elsewhere.
+        -->
+        <service
+            android:name=".data.repo.WholeBookCastService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Long-running on-device character analysis of a book the user has opened" />
+        </service>
+
+        <!--
           The floating reader overlay must survive while the user is in other
           apps, so it runs as a foreground service. specialUse is the correct
           type for a persistent overlay on API 34+; the subtype property is the
@@ -136,13 +156,25 @@
                 android:value="Floating quick-access reader and text-to-speech playback overlay controller" />
         </service>
 
-        <receiver
-            android:name="androidx.media.session.MediaButtonReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MEDIA_BUTTON" />
-            </intent-filter>
-        </receiver>
+        <!--
+          Deliberately no androidx.media.session.MediaButtonReceiver here.
+
+          That receiver can only work when the app also declares a *service* that
+          handles android.intent.action.MEDIA_BUTTON (or a MediaBrowserService), which
+          is the service it forwards a key to. LexiVoice has neither and must not add
+          one: its two playback services are internal, and exporting one just to satisfy
+          the receiver would hand other apps a way to drive playback.
+
+          With the receiver declared but no handler service, every press that reached it
+          threw IllegalStateException("Could not find any Service that handles
+          android.intent.action.MEDIA_BUTTON or implements a media browser service.") and
+          Android reported it as "Unable to start receiver
+          androidx.media.session.MediaButtonReceiver" - the crash in the play store
+          reports. Removing it leaves the two MediaSessions as the only route: Android
+          delivers a headset or Bluetooth key to whichever session is active, each player
+          handles it in its own session callback, and a key that arrives with no active
+          session is dropped instead of crashing the app.
+        -->
 
         <!-- Serves the downloaded update APK to the system installer. -->
         <provider

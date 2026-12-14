@@ -35,16 +35,17 @@ Read comfortably with full publisher typography, listen hands-free with custom p
 ## Screenshots
 
 
-<!-- Replace the placeholder paths below (e.g., docs/screenshots/*.png) with your actual app screenshots (recommended portrait aspect ratio ~9:20, e.g. 1080x2400). -->
+| Library | Audiobook Read-Along |
+| :---: | :---: |
+| ![Library Screen](docs/screenshots/library.png) | ![Audiobook Player](docs/screenshots/audiobook-player.png) |
+| *Shelves, folders, covers & filters* | *Media3 player + synced EPUB view* |
 
 
-| Library | EPUB Reader | M4B Studio & Export | Audiobook Read-Along |
-
-| :---: | :---: | :---: | :---: |
-
-| ![Library Screen](docs/screenshots/library.png) | ![EPUB Reader](docs/screenshots/reader.png) | ![Export & M4B Builder](docs/screenshots/m4b-studio.png) | ![Audiobook Player](docs/screenshots/audiobook-player.png) |
-
-| *Shelves, folders, covers & filters* | *Edge-to-edge themes & TTS highlight* | *Batch MP3 / chaptered M4B studio* | *Media3 player + synced EPUB view* |
+<!-- Two screenshots are still to be captured (portrait ~9:20, e.g. 1080x2400):
+     docs/screenshots/reader.png and docs/screenshots/m4b-studio.png. Add them here as two more
+     columns once they exist, and to fastlane/metadata/android/en-US/images/phoneScreenshots/
+     for the F-Droid listing. The rows above were left without them rather than pointing at
+     files that are not in the repository. -->
 
 
 ---

@@ -2,11 +2,13 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,27 +17,29 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
-import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -61,16 +66,33 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.db.AudiobookEntity
+import com.example.data.db.WatchedFolderEntity
 import com.example.ui.LibraryViewModel
+import com.example.ui.components.LexiCard
+import com.example.ui.components.LexiSectionHeader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * S16 — Book folders, section 8.16.
+ *
+ * Phase 2 changes presentation only: the two add buttons gain the explanation they
+ * never had, the list is deduplicated for display (a SAF entry and a direct path that
+ * point at the same folder render once), each row gains a Refresh, and the footer
+ * totals the library. Stored rows are untouched, so removing a deduplicated row removes
+ * every stored entry behind it and nothing else changes.
+ *
+ * The permission cards the plan asks to move to Settings are not on this screen in this
+ * build — the only permission surface here is the "All-Files access required" dialog,
+ * which stays, because the direct-path button is what triggers it.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FoldersAndPermissionsScreen(
     viewModel: LibraryViewModel,
-    onOpenDrawer: () -> Unit,
     onNavigateToSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -113,24 +135,32 @@ fun FoldersAndPermissionsScreen(
         if (uri != null) viewModel.addSafFolder(uri)
     }
 
+    val groups = remember(folders) { groupFolders(folders) }
+    val totalBooks = remember(groups) { groups.sumOf { it.bookCount } }
+    val totalAudiobooks = remember(audiobooks, groups) {
+        groups.sumOf { group -> countAudiobooks(audiobooks, group) }
+    }
+
     Scaffold(
         modifier = modifier,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                modifier = Modifier.statusBarsPadding(),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onOpenDrawer,
-                        modifier = Modifier.testTag("drawer_menu_button")
-                    ) {
-                        Icon(Icons.Default.Menu, contentDescription = "Open Navigation Menu")
-                    }
+                title = {
+                    Text(
+                        text = stringResource(R.string.folders_title),
+                        style = MaterialTheme.typography.headlineSmall
+                    )
                 },
-                title = { Text("Manage Folders") },
                 actions = {
-                    IconButton(onClick = { viewModel.syncNow() }) {
-                        Icon(Icons.Default.Sync, contentDescription = "Sync All Folders")
+                    IconButton(
+                        onClick = { viewModel.syncNow() },
+                        modifier = Modifier.testTag("folders_refresh_all")
+                    ) {
+                        Icon(
+                            Icons.Default.Sync,
+                            contentDescription = stringResource(R.string.folders_refresh_all)
+                        )
                     }
                 }
             )
@@ -139,141 +169,109 @@ fun FoldersAndPermissionsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(16.dp),
+                .padding(paddingValues),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Text(
-                    text = "Add Library Folder",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = { safFolderLauncher.launch(null) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("folders_add_saf_button")
-                    ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pick Folder (SAF)")
-                    }
-                    OutlinedButton(
+                Box(modifier = Modifier.testTag("folders_add_saf_button")) {
+                    AddFolderCard(
+                        icon = Icons.Default.CreateNewFolder,
+                        title = stringResource(R.string.folders_add_saf_title),
+                        body = stringResource(R.string.folders_add_saf_body),
+                        testTag = "folders_add_saf",
+                        onClick = { safFolderLauncher.launch(null) }
+                    )
+                }
+            }
+
+            item {
+                Box(modifier = Modifier.testTag("folders_add_direct_button")) {
+                    AddFolderCard(
+                        icon = Icons.Default.FolderSpecial,
+                        title = stringResource(R.string.folders_add_direct_title),
+                        body = stringResource(R.string.folders_add_direct_body),
+                        testTag = "folders_add_direct",
                         onClick = {
                             if (canUseDirectPath) {
                                 showDirectPathDialog = true
                             } else {
                                 showNeedPermissionDialog = true
                             }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("folders_add_direct_button")
-                    ) {
-                        Icon(Icons.Default.FolderSpecial, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Direct Path")
-                    }
+                        }
+                    )
                 }
             }
 
             item {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Watched Folders (${folders.size})",
-                    style = MaterialTheme.typography.titleMedium
+                Spacer(Modifier.height(4.dp))
+                LexiSectionHeader(
+                    title = stringResource(R.string.folders_section, groups.size)
                 )
             }
 
-            if (folders.isEmpty()) {
+            if (groups.isEmpty()) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No folders assigned yet. Add a folder to automatically scan and index EPUB books and M4B audiobooks.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = stringResource(R.string.folders_none),
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)
                         )
                     }
                 }
             } else {
-                items(folders, key = { it.uriOrPath }) { folder ->
-                    val syncTime = remember(folder.lastSyncedAt) {
-                        if (folder.lastSyncedAt <= 0L) "Pending sync"
-                        else SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
-                            .format(Date(folder.lastSyncedAt))
-                    }
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (folder.isDirectPath) Icons.Default.FolderSpecial else Icons.Default.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = folder.displayName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val audiobookCount = remember(audiobooks, folder.uriOrPath) {
-                                    val prefix = "folder://" + folder.uriOrPath
-                                    audiobooks.count {
-                                        it.isFolderAudiobook && it.fileUri.startsWith(prefix)
-                                    }
-                                }
-                                Text(
-                                    text = "${folder.bookCount} EPUB(s) • $audiobookCount audiobook(s) • ${if (folder.isDirectPath) "Direct Path" else "SAF"} • $syncTime",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(onClick = { viewModel.removeFolder(folder.uriOrPath) }) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Remove Folder",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
+                items(groups, key = { it.key }) { group ->
+                    FolderRow(
+                        group = group,
+                        audiobookCount = countAudiobooks(audiobooks, group),
+                        onRefresh = { group.members.forEach { viewModel.syncFolder(it) } },
+                        onRemove = { group.members.forEach { viewModel.removeFolder(it.uriOrPath) } }
+                    )
                 }
             }
 
             if (scanProgress.isScanning) {
                 item {
-                    Text(
-                        text = "Sync in progress: ${scanProgress.scannedFiles} scanned...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = stringResource(R.string.folders_scanning),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(
+                        R.string.folders_footer,
+                        groups.size,
+                        totalBooks,
+                        totalAudiobooks
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { viewModel.scanDeviceForEpubs() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Text(stringResource(R.string.folders_find_device))
                 }
             }
         }
@@ -329,7 +327,10 @@ fun FoldersAndPermissionsScreen(
             onDismissRequest = { showNeedPermissionDialog = false },
             title = { Text("All-Files Access Required") },
             text = {
-                Text("Enable All-Files Direct Scanning in Settings to add direct filesystem paths, or use Pick Folder (SAF) without extra permissions.")
+                Text(
+                    "Enable All-Files Direct Scanning in Settings to add direct filesystem paths, " +
+                        "or use Add a folder without extra permissions."
+                )
             },
             confirmButton = {
                 Button(onClick = {
@@ -345,5 +346,238 @@ fun FoldersAndPermissionsScreen(
                 }
             }
         )
+    }
+}
+
+/** Title, one-line explanation, chevron — the two ways to add a folder, explained. */
+@Composable
+private fun AddFolderCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    body: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    LexiCard(
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderRow(
+    group: FolderGroup,
+    audiobookCount: Int,
+    onRefresh: () -> Unit,
+    onRemove: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val lastSynced = remember(group.lastSyncedAt) {
+        if (group.lastSyncedAt <= 0L) {
+            null
+        } else {
+            SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(group.lastSyncedAt))
+        }
+    }
+    val isEmpty = group.bookCount == 0 && audiobookCount == 0
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isEmpty) {
+                MaterialTheme.colorScheme.surfaceContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("folders_row_${group.key}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (group.isDirectPath) {
+                    Icons.Default.FolderSpecial
+                } else {
+                    Icons.Default.Folder
+                },
+                contentDescription = null,
+                tint = if (isEmpty) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = group.displayName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (isEmpty) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (group.isDuplicate) {
+                    Text(
+                        text = stringResource(R.string.folders_duplicate),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = stringResource(
+                        R.string.folders_counts,
+                        group.bookCount,
+                        audiobookCount
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (isEmpty) {
+                    Text(
+                        text = stringResource(R.string.folders_empty_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (lastSynced != null) {
+                    Text(
+                        text = stringResource(R.string.folders_last_scanned, lastSynced),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = stringResource(R.string.folders_row_options)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.folders_refresh)) },
+                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onRefresh()
+                        },
+                        modifier = Modifier.testTag("folders_row_refresh")
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.folders_remove),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onRemove()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One row per folder the user actually pointed at. A SAF entry and a direct path that
+ * resolve to the same folder collapse into one group; the group keeps every stored row
+ * so Remove and Refresh can act on all of them.
+ */
+private data class FolderGroup(
+    val key: String,
+    val displayName: String,
+    val bookCount: Int,
+    val lastSyncedAt: Long,
+    val isDirectPath: Boolean,
+    val isDuplicate: Boolean,
+    val members: List<WatchedFolderEntity>
+)
+
+/**
+ * Resolves the folder a stored row points at, independent of how it was added:
+ * a SAF tree URI carries its document id after "/document/", a direct path carries the
+ * path itself. Both reduce to the same string for the same folder.
+ */
+private fun resolveFolderKey(uriOrPath: String): String {
+    val documentId = uriOrPath.substringAfterLast("/document/", "")
+    val raw = if (documentId.isNotBlank()) Uri.decode(documentId) else uriOrPath
+    return raw.trim()
+        .removePrefix("primary:")
+        .removePrefix("/storage/emulated/0/")
+        .trimStart('/')
+        .trimEnd('/')
+        .lowercase()
+}
+
+private fun groupFolders(folders: List<WatchedFolderEntity>): List<FolderGroup> =
+    folders.groupBy { resolveFolderKey(it.uriOrPath) }
+        .map { (key, members) ->
+            val first = members.first()
+            FolderGroup(
+                key = key,
+                displayName = first.displayName,
+                bookCount = members.maxOf { it.bookCount },
+                lastSyncedAt = members.maxOf { it.lastSyncedAt },
+                isDirectPath = first.isDirectPath,
+                isDuplicate = members.size > 1,
+                members = members
+            )
+        }
+        .sortedBy { it.displayName.lowercase() }
+
+private fun countAudiobooks(
+    audiobooks: List<AudiobookEntity>,
+    group: FolderGroup
+): Int {
+    val prefixes = group.members.map { "folder://" + it.uriOrPath }
+    return audiobooks.count { book ->
+        book.isFolderAudiobook && prefixes.any { book.fileUri.startsWith(it) }
     }
 }

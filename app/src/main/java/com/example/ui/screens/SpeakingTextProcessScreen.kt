@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.UploadFile
@@ -54,6 +55,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -86,6 +90,7 @@ import com.example.data.db.PronunciationScope
 import com.example.data.repo.BackupSyncRepository
 import com.example.tts.TtsPlaybackService
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 private enum class RuleFilterTab(val label: String) {
     ALL("All"),
@@ -182,6 +187,44 @@ fun SpeakingTextProcessScreen(
         }
     }
 
+    // 8.15 duplicate detection.
+    //
+    // Two enabled rules duplicate each other when they share the text, their scopes
+    // overlap (two globals, or a global and a book rule for the same book) and they act
+    // the same way — both spoken, or both shown. A spoken-only and a shown-only rule for
+    // one word are complementary, not redundant.
+    //
+    // Computed over *all* rules, not the filtered list: a global and a book rule with the
+    // same word must not stop being duplicates just because the view is narrowed. The
+    // value says whether the twin is on screen, so the note can word it honestly.
+    // Display only: nothing is merged or deleted automatically.
+    val duplicateTwinVisible: Map<Long, Boolean> = remember(allRules, filteredRules) {
+        val enabled = allRules.filter { it.isEnabled }
+        val visibleIds = filteredRules.map { it.id }.toSet()
+        val result = mutableMapOf<Long, Boolean>()
+        for (rule in enabled) {
+            val key = rule.findText.trim().lowercase(Locale.ROOT)
+            if (key.isBlank()) continue
+            val twins = enabled.filter { other ->
+                other.id != rule.id &&
+                    other.findText.trim().lowercase(Locale.ROOT) == key &&
+                    (
+                        other.scope == PronunciationScope.GLOBAL ||
+                            rule.scope == PronunciationScope.GLOBAL ||
+                            other.bookId == rule.bookId
+                        ) &&
+                    (
+                        (other.applyToAudio && rule.applyToAudio) ||
+                            (other.applyToReaderText && rule.applyToReaderText)
+                        )
+            }
+            if (twins.isNotEmpty()) {
+                result[rule.id] = twins.any { it.id in visibleIds }
+            }
+        }
+        result
+    }
+
     Scaffold(
         modifier = modifier,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -199,7 +242,7 @@ fun SpeakingTextProcessScreen(
                 },
                 title = {
                     Column {
-                        Text("Speaking Text Process", style = MaterialTheme.typography.titleLarge)
+                        Text("Text & pronunciation rules", style = MaterialTheme.typography.titleLarge)
                         Text(
                             text = selectedBook?.title?.let { "Book: $it" } ?: "Global & Book Text/Pronunciation Rules",
                             style = MaterialTheme.typography.bodySmall,
@@ -221,7 +264,7 @@ fun SpeakingTextProcessScreen(
                     .navigationBarsPadding()
                     .testTag("add_pronunciation_rule_fab")
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Pronunciation Rule")
+                Icon(Icons.Default.Add, contentDescription = "Add rule")
             }
         }
     ) { paddingValues ->
@@ -241,6 +284,34 @@ fun SpeakingTextProcessScreen(
                 }
             }
 
+            // 8.15: the scope selector belongs at the top, not buried in a field that
+            // reads like a setting. Only shown when a book is actually in context.
+            if (initialBookId > 0L) {
+                val thisBookOnly = selectedBookId == initialBookId
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    SegmentedButton(
+                        selected = !thisBookOnly,
+                        onClick = { selectedBookId = null },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        modifier = Modifier.testTag("rule_scope_all")
+                    ) {
+                        Text("Any book")
+                    }
+                    SegmentedButton(
+                        selected = thisBookOnly,
+                        onClick = { selectedBookId = initialBookId },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        modifier = Modifier.testTag("rule_scope_this_book")
+                    ) {
+                        Text("This book only")
+                    }
+                }
+            }
+
             if (allBooks.isNotEmpty() && (initialBookId <= 0L || activeTab == RuleFilterTab.BOOK)) {
                 Box(
                     modifier = Modifier
@@ -255,7 +326,7 @@ fun SpeakingTextProcessScreen(
                             value = selectedBook?.title ?: "All Books (No Single-Book Filter)",
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Book Filter / Target") },
+                            label = { Text("Showing") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = bookDropdownExpanded) },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -345,13 +416,13 @@ fun SpeakingTextProcessScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "No Pronunciation Rules Yet",
+                            text = "No rules yet",
                             style = MaterialTheme.typography.titleMedium,
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Tap + to fix mispronounced names, fantasy terms, or abbreviations for live TTS and audio export.",
+                            text = "Add a rule to change how a word is spoken, how it is shown in the reader, or both.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -365,7 +436,7 @@ fun SpeakingTextProcessScreen(
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Add First Rule")
+                            Text("Add a rule")
                         }
                     }
                 }
@@ -379,12 +450,19 @@ fun SpeakingTextProcessScreen(
                         PronunciationRuleCard(
                             rule = rule,
                             bookTitle = rule.bookId?.let { bookTitleMap[it] },
+                            duplicateTwinVisible = duplicateTwinVisible[rule.id],
                             onEdit = {
                                 editingRule = rule
                                 showEditorDialog = true
                             },
                             onToggleEnabled = { enabled ->
                                 scope.launch { repo.setRuleEnabled(rule.id, enabled) }
+                            },
+                            onToggleSpoken = { spoken ->
+                                scope.launch { repo.saveRuleFrom(rule.copy(applyToAudio = spoken)) }
+                            },
+                            onToggleShown = { shown ->
+                                scope.launch { repo.saveRuleFrom(rule.copy(applyToReaderText = shown)) }
                             },
                             onTestSpeak = {
                                 val targetText = rule.replaceWith.ifBlank { rule.findText }
@@ -430,13 +508,41 @@ fun SpeakingTextProcessScreen(
     }
 }
 
+/**
+ * "Spoken" and "Shown" for one rule (8.15). Two compact switches rather than chips:
+ * a rule's two jobs are the thing the row exists to show, and today they were read-only.
+ */
+@Composable
+private fun RuleFlagSwitch(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PronunciationRuleCard(
     rule: PronunciationRuleEntity,
     bookTitle: String?,
+    duplicateTwinVisible: Boolean?,
     onEdit: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleSpoken: (Boolean) -> Unit,
+    onToggleShown: (Boolean) -> Unit,
     onTestSpeak: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -481,6 +587,53 @@ private fun PronunciationRuleCard(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        RuleFlagSwitch(
+                            label = "Spoken",
+                            checked = rule.applyToAudio,
+                            onCheckedChange = onToggleSpoken,
+                            testTag = "rule_spoken_switch_${rule.id}"
+                        )
+                        RuleFlagSwitch(
+                            label = "Shown",
+                            checked = rule.applyToReaderText,
+                            onCheckedChange = onToggleShown,
+                            testTag = "rule_shown_switch_${rule.id}"
+                        )
+                    }
+                    if (duplicateTwinVisible != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (duplicateTwinVisible) {
+                                    "This looks like a duplicate"
+                                } else {
+                                    "Duplicates a rule outside this view"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onDelete,
+                                modifier = Modifier.testTag("rule_remove_duplicate_${rule.id}")
+                            ) {
+                                Text("Remove this copy", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -515,32 +668,6 @@ private fun PronunciationRuleCard(
                                 )
                             }
                         }
-                        if (rule.applyToAudio) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "TTS/Audio",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        if (rule.applyToReaderText) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "Reader Text",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
                         if (rule.matchCase) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -568,19 +695,39 @@ private fun PronunciationRuleCard(
                     }
                 }
 
-                IconButton(onClick = onTestSpeak) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Test Pronunciation", tint = MaterialTheme.colorScheme.primary)
-                }
-                Switch(
-                    checked = rule.isEnabled,
-                    onCheckedChange = onToggleEnabled
-                )
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Default.DeleteOutline,
-                        contentDescription = "Delete Rule",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                // Three trailing controls in a row cost ~144 dp of a 360 dp screen and
+                // squeezed the text at fontScale 1.3. The switch stays out here; the two
+                // icons sit under it at 32 dp, so the row keeps every action and gives the
+                // word pair the width instead.
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Switch(
+                        checked = rule.isEnabled,
+                        onCheckedChange = onToggleEnabled
                     )
+                    Row {
+                        IconButton(
+                            onClick = onTestSpeak,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = "Test Pronunciation",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.DeleteOutline,
+                                contentDescription = "Delete Rule",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -663,7 +810,7 @@ fun PronunciationRuleEditorDialog(
                 OutlinedTextField(
                     value = replaceWith,
                     onValueChange = { replaceWith = it },
-                    label = { Text("Replacement Text (Speak / Display As)") },
+                    label = { Text("Replacement") },
                     placeholder = { Text("e.g., maartial arts") },
                     singleLine = true,
                     modifier = Modifier
@@ -692,16 +839,16 @@ fun PronunciationRuleEditorDialog(
 
                 HorizontalDivider()
 
-                Text("Apply Rule To", style = MaterialTheme.typography.labelLarge)
+                Text("What it changes", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("TTS & Audio Export", style = MaterialTheme.typography.bodyMedium)
+                        Text("Spoken", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Modifies spoken voice & MP3/M4B export",
+                            "Changes the voice and the MP3/M4B export",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -712,6 +859,25 @@ fun PronunciationRuleEditorDialog(
                         modifier = Modifier.testTag("pronunciation_apply_audio_switch")
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Shown", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Changes the text in the reader and in an exported edited book",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = applyToReaderText,
+                        onCheckedChange = { applyToReaderText = it },
+                        modifier = Modifier.testTag("pronunciation_apply_reader_switch")
+                    )
+                }
                 HorizontalDivider()
 
                 Text("Rule Scope", style = MaterialTheme.typography.labelLarge)
@@ -719,14 +885,14 @@ fun PronunciationRuleEditorDialog(
                     FilterChip(
                         selected = scopeChoice == PronunciationScope.GLOBAL,
                         onClick = { scopeChoice = PronunciationScope.GLOBAL },
-                        label = { Text("Global — All Books") },
+                        label = { Text("All books") },
                         modifier = Modifier.testTag("scope_global_chip")
                     )
                     FilterChip(
                         selected = scopeChoice == PronunciationScope.BOOK,
                         onClick = { scopeChoice = PronunciationScope.BOOK },
                         enabled = (targetBookId != null && targetBookId!! > 0L) || availableBooks.isNotEmpty(),
-                        label = { Text("This Book Only") },
+                        label = { Text("This book") },
                         modifier = Modifier.testTag("scope_book_chip")
                     )
                 }

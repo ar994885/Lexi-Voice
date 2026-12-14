@@ -149,22 +149,21 @@ object EpubParser {
 
                 val tocMap = buildTocTitleMap(zip, opf)
                 val spineEntries = opf.spineEntries.ifEmpty { fallbackSpineFromZip(zip) }
-                val chapters = spineEntries.mapIndexed { idx, (_, path) ->
-                    val normalized = normalizePath(path)
-                    val title = tocMap[normalized]
-                        ?: extractTitleFromHtmlQuick(zip, path)
-                        ?: "Chapter ${idx + 1}"
-                    val entry = getZipEntryIgnoreCase(zip, path)
-                    val approxWords = ((entry?.size ?: 0L).coerceAtLeast(0L) / 12L).toInt().coerceAtLeast(50)
-                    val estMin = (approxWords / 155).coerceAtLeast(1)
-                    EpubChapterSummary(
-                        index = idx,
-                        title = title,
-                        href = path,
-                        wordCount = approxWords,
-                        estimatedMinutes = estMin
-                    )
+                // The first document the table of contents calls a chapter. Everything before it is
+                // front matter (cover, information, synopsis); everything after it that the contents
+                // do not list is a continuation of the chapter before it, because converters split
+                // long chapters into `-part1` / `-part2` / `-scare_1` files. Both stay in the list —
+                // they carry real text — but neither consumes a chapter number.
+                val firstStoryIndex = spineEntries.indexOfFirst { (_, path) ->
+                    CHAPTER_TITLE.containsMatchIn(tocMap[normalizePath(path)].orEmpty())
                 }
+                val chapters = buildChapterList(
+                    zip = zip,
+                    spineEntries = spineEntries,
+                    tocMap = tocMap,
+                    firstStoryIndex = firstStoryIndex,
+                    frontMatterEnd = frontMatterCount(firstStoryIndex, spineEntries.size)
+                )
 
                 val coverPath = opf.coverHref?.let {
                     saveCoverThumbnail(context, zip, resolvePath(opf.opfDir, it), fileKey)
@@ -186,9 +185,257 @@ object EpubParser {
     }
 
     /**
+     * One summary per real chapter: a table-of-contents entry plus every following spine
+     * document that the contents do not list, up to the next entry.
+     *
+     * `Got_Dropped_into_a_Ghost_Story_Complete_Styled.epub` has 692 spine documents, 409
+     * contents entries and 407 chapters. Counting documents made the reader say "Chapter 4 of
+     * 692" on the page titled "Chapter 1 - Orientation", and made one chapter page-turn as if
+     * its four fragments were four chapters.
+     *
+     * Documents are grouped by position, never by name: a document repeated in the spine stays
+     * repeated, and a contents entry that points outside the spine cannot start a chapter.
+     */
+    private fun buildChapterList(
+        zip: ZipFile,
+        spineEntries: List<Pair<String, String>>,
+        tocMap: Map<String, String>,
+        firstStoryIndex: Int,
+        frontMatterEnd: Int
+    ): List<EpubChapterSummary> {
+        // Merging needs an anchor to merge onto. With no contents at all, or contents that
+        // never name a chapter, the old behaviour is the correct one: one summary per
+        // document, so nothing changes for a book that has no table of contents.
+        val merging = firstStoryIndex >= 0 && tocMap.isNotEmpty()
+
+        class Draft(val title: String, val hrefs: MutableList<String>, val isFrontMatter: Boolean)
+
+        val drafts = mutableListOf<Draft>()
+        // The chapter a document with no contents entry would continue, if one is open.
+        var open: Draft? = null
+
+        spineEntries.forEachIndexed { idx, (_, path) ->
+            val tocTitle = tocMap[normalizePath(path)]
+            when {
+                !merging -> {
+                    drafts += Draft(
+                        title = tocTitle ?: extractTitleFromHtmlQuick(zip, path) ?: "Chapter ${idx + 1}",
+                        hrefs = mutableListOf(path),
+                        isFrontMatter = false
+                    )
+                    open = null
+                }
+                idx < frontMatterEnd -> {
+                    drafts += Draft(
+                        title = tocTitle ?: extractTitleFromHtmlQuick(zip, path) ?: "Front Matter ${idx + 1}",
+                        hrefs = mutableListOf(path),
+                        isFrontMatter = true
+                    )
+                    // Front matter is never continued: the next story document opens a chapter.
+                    open = null
+                }
+                tocTitle != null -> {
+                    val draft = Draft(tocTitle, mutableListOf(path), isFrontMatter = false)
+                    drafts += draft
+                    open = draft
+                }
+                open != null -> open!!.hrefs += path
+                else -> {
+                    // A story document the contents skipped before any chapter was open. It
+                    // carries real text, so it stays its own summary rather than being lost.
+                    drafts += Draft(
+                        title = extractTitleFromHtmlQuick(zip, path) ?: "Chapter ${idx + 1}",
+                        hrefs = mutableListOf(path),
+                        isFrontMatter = false
+                    )
+                    open = null
+                }
+            }
+        }
+
+        return drafts.mapIndexed { idx, draft ->
+            // Approximate words from the archive's uncompressed sizes, as before, but summed
+            // over the whole chapter so a split chapter is not reported as four short ones.
+            val bytes = draft.hrefs.sumOf { href ->
+                (getZipEntryIgnoreCase(zip, href)?.size ?: 0L).coerceAtLeast(0L)
+            }
+            val approxWords = (bytes / 12L).toInt().coerceAtLeast(50)
+            EpubChapterSummary(
+                index = idx,
+                title = draft.title,
+                href = draft.hrefs.first(),
+                hrefs = draft.hrefs.toList(),
+                wordCount = approxWords,
+                estimatedMinutes = (approxWords / 155).coerceAtLeast(1),
+                isFrontMatter = draft.isFrontMatter
+            )
+        }
+    }
+
+    /**
      * Prepares a chapter for WebView rendering with full original CSS/images preserved AND
      * every sentence wrapped in `<span class="lexi-s" data-idx="N">` for live highlighting & tapping.
      */
+    /**
+     * The chapter's unmodified XHTML, for the speaker-attribution pre-processor.
+     *
+     * The rendered payload is the wrong input for that job: by the time it reaches the
+     * reader, paragraph structure has been flattened into spans and scene breaks are just
+     * punctuation. Attribution needs the real tags, so it reads the file.
+     */
+    fun loadChapterXhtmlRaw(
+        context: Context,
+        fileKey: String,
+        isDirectPath: Boolean,
+        chapterHref: String,
+        continuationHrefs: List<String> = emptyList()
+    ): String? {
+        val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return null
+        val shouldDelete = !isDirectPath
+        return try {
+            ZipFile(localZipFile).use { zip ->
+                readChapterHtml(zip, chapterHref, continuationHrefs)
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            if (shouldDelete) localZipFile.delete()
+        }
+    }
+
+    /**
+     * The chapter's markup as one document: the file at [chapterHref], then the body of each
+     * continuation appended to it.
+     *
+     * Null when the chapter's own file is missing, which every caller already treats as
+     * "nothing to read". A missing *continuation* is skipped instead: losing one fragment must
+     * not cost the reader the rest of the chapter.
+     */
+    private fun readChapterHtml(
+        zip: ZipFile,
+        chapterHref: String,
+        continuationHrefs: List<String>
+    ): String? {
+        val entry = getZipEntryIgnoreCase(zip, chapterHref) ?: return null
+        val raw = runCatching {
+            zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+        }.getOrNull() ?: return null
+        if (continuationHrefs.isEmpty()) return raw
+        return mergeContinuationBodies(zip, chapterHref, raw, continuationHrefs)
+    }
+
+    /**
+     * Appends the body of every continuation document to the chapter's own document.
+     *
+     * The chapter keeps the first document's `<head>`, so its stylesheet and viewport apply to
+     * the whole chapter, and the payload's base URL stays the first document's folder — which is
+     * why a continuation's relative `src`/`href` has to be rewritten on the way in.
+     */
+    private fun mergeContinuationBodies(
+        zip: ZipFile,
+        chapterHref: String,
+        chapterHtml: String,
+        continuationHrefs: List<String>
+    ): String {
+        val doc = Jsoup.parse(chapterHtml)
+        doc.outputSettings().prettyPrint(false)
+        val body = doc.body()
+        val chapterDir = directoryOf(chapterHref)
+        val ownHeading = normalizeHeadingText(body.selectFirst("h1, h2, h3")?.text())
+
+        continuationHrefs.forEachIndexed { offset, path ->
+            if (normalizePath(path) == normalizePath(chapterHref)) return@forEachIndexed
+            val entry = getZipEntryIgnoreCase(zip, path) ?: return@forEachIndexed
+            val raw = runCatching {
+                zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+            }.getOrNull() ?: return@forEachIndexed
+
+            val continuation = Jsoup.parse(raw)
+            continuation.outputSettings().prettyPrint(false)
+            val continuationBody = continuation.body()
+            val continuationDir = directoryOf(path)
+
+            // A relative path in the continuation resolves against *its* folder. Once the body
+            // lives inside the chapter's document it resolves against the chapter's folder, so
+            // rewrite it into a path that still means the same file from there.
+            continuationBody.select("[src], [href], [poster]").forEach { element ->
+                listOf("src", "href", "poster").forEach { attribute ->
+                    if (element.hasAttr(attribute)) {
+                        rebaseResourcePath(element.attr(attribute), continuationDir, chapterDir)
+                            ?.let { element.attr(attribute, it) }
+                    }
+                }
+            }
+
+            val children = continuationBody.childNodes().toList()
+            // Converters repeat the chapter heading in every fragment. Left in, the chapter
+            // title appears again in the middle of its own text — and, because sentences are
+            // numbered in order, shifts every sentence after it.
+            val firstBlock = children.firstOrNull { node ->
+                node is Element && node.text().isNotBlank()
+            } as? Element
+            val dropHeading = firstBlock != null &&
+                firstBlock.tagName().lowercase(Locale.ROOT) in setOf("h1", "h2") &&
+                ownHeading.isNotEmpty() &&
+                normalizeHeadingText(firstBlock.text()) == ownHeading
+
+            var anchorAssigned = false
+            children.forEach { node ->
+                if (dropHeading && node === firstBlock) return@forEach
+                body.appendChild(node)
+                if (!anchorAssigned && node is Element && node.text().isNotBlank()) {
+                    // A contents entry can point at this fragment, and the merged chapter is one
+                    // document: give the fragment an id to scroll to.
+                    if (!node.hasAttr("id")) node.attr("id", continuationAnchorId(offset + 1))
+                    anchorAssigned = true
+                }
+            }
+        }
+
+        return doc.outerHtml()
+    }
+
+    /** The folder part of a zip path, with a trailing slash, or empty at the root. */
+    private fun directoryOf(path: String): String =
+        path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+
+    private fun normalizeHeadingText(raw: String?): String =
+        raw.orEmpty().replace(Regex("\\s+"), " ").trim()
+
+    /**
+     * [value] rewritten so it resolves to the same zip entry from [toDir] instead of [fromDir].
+     *
+     * Null when nothing has to change: an absolute URL, a `data:` payload, a bare fragment, or a
+     * path that already means the same thing from both folders.
+     */
+    private fun rebaseResourcePath(value: String, fromDir: String, toDir: String): String? {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("/")) return null
+        if (trimmed.startsWith("data:", ignoreCase = true)) return null
+        if (trimmed.contains("://")) return null
+        val pathPart = trimmed.substringBefore('#').substringBefore('?')
+        if (pathPart.isEmpty()) return null
+        val fragment = trimmed.substringAfter('#', "").let { if (it.isEmpty()) "" else "#$it" }
+        val resolved = normalizePath("$fromDir$pathPart")
+        val relative = relativizePath(resolved, toDir)
+        if (relative == pathPart) return null
+        return relative + fragment
+    }
+
+    /** [target], a zip path, expressed relative to the folder [fromDir]. */
+    private fun relativizePath(target: String, fromDir: String): String {
+        val targetParts = target.split('/').filter { it.isNotEmpty() }
+        val dirParts = fromDir.split('/').filter { it.isNotEmpty() }
+        var common = 0
+        while (common < dirParts.size && common < targetParts.size - 1 &&
+            dirParts[common] == targetParts[common]
+        ) {
+            common++
+        }
+        val up = List(dirParts.size - common) { ".." }
+        return (up + targetParts.drop(common)).joinToString("/")
+    }
+
     fun loadChapterForWebView(
         context: Context,
         fileKey: String,
@@ -197,16 +444,16 @@ object EpubParser {
         chapterHref: String,
         chapterTitle: String,
         visualRules: List<PronunciationRuleEntity> = emptyList(),
-        bookId: Long? = null
+        bookId: Long? = null,
+        continuationHrefs: List<String> = emptyList()
     ): WebChapterPayload {
         val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath)
             ?: return emptyWebPayload(chapterIndex, chapterTitle, chapterHref)
         val shouldDelete = !isDirectPath
         return try {
             ZipFile(localZipFile).use { zip ->
-                val entry = getZipEntryIgnoreCase(zip, chapterHref)
+                val rawHtml = readChapterHtml(zip, chapterHref, continuationHrefs)
                     ?: return emptyWebPayload(chapterIndex, chapterTitle, chapterHref)
-                val rawHtml = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
                 buildWebChapterPayload(
                     chapterIndex = chapterIndex,
                     chapterTitle = chapterTitle,
@@ -538,6 +785,178 @@ object EpubParser {
                             targets[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
                           }
                         }
+                      };
+
+                      // ---- TTS word paint --------------------------------------
+                      // The spoken word is a character range inside one sentence span,
+                      // painted through the CSS Custom Highlight API exactly like a user
+                      // highlight. No DOM nodes are wrapped and no class is added to a
+                      // text node: the paginator measures layout from the DOM, and a
+                      // wrapped word would move the page under the reader.
+                      //
+                      // Every function degrades to a no-op when CSS.highlights is
+                      // missing, so an older WebView keeps its sentence highlight and
+                      // nothing else.
+                      window.__lexiWordPaint = null;
+
+                      window.lexiWordPaintSupported = function() {
+                        return !!(window.CSS && window.CSS.highlights && window.Highlight);
+                      };
+
+                      window.lexiWordPaintBegin = function(sentIdx) {
+                        if (!(sentIdx >= 0)) { window.lexiWordPaintClear(); return; }
+                        if (window.CSS && window.CSS.highlights) {
+                          window.CSS.highlights.delete('lexi-tts-word');
+                        }
+                        window.__lexiWordPaint = { sentIdx: sentIdx, start: -1, end: -1 };
+                      };
+
+                      window.lexiWordPaintRange = function(sentIdx, start, end) {
+                        var last = window.__lexiWordPaint;
+                        // A repeat of the same range is ignored: an engine can report the
+                        // same word twice, and repainting costs a full range rebuild.
+                        if (last && last.sentIdx === sentIdx &&
+                            last.start === start && last.end === end) return;
+                        window.__lexiWordPaint = { sentIdx: sentIdx, start: start, end: end };
+                        window.lexiRepaintWordHighlight();
+                      };
+
+                      window.lexiWordPaintClear = function() {
+                        window.__lexiWordPaint = null;
+                        if (window.CSS && window.CSS.highlights) {
+                          window.CSS.highlights.delete('lexi-tts-word');
+                        }
+                      };
+
+                      // A sentence can be wrapped in several `.lexi-s` fragments when it
+                      // crosses inline formatting: an italic word, a bold phrase, a link.
+                      // The paint offsets are relative to the WHOLE sentence, so applying
+                      // them to each fragment on its own paints the wrong characters — a
+                      // range of 40 characters lands past the end of a 6-character
+                      // fragment. They are partitioned over the ordered fragments of one
+                      // copy of the chapter instead.
+                      //
+                      // Pure: lengths in, one span per fragment out. Kept free of the DOM
+                      // so the partition can be checked without a WebView.
+                      window.lexiPartitionRange = function(lengths, start, end) {
+                        var out = [];
+                        var acc = 0;
+                        for (var i = 0; i < lengths.length; i++) {
+                          var len = lengths[i] || 0;
+                          var s = Math.max(start, acc);
+                          var e = Math.min(end, acc + len);
+                          if (e > s) out.push({ index: i, from: s - acc, to: e - acc });
+                          acc += len;
+                        }
+                        return out;
+                      };
+
+                      // The page-turn stage paints copies of the chapter, so a fragment can
+                      // live in the live document or in one of those clones. Each copy is
+                      // its own offset stream; mixing them would double-count characters.
+                      window.lexiPaintRoot = function(span) {
+                        var el = span;
+                        while (el && el.nodeType === 1) {
+                          if (el.getAttribute && el.getAttribute('data-lexi-clone')) return el;
+                          el = el.parentNode;
+                        }
+                        return null;
+                      };
+
+                      window.lexiTextNodesOf = function(span) {
+                        var nodes = [];
+                        try {
+                          var walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT, null);
+                          var n;
+                          while ((n = walker.nextNode())) nodes.push(n);
+                        } catch (e) {}
+                        return nodes;
+                      };
+
+                      // One range across an ordered node list, so a word that starts in one
+                      // fragment and ends in the next is a single highlight.
+                      window.lexiRangeAcrossNodes = function(nodes, from, to) {
+                        if (!nodes || nodes.length === 0 || !(to > from)) return null;
+                        function locate(target) {
+                          var acc = 0;
+                          for (var i = 0; i < nodes.length; i++) {
+                            var len = nodes[i].textContent.length;
+                            if (target <= acc + len) return { node: nodes[i], offset: target - acc };
+                            acc += len;
+                          }
+                          var last = nodes[nodes.length - 1];
+                          return { node: last, offset: last.textContent.length };
+                        }
+                        var a = locate(from);
+                        var b = locate(to);
+                        if (!a || !b) return null;
+                        try {
+                          var range = document.createRange();
+                          range.setStart(a.node, Math.max(0, Math.min(a.offset, a.node.textContent.length)));
+                          range.setEnd(b.node, Math.max(0, Math.min(b.offset, b.node.textContent.length)));
+                          return range;
+                        } catch (e) {
+                          return null;
+                        }
+                      };
+
+                      window.lexiRepaintWordHighlight = function() {
+                        if (!window.lexiWordPaintSupported()) return;
+                        var state = window.__lexiWordPaint;
+                        if (!state || state.start < 0 || state.end <= state.start) {
+                          window.CSS.highlights.delete('lexi-tts-word');
+                          return;
+                        }
+                        var spans = document.querySelectorAll('.lexi-s[data-idx="' + state.sentIdx + '"]');
+                        var roots = [];
+                        var groups = [];
+                        for (var i = 0; i < spans.length; i++) {
+                          var span = spans[i];
+                          // A neighbouring chapter's clone carries its own data-idx
+                          // numbering; painting this chapter's word on it would light the
+                          // wrong line on the page being turned to.
+                          if (span.closest && span.closest('[data-lexi-clone^="neighbor-"]')) continue;
+                          var root = window.lexiPaintRoot(span);
+                          var at = roots.indexOf(root);
+                          if (at < 0) {
+                            roots.push(root);
+                            groups.push([]);
+                            at = groups.length - 1;
+                          }
+                          groups[at].push(span);
+                        }
+                        var hl = new Highlight();
+                        var count = 0;
+                        for (var g = 0; g < groups.length; g++) {
+                          var nodes = [];
+                          var spanStart = [];
+                          var spanLen = [];
+                          var offset = 0;
+                          for (var s = 0; s < groups[g].length; s++) {
+                            var textNodes = window.lexiTextNodesOf(groups[g][s]);
+                            var len = 0;
+                            for (var t = 0; t < textNodes.length; t++) {
+                              nodes.push(textNodes[t]);
+                              len += textNodes[t].textContent.length;
+                            }
+                            spanStart.push(offset);
+                            spanLen.push(len);
+                            offset += len;
+                          }
+                          if (nodes.length === 0) continue;
+                          var parts = window.lexiPartitionRange(spanLen, state.start, state.end);
+                          for (var p = 0; p < parts.length; p++) {
+                            var from = spanStart[parts[p].index] + parts[p].from;
+                            var to = spanStart[parts[p].index] + parts[p].to;
+                            var range = window.lexiRangeAcrossNodes(nodes, from, to);
+                            if (range) { hl.add(range); count++; }
+                          }
+                        }
+                        if (count === 0) {
+                          window.CSS.highlights.delete('lexi-tts-word');
+                          return;
+                        }
+                        window.CSS.highlights.set('lexi-tts-word', hl);
                       };
 
                       // ---- user highlights -------------------------------------
@@ -989,7 +1408,8 @@ document.addEventListener('selectionchange', function() {
         isDirectPath: Boolean,
         chapterIndex: Int,
         chapterHref: String,
-        chapterTitle: String
+        chapterTitle: String,
+        continuationHrefs: List<String> = emptyList()
     ): EpubChapterContent {
         val webPayload = loadChapterForWebView(
             context = context,
@@ -997,7 +1417,8 @@ document.addEventListener('selectionchange', function() {
             isDirectPath = isDirectPath,
             chapterIndex = chapterIndex,
             chapterHref = chapterHref,
-            chapterTitle = chapterTitle
+            chapterTitle = chapterTitle,
+            continuationHrefs = continuationHrefs
         )
         return EpubChapterContent(
             index = chapterIndex,
@@ -1025,8 +1446,7 @@ document.addEventListener('selectionchange', function() {
             ZipFile(localZipFile).use { zip ->
                 for (chapter in chapters) {
                     if (results.size >= maxResults) break
-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
-                    val rawHtml = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                    val rawHtml = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
                     val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, rawHtml)
                     for (sentence in payload.sentences) {
                         if (sentence.text.contains(needle, ignoreCase = true)) {
@@ -1063,8 +1483,7 @@ document.addEventListener('selectionchange', function() {
             ZipFile(localZipFile).use { zip ->
                 val result = linkedMapOf<Int, List<ReaderSentence>>()
                 for (chapter in chapters) {
-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
-                    val html = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                    val html = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
                     val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, html)
                     result[chapter.index] = payload.sentences
                 }
@@ -1089,8 +1508,7 @@ document.addEventListener('selectionchange', function() {
             ZipFile(localZipFile).use { zip ->
                 val result = linkedMapOf<Int, String>()
                 for (chapter in chapters) {
-                    val entry = getZipEntryIgnoreCase(zip, chapter.href) ?: continue
-                    val html = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
+                    val html = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
                     result[chapter.index] = Jsoup.parse(html).body().text()
                 }
                 result
@@ -1425,6 +1843,35 @@ document.addEventListener('selectionchange', function() {
             )
         }
 
+    /**
+     * Titles that name a chapter rather than a section of the front matter.
+     *
+     * Two shapes, because books use both. A word — "Chapter 12", "Part II", "Prologue" — and a
+     * bare number: "1. Practice Game, Until Now" is how most translated web novels label a
+     * chapter, and a contents list made only of those used to look like front matter from end to
+     * end.
+     */
+    private val CHAPTER_TITLE = Regex(
+        """^\s*((chapter|part|prologue|epilogue|interlude|book|volume|arc)\b|\d{1,4}\s*[.):\-–—]\s*\S|[IVXLC]{1,6}\s*[.):\-–—]\s*\S)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * How many leading documents are front matter, given the first chapter the contents name.
+     *
+     * Front matter is a short run at the front of the book: a cover, a title page, a synopsis, a
+     * table of contents. A contents list whose only "Chapter" label sits near the end — a book
+     * that numbers its chapters "1. …" until the last few, which then read "Chapter 329" — would
+     * otherwise mark the whole book as front matter, and every chapter would lose its number:
+     * the reader said "Front matter" on every page. Past this limit the label is not trusted and
+     * the book is read with no front matter at all, which is the safe way to be wrong.
+     */
+    private fun frontMatterCount(firstStoryIndex: Int, spineSize: Int): Int {
+        if (firstStoryIndex <= 0) return 0
+        val limit = (spineSize / 10).coerceIn(3, 30)
+        return if (firstStoryIndex <= limit) firstStoryIndex else 0
+    }
+
     private fun buildTocTitleMap(zip: ZipFile, opf: OpfInfo): Map<String, String> {
         val map = linkedMapOf<String, String>()
 
@@ -1541,6 +1988,37 @@ document.addEventListener('selectionchange', function() {
             }
             bmp.recycle()
             target.absolutePath
+        }.getOrNull()
+    }
+
+    /**
+     * A readable copy of a book for sharing.
+     *
+     * The book itself when it is a plain path, a cache copy when it arrived as a content URI, and
+     * always under `cache/share/` so the FileProvider can hand it out. Null when it cannot be read,
+     * which the caller shows as a message rather than a silent no-op.
+     */
+    fun copyBookForSharing(
+        context: Context,
+        fileKey: String,
+        isDirectPath: Boolean,
+        title: String
+    ): File? {
+        val source = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return null
+        val dir = File(context.cacheDir, "share").apply { mkdirs() }
+        val safeName = title.ifBlank { "book" }
+            .replace(Regex("[^A-Za-z0-9 _-]"), "_")
+            .trim()
+            .take(60)
+            .ifBlank { "book" }
+        val target = File(dir, "$safeName.epub")
+        return runCatching {
+            source.inputStream().use { input ->
+                target.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            }
+            target
         }.getOrNull()
     }
 

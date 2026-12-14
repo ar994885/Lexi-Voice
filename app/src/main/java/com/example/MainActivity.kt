@@ -11,50 +11,60 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -64,6 +74,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.export.ExportChaptersActivity
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
 import com.example.tts.TtsPlaybackService
@@ -71,18 +82,24 @@ import com.example.ui.AudiobooksViewModel
 import com.example.ui.LibraryViewModel
 import com.example.ui.ReaderViewModel
 import com.example.ui.components.InAppFloatingTtsPopup
+import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.SessionExportRecorder
 import com.example.ui.screens.AudiobooksScreen
+import com.example.ui.screens.BookScreen
 import com.example.ui.screens.FoldersAndPermissionsScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.M4bBuilderScreen
 import com.example.ui.screens.M4bPlayerScreen
+import com.example.ui.screens.RecentExportsScreen
 import com.example.ui.screens.PasteAndSpeakScreen
 import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpeakingTextProcessScreen
+import com.example.ui.screens.StudioExportEpubScreen
+import com.example.ui.screens.StudioScreen
+import com.example.data.prefs.AppThemeMode
 import com.example.ui.theme.LexiVoiceTheme
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 
 object Routes {
     const val LIBRARY = "library"
@@ -91,10 +108,16 @@ object Routes {
     const val PASTE_SPEAK = "paste_speak"
     const val FOLDERS = "folders"
     const val SETTINGS = "settings"
+    const val STUDIO = "studio"
+    const val RECENT_EXPORTS = "recent_exports"
+    const val BOOK = "book/{bookId}"
+    const val EXPORT_EPUB = "export_epub/{bookId}"
     const val READER = "reader/{bookId}"
     const val M4B_PLAYER = "m4b_player/{audiobookId}"
     const val PRONUNCIATION_RULES = "pronunciation_rules?bookId={bookId}"
 
+    fun bookRoute(bookId: Long): String = "book/$bookId"
+    fun exportEpubRoute(bookId: Long): String = "export_epub/$bookId"
     fun readerRoute(bookId: Long): String = "reader/$bookId"
     fun m4bPlayerRoute(audiobookId: Long): String = "m4b_player/$audiobookId"
     fun pronunciationRulesRoute(bookId: Long = -1L): String = "pronunciation_rules?bookId=$bookId"
@@ -109,7 +132,7 @@ data class OverlayDeepLinkRequest(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-private data class DrawerDestination(
+private data class BarDestination(
     val route: String,
     val labelRes: Int,
     val selectedIcon: ImageVector,
@@ -117,50 +140,82 @@ private data class DrawerDestination(
     val testTag: String
 )
 
-private val DRAWER_ITEMS = listOf(
-    DrawerDestination(
+/** The four destinations of section 5.1, in order. */
+private val BAR_ITEMS = listOf(
+    BarDestination(
         route = Routes.LIBRARY,
         labelRes = R.string.tab_library,
         selectedIcon = Icons.AutoMirrored.Filled.MenuBook,
         unselectedIcon = Icons.AutoMirrored.Outlined.MenuBook,
-        testTag = "drawer_item_library"
+        testTag = "tab_library"
     ),
-    DrawerDestination(
+    BarDestination(
         route = Routes.AUDIOBOOKS,
-        labelRes = R.string.tab_audiobooks,
+        labelRes = R.string.tab_listen,
         selectedIcon = Icons.Filled.Headphones,
         unselectedIcon = Icons.Outlined.Headphones,
-        testTag = "drawer_item_audiobooks"
+        testTag = "tab_listen"
     ),
-    DrawerDestination(
-        route = Routes.M4B_BUILDER,
-        labelRes = R.string.tab_m4b_builder,
-        selectedIcon = Icons.Filled.Build,
-        unselectedIcon = Icons.Outlined.Build,
-        testTag = "drawer_item_m4b_builder"
+    BarDestination(
+        route = Routes.STUDIO,
+        labelRes = R.string.tab_studio,
+        selectedIcon = Icons.Filled.AutoAwesome,
+        unselectedIcon = Icons.Outlined.AutoAwesome,
+        testTag = "tab_studio"
     ),
-    DrawerDestination(
-        route = Routes.PASTE_SPEAK,
-        labelRes = R.string.tab_paste_speak,
-        selectedIcon = Icons.Filled.ContentPaste,
-        unselectedIcon = Icons.Outlined.ContentPaste,
-        testTag = "drawer_item_paste_speak"
-    ),
-    DrawerDestination(
-        route = Routes.FOLDERS,
-        labelRes = R.string.tab_folders,
-        selectedIcon = Icons.Filled.Folder,
-        unselectedIcon = Icons.Outlined.Folder,
-        testTag = "drawer_item_folders"
-    ),
-    DrawerDestination(
+    BarDestination(
         route = Routes.SETTINGS,
         labelRes = R.string.tab_settings,
         selectedIcon = Icons.Filled.Settings,
         unselectedIcon = Icons.Outlined.Settings,
-        testTag = "drawer_item_settings"
+        testTag = "tab_settings"
     )
 )
+
+/**
+ * Screens that are not top level, so the bar hides on them: the reader, the player, the
+ * text-rules screen, the Book detail screen (5.3), and the two Studio wizards.
+ *
+ * The wizards are here because they own their back handling and their own state: a tab
+ * tapped mid-flow would silently abandon a half-configured build or export, losing the
+ * chapter selection with no warning. The EPUB export route also has no bar item to light
+ * up, so keeping the bar would draw it with nothing selected.
+ */
+private val BAR_HIDDEN_ROUTES = setOf(
+    Routes.READER,
+    Routes.M4B_PLAYER,
+    Routes.PRONUNCIATION_RULES,
+    Routes.BOOK,
+    Routes.M4B_BUILDER,
+    Routes.EXPORT_EPUB
+)
+
+/**
+ * Screens that host the in-app mini bar (S18). These are the destinations with the bottom
+ * navigation, minus Quick Listen, which already draws its own docked TTS bar — two player
+ * surfaces on one screen is the thing S18 forbids.
+ */
+private val MINI_BAR_ROUTES = setOf(
+    Routes.LIBRARY,
+    Routes.AUDIOBOOKS,
+    Routes.STUDIO,
+    Routes.FOLDERS,
+    Routes.SETTINGS,
+    Routes.RECENT_EXPORTS
+)
+
+/**
+ * Which bar item is selected for a route. The sub-screens that keep the bar (folders,
+ * Quick Listen) light up the destination they will move under in a later phase, so the
+ * bar never looks like nothing is selected.
+ */
+private fun selectedTabFor(route: String?): String? = when (route) {
+    Routes.LIBRARY, Routes.FOLDERS -> Routes.LIBRARY
+    Routes.AUDIOBOOKS, Routes.PASTE_SPEAK -> Routes.AUDIOBOOKS
+    Routes.STUDIO, Routes.M4B_BUILDER, Routes.RECENT_EXPORTS -> Routes.STUDIO
+    Routes.SETTINGS -> Routes.SETTINGS
+    else -> null
+}
 
 class MainActivity : ComponentActivity() {
     private val deepLinkFlow = MutableStateFlow<OverlayDeepLinkRequest?>(null)
@@ -173,7 +228,19 @@ class MainActivity : ComponentActivity() {
         handleOverlayIntent(intent)
 
         setContent {
-            LexiVoiceTheme {
+            // The app's colour scheme: the phone's own dark mode unless the user chose one
+            // in Settings. Read here, above the theme, so every screen and the floating
+            // player follow the same choice.
+            val prefsRepo = (application as LexiVoiceApplication).preferencesRepository
+            val themeMode by prefsRepo.appThemeMode.collectAsStateWithLifecycle(
+                initialValue = AppThemeMode.SYSTEM
+            )
+            val darkTheme = when (themeMode) {
+                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+            }
+            LexiVoiceTheme(darkTheme = darkTheme) {
                 LexiVoiceAppRoot(
                     deepLinkFlow = deepLinkFlow,
                     onConsumeDeepLink = { deepLinkFlow.value = null },
@@ -221,6 +288,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LexiVoiceAppRoot(
     deepLinkFlow: MutableStateFlow<OverlayDeepLinkRequest?>,
@@ -229,8 +297,6 @@ private fun LexiVoiceAppRoot(
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
 
     val libraryViewModel: LibraryViewModel = viewModel()
     val readerViewModel: ReaderViewModel = viewModel()
@@ -239,6 +305,24 @@ private fun LexiVoiceAppRoot(
     val pendingDeepLink by deepLinkFlow.collectAsStateWithLifecycle()
     var forceReadAlongTrigger by remember { mutableLongStateOf(0L) }
 
+    // Phase 1 keeps the old hamburger on every existing screen alive by pointing it at a
+    // small sheet, because the drawer is gone and Quick Listen and Book folders have no
+    // other entry point until Phase 6C and Phase 2 give them one. Deleting this sheet is
+    // the last step of those phases.
+    var showMoreSheet by remember { mutableStateOf(false) }
+    val moreSheetState = rememberModalBottomSheetState()
+
+    // The Studio tiles need a book. Until Phase 5 builds S12 step 1, they pick one from
+    // this list and open the Book screen.
+    val recentBooks by libraryViewModel.recentBooks.collectAsStateWithLifecycle()
+    val libraryBooks by libraryViewModel.libraryBooks.collectAsStateWithLifecycle()
+    val studioBooks = remember(recentBooks, libraryBooks) {
+        (recentBooks + libraryBooks).distinctBy { it.id }
+    }
+
+    // Which Studio tile sent the user to the Book screen ("create" or "export-epub").
+    // Cleared as soon as the Book screen acts on it, so rotation cannot replay it.
+    var pendingBookAction by remember { mutableStateOf<String?>(null) }
     // An .epub opened from a file manager or a share sheet arrives as a VIEW
     // intent. Import it into the library and go straight into the reader.
     LaunchedEffect(Unit) {
@@ -281,7 +365,6 @@ private fun LexiVoiceAppRoot(
         chapterIndex: Int,
         sentenceIndex: Int
     ) {
-        scope.launch { drawerState.close() }
         when (source) {
             UnifiedOverlaySource.AUDIOBOOK -> {
                 if (audiobookId > 0L) {
@@ -325,10 +408,54 @@ private fun LexiVoiceAppRoot(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val isTopLevelScreen = currentRoute in DRAWER_ITEMS.map { it.route }
+
+    // The reader no longer claims the bubble from here. It registers its own docked bar
+    // when that bar is actually on screen (see ReaderScreen), which is narrower than "the
+    // reader route is in front" — with the bar hidden there is nothing to defer to.
+    // The system bubble belongs outside the app (S18). The activity's own lifecycle is
+    // the honest signal for that: started = the app is in front, stopped = it is not.
+    // The overlay's "in front" flag is a process fact (Phase 13, bug 2): this Activity and
+    // ExportChaptersActivity both count, and the flag only clears when the last one stops.
+    val app = LocalContext.current.applicationContext as LexiVoiceApplication
+    val activityLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(activityLifecycleOwner) {
+        var counted = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (!counted) {
+                        counted = true
+                        app.activityStarted()
+                    }
+                    // The user may have granted the overlay permission in system settings
+                    // while we were away; pick it up now rather than on the next play.
+                    // `context` is this composable's handle (LocalContext.current); there is
+                    // no `activity` in scope here, which is what broke the 15.x build
+                    // (Phase 15.5). refreshOverlayPermission takes a Context.
+                    FloatingOverlayController.refreshOverlayPermission(context)
+                }
+                Lifecycle.Event.ON_STOP -> if (counted) {
+                    counted = false
+                    app.activityStopped()
+                }
+                else -> Unit
+            }
+        }
+        activityLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            activityLifecycleOwner.lifecycle.removeObserver(observer)
+            // Leaving composition while started must not leave the counter raised.
+            if (counted) {
+                counted = false
+                app.activityStopped()
+            }
+        }
+    }
+
+    val showBottomBar = currentRoute == null || currentRoute !in BAR_HIDDEN_ROUTES
+    val showMiniBar = currentRoute == null || currentRoute in MINI_BAR_ROUTES
 
     fun navigateTopLevel(route: String) {
-        scope.launch { drawerState.close() }
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -338,51 +465,44 @@ private fun LexiVoiceAppRoot(
         }
     }
 
-    val openDrawerAction: () -> Unit = {
-        scope.launch { drawerState.open() }
-    }
+    // Every existing screen still takes an onOpenDrawer callback. Until the phase that
+    // restyles its top bar, that callback opens the temporary More sheet.
+    val openMoreAction: () -> Unit = { showMoreSheet = true }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = isTopLevelScreen,
-        drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.width(300.dp)) {
-                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp)) {
-                    Text(
-                        text = "LexiVoice",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "EPUB Reader, TTS & M4B Studio",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+    // Records finished exports for S19. Mounted at the root rather than in a screen,
+    // because the export outlives whatever screen started it.
+    SessionExportRecorder()
 
-                DRAWER_ITEMS.forEach { item ->
-                    val selected = currentRoute == item.route
-                    NavigationDrawerItem(
-                        label = { Text(stringResource(item.labelRes)) },
-                        selected = selected,
-                        onClick = { navigateTopLevel(item.route) },
-                        icon = {
-                            Icon(
-                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = null
-                            )
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            Column {
+                if (showMiniBar) {
+                    MiniPlayerBar(
+                        onOpenAudiobook = { audiobookId ->
+                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
                         },
-                        modifier = Modifier
-                            .padding(NavigationDrawerItemDefaults.ItemPadding)
-                            .testTag(item.testTag)
+                        onOpenReader = { bookId ->
+                            navController.navigate(Routes.readerRoute(bookId))
+                        }
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                if (showBottomBar) {
+                    LexiBottomBar(
+                        currentRoute = currentRoute,
+                        onSelect = { route -> navigateTopLevel(route) }
+                    )
+                }
             }
         }
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = innerPadding.calculateBottomPadding())
+        ) {
             NavHost(
                 navController = navController,
                 startDestination = Routes.LIBRARY,
@@ -391,18 +511,85 @@ private fun LexiVoiceAppRoot(
                 composable(Routes.LIBRARY) {
                     LibraryScreen(
                         viewModel = libraryViewModel,
-                        onOpenDrawer = openDrawerAction,
                         onOpenBook = { bookId ->
                             navController.navigate(Routes.readerRoute(bookId))
                         },
-                        onNavigateToFolders = { navigateTopLevel(Routes.FOLDERS) }
+                        onNavigateToFolders = { navigateTopLevel(Routes.FOLDERS) },
+                        onOpenBookDetails = { id ->
+                            navController.navigate(Routes.bookRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenAudiobook = { id ->
+                            forceReadAlongTrigger = System.currentTimeMillis()
+                            navController.navigate(Routes.m4bPlayerRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onCreateAudiobook = { book ->
+                            ExportChaptersActivity.launchForBook(
+                                context = context,
+                                title = book.title,
+                                author = book.author,
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                coverPath = book.coverPath
+                            )
+                        },
+                        onExportEditedBook = { id ->
+                            navController.navigate(Routes.exportEpubRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
 
                 composable(Routes.AUDIOBOOKS) {
                     AudiobooksScreen(
                         viewModel = audiobooksViewModel,
-                        onOpenDrawer = openDrawerAction,
+                        books = studioBooks,
+                        onOpenPlayer = { audiobookId ->
+                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                        },
+                        onOpenQuickListen = { navigateTopLevel(Routes.PASTE_SPEAK) },
+                        onOpenStudio = { navigateTopLevel(Routes.STUDIO) },
+                        onOpenBookDetails = { bookId ->
+                            navController.navigate(Routes.bookRoute(bookId)) {
+                                launchSingleTop = true
+                            }
+                        }
+                    )
+                }
+
+                composable(Routes.STUDIO) {
+                    StudioScreen(
+                        books = studioBooks,
+                        onOpenBook = { bookId, action ->
+                            pendingBookAction = action
+                            navController.navigate(Routes.bookRoute(bookId)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onBuildFromAudio = { navigateTopLevel(Routes.M4B_BUILDER) },
+                        onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
+                        onOpenRecentExports = {
+                            navController.navigate(Routes.RECENT_EXPORTS) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenPlayer = { audiobookId ->
+                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                        }
+                    )
+                }
+
+                composable(Routes.RECENT_EXPORTS) {
+                    RecentExportsScreen(
+                        onBack = {
+                            if (!navController.popBackStack()) {
+                                navigateTopLevel(Routes.STUDIO)
+                            }
+                        },
                         onOpenPlayer = { audiobookId ->
                             navController.navigate(Routes.m4bPlayerRoute(audiobookId))
                         }
@@ -412,7 +599,15 @@ private fun LexiVoiceAppRoot(
                 composable(Routes.M4B_BUILDER) {
                     M4bBuilderScreen(
                         viewModel = audiobooksViewModel,
-                        onOpenDrawer = openDrawerAction,
+                        // S14 walks back through its own steps first; once on step 1 the
+                        // back arrow leaves the flow. popBackStack returns false when the
+                        // builder was opened as the start of the stack, so fall back to
+                        // Studio rather than leaving the user on a dead arrow.
+                        onBack = {
+                            if (!navController.popBackStack()) {
+                                navigateTopLevel(Routes.STUDIO)
+                            }
+                        },
                         onOpenPlayer = { audiobookId ->
                             navController.navigate(Routes.m4bPlayerRoute(audiobookId))
                         }
@@ -420,26 +615,87 @@ private fun LexiVoiceAppRoot(
                 }
 
                 composable(Routes.PASTE_SPEAK) {
-                    PasteAndSpeakScreen(onOpenDrawer = openDrawerAction)
+                    PasteAndSpeakScreen()
                 }
 
                 composable(Routes.FOLDERS) {
                     FoldersAndPermissionsScreen(
                         viewModel = libraryViewModel,
-                        onOpenDrawer = openDrawerAction,
                         onNavigateToSettings = { navigateTopLevel(Routes.SETTINGS) }
                     )
                 }
 
                 composable(Routes.SETTINGS) {
                     SettingsScreen(
-                        onOpenDrawer = openDrawerAction,
                         onOpenPronunciationRules = {
                             navController.navigate(Routes.pronunciationRulesRoute()) {
                                 launchSingleTop = true
                             }
                         }
                     )
+                }
+
+                composable(
+                    route = Routes.BOOK,
+                    arguments = listOf(navArgument("bookId") { type = NavType.LongType })
+                ) { entry ->
+                    val bookId = entry.arguments?.getLong("bookId") ?: -1L
+                    BookScreen(
+                        bookId = bookId,
+                        viewModel = libraryViewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenReader = { id ->
+                            navController.navigate(Routes.readerRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenAudiobook = { id ->
+                            forceReadAlongTrigger = System.currentTimeMillis()
+                            navController.navigate(Routes.m4bPlayerRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onCreateAudiobook = { book ->
+                            ExportChaptersActivity.launchForBook(
+                                context = context,
+                                title = book.title,
+                                author = book.author,
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                coverPath = book.coverPath
+                            )
+                        },
+                        onExportEditedBook = { book ->
+                            navController.navigate(Routes.exportEpubRoute(book.id)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenBookFolders = { navigateTopLevel(Routes.FOLDERS) },
+                        initialAction = pendingBookAction,
+                        onActionConsumed = { pendingBookAction = null }
+                    )
+                }
+
+                composable(
+                    route = Routes.EXPORT_EPUB,
+                    arguments = listOf(navArgument("bookId") { type = NavType.LongType })
+                ) { entry ->
+                    val bookId = entry.arguments?.getLong("bookId") ?: -1L
+                    val bookFlow = remember(bookId) { libraryViewModel.observeBook(bookId) }
+                    val book by bookFlow.collectAsStateWithLifecycle(initialValue = null)
+                    val current = book
+                    if (current != null) {
+                        StudioExportEpubScreen(
+                            book = current,
+                            viewModel = libraryViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenRules = { id ->
+                                navController.navigate(Routes.pronunciationRulesRoute(id)) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
                 }
 
                 composable(
@@ -467,6 +723,16 @@ private fun LexiVoiceAppRoot(
                         bookId = bookId,
                         viewModel = readerViewModel,
                         onBack = { navController.popBackStack() },
+                        onOpenBookDetails = { id ->
+                            navController.navigate(Routes.bookRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onExportEditedBook = { id ->
+                            navController.navigate(Routes.exportEpubRoute(id)) {
+                                launchSingleTop = true
+                            }
+                        },
                         onOpenPronunciationRules = { bid ->
                             navController.navigate(Routes.pronunciationRulesRoute(bid)) {
                                 launchSingleTop = true
@@ -490,11 +756,28 @@ private fun LexiVoiceAppRoot(
                     M4bPlayerScreen(
                         audiobookId = audiobookId,
                         forceReadAlongTrigger = forceReadAlongTrigger,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onOpenBookDetails = { bookId ->
+                            navController.navigate(Routes.bookRoute(bookId)) {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
             }
 
+            // One rule, replacing the per-screen ownership table:
+            //
+            //   the system bubble is the player whenever Android lets it draw, and it draws
+            //   over LexiVoice as well as over other apps;
+            //   this popup is the fallback for a device without that permission;
+            //   either surface stands down only while a screen is drawing a transport of
+            //   its own (the reader's docked bar, Quick Listen's docked bar, the audiobook
+            //   player), which those screens register themselves.
+            //
+            // So the popup is mounted unconditionally and decides nothing about routes. Its
+            // position is its own remembered offset — never anchored to the bottom-end,
+            // where the mini bar sits.
             InAppFloatingTtsPopup(
                 overlayState = overlayState,
                 onTapSentence = { state ->
@@ -508,5 +791,127 @@ private fun LexiVoiceAppRoot(
                 }
             )
         }
+    }
+
+    if (showMoreSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showMoreSheet = false },
+            sheetState = moreSheetState
+        ) {
+            MoreSheet(
+                onQuickListen = {
+                    showMoreSheet = false
+                    navigateTopLevel(Routes.PASTE_SPEAK)
+                },
+                onBookFolders = {
+                    showMoreSheet = false
+                    navigateTopLevel(Routes.FOLDERS)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LexiBottomBar(
+    currentRoute: String?,
+    onSelect: (String) -> Unit
+) {
+    val selectedTab = selectedTabFor(currentRoute)
+    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+        BAR_ITEMS.forEach { item ->
+            val selected = selectedTab == item.route
+            NavigationBarItem(
+                selected = selected,
+                onClick = { onSelect(item.route) },
+                icon = {
+                    Icon(
+                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                        contentDescription = null
+                    )
+                },
+                label = {
+                    // Clamp the label's font scale rather than allow two lines: at system
+                    // scale 2.0 the four one-word labels ellipsised to "Libr…", "List…"
+                    // (8J, bug 5). 1.3 keeps them whole and still respects accessibility
+                    // everywhere else on the screen.
+                    val density = LocalDensity.current
+                    Text(
+                        text = stringResource(item.labelRes),
+                        // sp is multiplied by fontScale at layout, so multiplying by 1.3
+                        // made the label BIGGER at 2.0 (12 x 1.3 x 2.0 = 31.2 sp). Dividing
+                        // by the actual scale cancels it: 12 x 1.3 = 15.6 sp at any scale
+                        // above 1.3, and untouched below it (Phase 10, bug 1).
+                        fontSize = (12f * minOf(1f, 1.3f / density.fontScale)).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                modifier = Modifier.testTag(item.testTag)
+            )
+        }
+    }
+}
+
+/**
+ * Temporary surface, deleted once Quick Listen moves under Listen (Phase 6C) and Book
+ * folders moves under Library (Phase 2). It exists so that removing the drawer does not
+ * orphan two working screens in the meantime.
+ */
+@Composable
+private fun MoreSheet(
+    onQuickListen: () -> Unit,
+    onBookFolders: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 24.dp)
+            .testTag("legacy_more_sheet")
+    ) {
+        Text(
+            text = stringResource(R.string.more_sheet_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+        MoreSheetRow(
+            icon = Icons.Filled.ContentPaste,
+            label = stringResource(R.string.more_quick_listen),
+            onClick = onQuickListen
+        )
+        MoreSheetRow(
+            icon = Icons.Filled.Folder,
+            label = stringResource(R.string.more_book_folders),
+            onClick = onBookFolders
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun MoreSheetRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }

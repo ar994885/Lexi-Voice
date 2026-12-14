@@ -10,6 +10,12 @@ data class ExportChapterRequest(
     val originalTitle: String,
     val exportTitle: String,
     val href: String,
+    /**
+     * Every document of the chapter, [href] first. Empty means "just [href]", which is what a
+     * scratchpad export and an older caller produce. Without it an export of a split chapter
+     * would write only its first fragment.
+     */
+    val hrefs: List<String> = emptyList(),
     val wordCount: Int,
     val estimatedMinutes: Int,
     val plainTextOverride: String? = null
@@ -42,13 +48,18 @@ data class ExportBatchConfig(
     val voiceName: String = "",
     val localeTag: String = "",
     val speechRate: Float = 1.0f,
-    val pitch: Float = 1.0f
+    val pitch: Float = 1.0f,
+    /** Synthesise each sentence through its character's own voice, when a script exists. */
+    val multiVoiceEnabled: Boolean = false
 )
 
 data class ExportProgressState(
     val isRunning: Boolean = false,
     val isCompleted: Boolean = false,
     val isCancelled: Boolean = false,
+    // Paused on purpose, still resumable: isRunning stays true, because the pipeline is
+    // suspended between chunks rather than stopped. Phase 5B.
+    val isPaused: Boolean = false,
     val errorMessage: String? = null,
     val currentChapterTitle: String = "",
     val currentChapterProgressPercent: Int = 0,

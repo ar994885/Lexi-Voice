@@ -3,19 +3,16 @@ package com.example.ui.screens
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,10 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,10 +29,10 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,19 +47,20 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,20 +78,71 @@ import com.example.audiobook.SyncAlignmentSerializer
 import com.example.data.db.AudiobookEntity
 import com.example.export.M4aMetadataConfig
 import com.example.export.M4bCompileChapterItem
+import com.example.export.M4bCompileProgressState
 import com.example.export.M4bCompileRequest
 import com.example.export.M4bCompileService
 import com.example.export.M4bCompileStateHolder
 import com.example.ui.AudiobooksViewModel
+import com.example.ui.components.ChapterTitleDialog
+import com.example.ui.components.LexiCard
+import com.example.ui.components.LexiPrimaryButton
+import com.example.ui.components.LexiScreenScaffold
+import com.example.ui.components.LexiSecondaryButton
+import com.example.ui.components.LexiSectionHeader
+import com.example.ui.components.LexiStepHeader
+import java.io.File
+import com.example.util.sortedNaturallyBy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
+/**
+ * S14 — Build from audio files, section 8.14.
+ *
+ * Four steps in the same shape as S13: Add audio, Order, Details, Build. The compile
+ * call is the one that already existed — this screen is the flow around it, so
+ * [M4bCompileRequest] is constructed exactly as the dialog used to construct it.
+ *
+ * The status card is not tied to a step: a build started on step 4 keeps reporting
+ * progress while the user walks back through the earlier steps.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The wizard's chapter list across a rotation. Saving the step without the list would
+ * restore the user onto step 2 with nothing in it — worse than starting over.
+ */
+private val ChapterListSaver = listSaver<SnapshotStateList<M4bCompileChapterItem>, Any>(
+    save = { list ->
+        list.flatMap {
+            listOf(
+                it.chapterIndex, it.title, it.fileName, it.uriString,
+                it.isDirectPath, it.durationMs, it.isSelected
+            )
+        }
+    },
+    restore = { flat ->
+        mutableStateListOf<M4bCompileChapterItem>().apply {
+            flat.chunked(7).forEach { f ->
+                add(
+                    M4bCompileChapterItem(
+                        chapterIndex = f[0] as Int,
+                        title = f[1] as String,
+                        fileName = f[2] as String,
+                        uriString = f[3] as String,
+                        isDirectPath = f[4] as Boolean,
+                        durationMs = f[5] as Long,
+                        isSelected = f[6] as Boolean
+                    )
+                )
+            }
+        }
+    }
+)
+
 @Composable
 fun M4bBuilderScreen(
     viewModel: AudiobooksViewModel,
-    onOpenDrawer: () -> Unit,
+    onBack: () -> Unit,
     onOpenPlayer: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -108,11 +154,69 @@ fun M4bBuilderScreen(
     val compileState by M4bCompileStateHolder.state.collectAsStateWithLifecycle()
     val savedFolders by app.preferencesRepository.savedExportFolders.collectAsStateWithLifecycle(emptyList())
 
+    // "Continue from an export" (S14). Derived from indexed folder audiobooks, in the
+    // order observeAllAudiobooks already returns — played first, newest within each
+    // group — so a folder cannot sit in a different position here than in Listen.
+    // Music and system-sound folders are removed by AudiobookRepository's scan, so this
+    // list and Listen cannot disagree about the same folder.
+    val continueRows = remember(audiobooks) {
+        audiobooks.filter { audiobook ->
+            if (!audiobook.isFolderAudiobook) return@filter false
+            // chapterCount is coerceAtLeast(1) everywhere, so count the real files.
+            val files = SyncAlignmentSerializer.decodeChapterFiles(audiobook.chapterFilesJson)
+            if (files.size <= 1) return@filter false
+            !app.audiobookRepository.isFolderProvablyGone(audiobook.fileUri)
+        }.take(3)
+    }
+
     val mp3FolderBooks = remember(audiobooks) {
         audiobooks.filter { it.isFolderAudiobook }
     }
 
-    var activeCompileTarget by remember { mutableStateOf<CompileDialogSeed?>(null) }
+    // ---- Wizard state. Every value the dialog used to own lives here now, because the
+    // steps are separate screens rather than one scrolling dialog.
+    var step by rememberSaveable { mutableIntStateOf(1) }
+    val chapters = rememberSaveable(saver = ChapterListSaver) { mutableStateListOf<M4bCompileChapterItem>() }
+    var sourceAudiobook by remember { mutableStateOf<AudiobookEntity?>(null) }
+    var sourceCoverPath by remember { mutableStateOf<String?>(null) }
+    var needsFolderPick by remember { mutableStateOf(false) }
+    var bookTitle by rememberSaveable { mutableStateOf("") }
+    var author by rememberSaveable { mutableStateOf("") }
+    var narrator by rememberSaveable { mutableStateOf("") }
+    var year by rememberSaveable { mutableStateOf("") }
+    var includeCover by rememberSaveable { mutableStateOf(true) }
+    var customCoverUri by remember { mutableStateOf<String?>(null) }
+    var deleteSourceMp3s by rememberSaveable { mutableStateOf(false) }
+    var destFolderUri by rememberSaveable { mutableStateOf("") }
+    var destIsDirect by rememberSaveable { mutableStateOf(false) }
+    var destDisplayLabel by rememberSaveable { mutableStateOf("") }
+
+    // Loads a picked source into the wizard. Everything it sets is what the dialog used
+    // to set from `seed`, so a source reached from a continue row, a folder card or a
+    // file picker behaves identically.
+    fun applySeed(seed: CompileDialogSeed, targetStep: Int) {
+        chapters.clear()
+        chapters.addAll(seed.chapters)
+        sourceAudiobook = seed.sourceAudiobook
+        sourceCoverPath = seed.coverPath
+        needsFolderPick = seed.needsFolderPick
+        bookTitle = seed.initialTitle
+        author = seed.initialAuthor
+        narrator = seed.initialNarrator
+        year = seed.initialYear
+        includeCover = true
+        customCoverUri = null
+        deleteSourceMp3s = false
+        destFolderUri = seed.targetFolderUri
+        destIsDirect = seed.isDirectFolder
+        destDisplayLabel = if (seed.targetFolderUri.isNotBlank()) {
+            savedFolders.firstOrNull { it.uri == seed.targetFolderUri }?.displayName
+                ?: "Same Book Folder"
+        } else {
+            ""
+        }
+        step = targetStep
+    }
 
     val pickMp3FilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -148,21 +252,24 @@ fun M4bBuilderScreen(
                             isDirectPath = false,
                             durationMs = dur
                         )
-                    }.sortedBy { it.fileName.lowercase() }
+                    }.sortedNaturallyBy { it.fileName }
                 }
                 val defaultTree = savedFolders.firstOrNull()?.uri.orEmpty()
-                activeCompileTarget = CompileDialogSeed(
-                    sourceAudiobook = null,
-                    initialTitle = items.firstOrNull()?.title?.substringBefore(" - ")?.ifBlank { "Custom Audiobook" }
-                        ?: "Custom Audiobook",
-                    initialAuthor = "Unknown Author",
-                    initialNarrator = "Audiobook",
-                    initialYear = "2026",
-                    coverPath = null,
-                    targetFolderUri = defaultTree,
-                    isDirectFolder = false,
-                    needsFolderPick = defaultTree.isBlank(),
-                    chapters = items
+                applySeed(
+                    CompileDialogSeed(
+                        sourceAudiobook = null,
+                        initialTitle = items.firstOrNull()?.title?.substringBefore(" - ")?.ifBlank { "Custom Audiobook" }
+                            ?: "Custom Audiobook",
+                        initialAuthor = "Unknown Author",
+                        initialNarrator = "Audiobook",
+                        initialYear = "2026",
+                        coverPath = null,
+                        targetFolderUri = defaultTree,
+                        isDirectFolder = false,
+                        needsFolderPick = defaultTree.isBlank(),
+                        chapters = items
+                    ),
+                    targetStep = 2
                 )
             }
         }
@@ -183,129 +290,127 @@ fun M4bBuilderScreen(
                     buildSeedFromSafTree(context, treeUri)
                 }
                 if (seed != null && seed.chapters.isNotEmpty()) {
-                    activeCompileTarget = seed
+                    applySeed(seed, targetStep = 2)
                 }
             }
         }
     }
 
-    Scaffold(
-        modifier = modifier,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                modifier = Modifier.statusBarsPadding(),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onOpenDrawer,
-                        modifier = Modifier.testTag("drawer_menu_button")
-                    ) {
-                        Icon(Icons.Default.Menu, contentDescription = "Open Navigation Menu")
-                    }
-                },
-                title = {
-                    Column {
-                        Text("M4B Builder", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            text = "Merge existing MP3 chapters into a chaptered .m4b",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            )
+    val pickCoverLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            customCoverUri = uri.toString()
+            includeCover = true
         }
-    ) { paddingValues ->
-        LazyColumn(
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                top = 10.dp,
-                bottom = 32.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    }
+
+    val pickOutputFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            destFolderUri = uri.toString()
+            destIsDirect = false
+            destDisplayLabel = DocumentFile.fromTreeUri(context, uri)?.name ?: "Selected Folder"
+        }
+    }
+
+    val selectedCount = chapters.count { it.isSelected }
+    val seedCover = sourceCoverPath
+    val customCover = customCoverUri
+    val coverModel: Any? = when {
+        !includeCover -> null
+        customCover != null -> Uri.parse(customCover)
+        seedCover != null -> File(seedCover).takeIf { it.exists() }
+        else -> null
+    }
+    val canBuild = selectedCount > 0 && destFolderUri.isNotBlank() && !compileState.isRunning
+
+    LexiScreenScaffold(
+        title = "Build from audio files",
+        // One arrow, in the step header: it walks back a step and, from step 1, leaves the
+        // flow. Two arrows a line apart did the same job twice (8J, bug 7).
+        onBack = null,
+        modifier = modifier.testTag("studio_build_screen")
+    ) { innerPadding ->
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
+                .padding(innerPadding)
+                // What the scaffold paid is consumed here, so the step header's own inset
+                // resolves to zero beneath the app bar instead of stacking a second gap
+                // (9.1, bug 1).
+                .consumeWindowInsets(innerPadding)
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
         ) {
-            if (compileState.isRunning || compileState.isCompleted || compileState.errorMessage != null) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (compileState.errorMessage != null) {
-                                MaterialTheme.colorScheme.errorContainer
-                            } else {
-                                MaterialTheme.colorScheme.primaryContainer
-                            }
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("m4b_compile_status_card")
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+            LexiStepHeader(
+                step = step,
+                totalSteps = 4,
+                testTag = "builder_step_header",
+                title = when (step) {
+                    1 -> "Add audio"
+                    2 -> "Order"
+                    3 -> "Details"
+                    else -> "Build"
+                },
+                onBack = { if (step > 1) step-- else onBack() }
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            // Ungated: a running build reports here whichever step is showing.
+            if (compileState.isRunning || compileState.isCompleted ||
+                compileState.isCancelled || compileState.errorMessage != null
+            ) {
+                M4bCompileStatusCard(
+                    state = compileState,
+                    onOpenPlayer = onOpenPlayer,
+                    onCancel = { M4bCompileService.cancelCompile(context) }
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+
+            when (step) {
+                1 -> {
+                    if (chapters.isNotEmpty()) {
+                        LexiCard(modifier = Modifier.testTag("builder_added_summary")) {
                             Text(
-                                text = when {
-                                    compileState.isRunning -> "Building M4B Audiobook..."
-                                    compileState.isCompleted -> "M4B Ready: ${compileState.createdFileName}"
-                                    else -> "Build Error"
-                                },
+                                text = "${chapters.size} audio file(s) ready",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(2.dp))
                             Text(
-                                text = compileState.errorMessage ?: compileState.statusText,
-                                style = MaterialTheme.typography.bodySmall
+                                text = "Next you can reorder them and choose what the audiobook is called.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (compileState.isRunning) {
-                                Spacer(Modifier.height(8.dp))
-                                LinearProgressIndicator(
-                                    progress = { compileState.progressPercent / 100f },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            } else if (compileState.isCompleted && compileState.createdAudiobookId > 0L) {
-                                Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = {
-                                            val id = compileState.createdAudiobookId
-                                            M4bCompileStateHolder.reset()
-                                            onOpenPlayer(id)
-                                        }
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Listen Now")
-                                    }
-                                    TextButton(onClick = { M4bCompileStateHolder.reset() }) {
-                                        Text("Dismiss")
-                                    }
-                                }
-                            }
                         }
+                        Spacer(Modifier.height(12.dp))
                     }
-                }
-            }
 
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    LexiCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Build, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Icon(
+                                Icons.Default.Build,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                             Spacer(Modifier.width(8.dp))
-                            Text("Create from Custom MP3 Files", style = MaterialTheme.typography.titleMedium)
+                            Text("Add audio files", style = MaterialTheme.typography.titleMedium)
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Select an exported book folder or multiple chapter MP3 files to merge into a chaptered .m4b audiobook with cover art and TOC markers.",
+                            text = "Pick chapter files or a whole folder. LexiVoice merges them into one chaptered .m4b with cover art and chapter markers.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -335,105 +440,784 @@ fun M4bBuilderScreen(
                             }
                         }
                     }
-                }
-            }
 
-            item {
-                Text(
-                    text = "Exported MP3 Book Folders (${mp3FolderBooks.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-
-            if (mp3FolderBooks.isEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Default.LibraryMusic,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(36.dp)
-                            )
+                    if (continueRows.isNotEmpty()) {
+                        Spacer(Modifier.height(16.dp))
+                        LexiSectionHeader(
+                            title = "Continue from an export",
+                            modifier = Modifier.testTag("continue_section_header")
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        continueRows.forEach { audiobook ->
+                            val fileCount = remember(audiobook.chapterFilesJson) {
+                                SyncAlignmentSerializer.decodeChapterFiles(audiobook.chapterFilesJson).size
+                            }
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("continue_row_${audiobook.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = audiobook.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$fileCount chapters · " + if (audiobook.sourceEpubKey != null) {
+                                                "Continue from an export"
+                                            } else {
+                                                "Continue building"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { applySeed(seedFromAudiobookEntity(audiobook), targetStep = 2) },
+                                        modifier = Modifier.testTag("continue_build_${audiobook.id}")
+                                    ) {
+                                        Text("Build")
+                                    }
+                                }
+                            }
                             Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = "No multi-chapter MP3 folders indexed yet. Export chapters from any EPUB or pick an MP3 folder above.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
-                }
-            } else {
-                items(mp3FolderBooks, key = { it.id }) { book ->
-                    Card(
-                        onClick = { activeCompileTarget = seedFromAudiobookEntity(book) },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("builder_folder_card_${book.id}")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            BookCoverImage(
-                                coverPath = book.coverPath,
-                                title = book.title,
-                                modifier = Modifier
-                                    .size(width = 52.dp, height = 72.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = book.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+
+                    Spacer(Modifier.height(16.dp))
+                    LexiSectionHeader(
+                        title = "Exported MP3 book folders (${mp3FolderBooks.size})",
+                        modifier = Modifier.testTag("builder_folder_list_header")
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (mp3FolderBooks.isEmpty()) {
+                        LexiCard {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    Icons.Default.LibraryMusic,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(36.dp)
                                 )
+                                Spacer(Modifier.height(8.dp))
                                 Text(
-                                    text = "${book.author} • ${book.chapterCount} MP3 chapters • ${formatDuration(book.durationMs)}",
+                                    text = "No multi-chapter MP3 folders indexed yet. Export chapters from any EPUB or pick an MP3 folder above.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Button(
-                                onClick = { activeCompileTarget = seedFromAudiobookEntity(book) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text("Compile")
-                            }
                         }
+                    } else {
+                        mp3FolderBooks.forEach { book ->
+                            Card(
+                                onClick = { applySeed(seedFromAudiobookEntity(book), targetStep = 2) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("builder_folder_card_${book.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    BookCoverImage(
+                                        coverPath = book.coverPath,
+                                        title = book.title,
+                                        modifier = Modifier
+                                            .size(width = 52.dp, height = 72.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = book.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${book.author} • ${book.chapterCount} MP3 chapters • ${formatDuration(book.durationMs)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { applySeed(seedFromAudiobookEntity(book), targetStep = 2) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text("Compile")
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    if (chapters.isEmpty()) {
+                        BuilderBlockedMessage(
+                            text = "Add at least one audio file to continue.",
+                            testTag = "builder_blocked_no_audio"
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    LexiPrimaryButton(
+                        text = "Next: Order",
+                        onClick = { step = 2 },
+                        enabled = chapters.isNotEmpty(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("builder_next_step")
+                    )
+                }
+
+                2 -> {
+                    BuilderChaptersStep(
+                        chapters = chapters,
+                        onToggle = { idx ->
+                            if (idx in chapters.indices) {
+                                chapters[idx] = chapters[idx].copy(isSelected = !chapters[idx].isSelected)
+                            }
+                        },
+                        onMove = { from, to ->
+                            if (from in chapters.indices && to in chapters.indices && from != to) {
+                                val moved = chapters.removeAt(from)
+                                chapters.add(to, moved)
+                            }
+                        },
+                        onRename = { idx, title ->
+                            if (idx in chapters.indices) {
+                                chapters[idx] = chapters[idx].copy(title = title)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("builder_chapters_list")
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    if (selectedCount == 0) {
+                        BuilderBlockedMessage(
+                            text = "Select at least one chapter to build.",
+                            testTag = "builder_blocked_no_chapters"
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    LexiPrimaryButton(
+                        text = "Next: Details",
+                        onClick = { step = 3 },
+                        enabled = selectedCount > 0,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("builder_next_step")
+                    )
+                }
+
+                3 -> {
+                    BuilderDetailsStep(
+                        coverModel = coverModel,
+                        includeCover = includeCover,
+                        onIncludeCoverChange = { includeCover = it },
+                        onChooseCover = {
+                            pickCoverLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        bookTitle = bookTitle,
+                        onBookTitleChange = { bookTitle = it },
+                        author = author,
+                        onAuthorChange = { author = it },
+                        year = year,
+                        onYearChange = { year = it },
+                        narrator = narrator,
+                        onNarratorChange = { narrator = it },
+                        deleteSourceMp3s = deleteSourceMp3s,
+                        onDeleteSourceMp3sChange = { deleteSourceMp3s = it },
+                        showOutputFolder = needsFolderPick || destFolderUri.isBlank(),
+                        offerOutputFolder = true,
+                        outputLabel = destDisplayLabel,
+                        onPickOutputFolder = { pickOutputFolderLauncher.launch(null) },
+                        modifier = Modifier.testTag("builder_details_step")
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    LexiPrimaryButton(
+                        text = "Next: Build",
+                        onClick = { step = 4 },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("builder_next_step")
+                    )
+                }
+
+                else -> {
+                    LexiCard(modifier = Modifier.testTag("builder_build_summary")) {
+                        Text(
+                            text = "Ready to build",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        BuilderSummaryRow("Title", bookTitle.trim().ifBlank { "Audiobook" })
+                        BuilderSummaryRow("Author", author.trim().ifBlank { "Unknown Author" })
+                        BuilderSummaryRow("Narrator", narrator.trim().ifBlank { "LexiVoice" })
+                        BuilderSummaryRow("Year", year.trim().ifBlank { "Not set" })
+                        BuilderSummaryRow("Chapters", "$selectedCount of ${chapters.size}")
+                        BuilderSummaryRow("Cover", if (coverModel != null) "Included" else "None")
+                        BuilderSummaryRow(
+                            "Output folder",
+                            destDisplayLabel.ifBlank {
+                                if (destFolderUri.isBlank()) "Not chosen" else "Selected folder"
+                            }
+                        )
+                        if (deleteSourceMp3s) {
+                            BuilderSummaryRow("Source files", "Deleted after the .m4b is verified")
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    if (selectedCount == 0) {
+                        BuilderBlockedMessage(
+                            text = "Select at least one chapter to build.",
+                            testTag = "builder_blocked_no_chapters"
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (destFolderUri.isBlank()) {
+                        BuilderBlockedMessage(
+                            text = "Choose an output folder to build.",
+                            testTag = "builder_blocked_no_folder"
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LexiSecondaryButton(
+                            text = "Choose output folder",
+                            onClick = { pickOutputFolderLauncher.launch(null) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("builder_choose_output_folder")
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+
+                    LexiPrimaryButton(
+                        text = if (compileState.isRunning) "Building…" else "Build M4B",
+                        onClick = {
+                            val chosen = chapters.filter { it.isSelected }
+                            if (chosen.isEmpty() || destFolderUri.isBlank()) return@LexiPrimaryButton
+                            M4bCompileService.startCompile(
+                                context,
+                                buildCompileRequest(
+                                    chapters = chosen,
+                                    title = bookTitle,
+                                    author = author,
+                                    narrator = narrator,
+                                    year = year,
+                                    includeCover = includeCover,
+                                    coverOverrideUri = customCoverUri,
+                                    coverPath = sourceCoverPath,
+                                    deleteSourceMp3s = deleteSourceMp3s,
+                                    sourceAudiobook = sourceAudiobook,
+                                    targetFolderUri = destFolderUri,
+                                    isDirectFolder = destIsDirect
+                                )
+                            )
+                        },
+                        enabled = canBuild,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("builder_build_m4b_button")
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "The source files are only removed once the .m4b has been verified.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The build card, shown above the step content on every step.
+ *
+ * While a build runs it carries Cancel: a 448-chapter merge is long, and until now the
+ * only way out of a mis-started build was to force-stop the app. Cancelling keeps the
+ * chapter selection, so step 4 is immediately ready to start again.
+ */
+@Composable
+private fun M4bCompileStatusCard(
+    state: M4bCompileProgressState,
+    onOpenPlayer: (Long) -> Unit,
+    onCancel: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            // A deliberate stop is not a failure: no red, no "Build Error".
+            containerColor = when {
+                state.isCancelled -> MaterialTheme.colorScheme.surfaceContainer
+                state.errorMessage != null -> MaterialTheme.colorScheme.errorContainer
+                else -> MaterialTheme.colorScheme.primaryContainer
+            }
+        ),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("m4b_compile_status_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = when {
+                    state.isCancelled -> "Build cancelled"
+                    state.isRunning -> "Building M4B Audiobook..."
+                    state.isCompleted -> "M4B Ready: ${state.createdFileName}"
+                    else -> "Build Error"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = state.errorMessage ?: state.statusText,
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (state.isCancelled) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { M4bCompileStateHolder.reset() },
+                        modifier = Modifier.testTag("m4b_cancel_dismiss_button")
+                    ) {
+                        Text("Dismiss")
+                    }
+                }
+            } else if (state.isRunning) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { state.progressPercent / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("m4b_cancel_build_button")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Cancel build")
+                }
+            } else if (state.isCompleted && state.createdAudiobookId > 0L) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val id = state.createdAudiobookId
+                            M4bCompileStateHolder.reset()
+                            onOpenPlayer(id)
+                        }
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Listen Now")
+                    }
+                    TextButton(onClick = { M4bCompileStateHolder.reset() }) {
+                        Text("Dismiss")
                     }
                 }
             }
         }
     }
+}
 
-    activeCompileTarget?.let { seed ->
-        CompileMp3sToM4bDialog(
-            seed = seed,
-            savedExportFolders = savedFolders.map { it.uri to it.displayName },
-            onDismiss = { activeCompileTarget = null },
-            onConfirmCompile = { req ->
-                activeCompileTarget = null
-                M4bCompileService.startCompile(context, req)
+/** One-line "name: value" row for the step 4 summary. */
+@Composable
+private fun BuilderSummaryRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(110.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+/** A gate the user cannot pass yet, with the reason. */
+@Composable
+private fun BuilderBlockedMessage(text: String, testTag: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.testTag(testTag)
+    )
+}
+
+/**
+ * Chapter list: selection, order, rename and per-file duration.
+ *
+ * Takes the [SnapshotStateList] itself, not a `List`, so the dialog and the step screen
+ * mutate one list and neither has to copy it back. Order changes go through [onMove],
+ * selection through [onToggle], a rename through [onRename] — a move that lands out of
+ * range is ignored by the caller, so the up button on the first row and the down button
+ * on the last are inert.
+ *
+ * The rename dialog is owned here rather than by each caller, because both callers
+ * (S14 step 2 and Listen's compile dialog) need the same pencil on the same row. The
+ * dialog itself is [ChapterTitleDialog], shared with the chapter export wizard, so the
+ * M4B TOC and the exported MP3 file names are renamed by one control.
+ */
+@Composable
+internal fun BuilderChaptersStep(
+    chapters: SnapshotStateList<M4bCompileChapterItem>,
+    onToggle: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onRename: (Int, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var editingIndex by remember { mutableIntStateOf(-1) }
+    val selectedCount = chapters.count { it.isSelected }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = "Chapters ($selectedCount of ${chapters.size} selected)",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.height(4.dp))
+        chapters.forEachIndexed { idx, ch ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle(idx) }
+                    .padding(vertical = 2.dp)
+            ) {
+                Checkbox(
+                    checked = ch.isSelected,
+                    onCheckedChange = { onToggle(idx) }
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = ch.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (ch.durationMs > 0L) {
+                        Text(
+                            text = formatDuration(ch.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { editingIndex = idx },
+                    modifier = Modifier
+                        .size(32.dp)
+                        .testTag("builder_chapter_rename_$idx")
+                ) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = "Rename chapter",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { onMove(idx, idx - 1) },
+                    enabled = idx > 0,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ArrowUpward,
+                        contentDescription = "Move up",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { onMove(idx, idx + 1) },
+                    enabled = idx < chapters.lastIndex,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ArrowDownward,
+                        contentDescription = "Move down",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (editingIndex in chapters.indices) {
+        ChapterTitleDialog(
+            initialValue = chapters[editingIndex].title,
+            dialogTitle = "Rename chapter",
+            onDismiss = { editingIndex = -1 },
+            onSave = { title ->
+                // Read the index before onDismiss clears it; ChapterTitleDialog saves
+                // first and dismisses second.
+                val idx = editingIndex
+                if (idx in chapters.indices) onRename(idx, title)
             }
         )
     }
 }
+
+/** "Delete the source files after building" — one implementation for the dialog and step 3. */
+@Composable
+internal fun BuilderDeleteSourcesRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .testTag("delete_source_mp3_checkbox_row")
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+        Column {
+            Text(
+                text = "Delete the source files after building",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = "Frees storage once .m4b is verified",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * Cover, title, author, year, narrator, output folder and (optionally) the delete-source
+ * switch. State stays with the caller: the dialog seeds it from [CompileDialogSeed] once,
+ * the step screen edits it across steps.
+ *
+ * [offerOutputFolder] shows the chosen folder with a Change action even when a folder is
+ * already set. The dialog passes false, because it only ever offered the picker when it
+ * had no folder to write into.
+ */
+@Composable
+internal fun BuilderDetailsStep(
+    coverModel: Any?,
+    includeCover: Boolean,
+    onIncludeCoverChange: (Boolean) -> Unit,
+    onChooseCover: () -> Unit,
+    bookTitle: String,
+    onBookTitleChange: (String) -> Unit,
+    author: String,
+    onAuthorChange: (String) -> Unit,
+    year: String,
+    onYearChange: (String) -> Unit,
+    narrator: String,
+    onNarratorChange: (String) -> Unit,
+    deleteSourceMp3s: Boolean,
+    onDeleteSourceMp3sChange: (Boolean) -> Unit,
+    showOutputFolder: Boolean,
+    outputLabel: String,
+    onPickOutputFolder: () -> Unit,
+    modifier: Modifier = Modifier,
+    offerOutputFolder: Boolean = false,
+    includeDeleteSources: Boolean = true
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (coverModel != null) {
+                AsyncImage(
+                    model = coverModel,
+                    contentDescription = "Cover preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(width = 48.dp, height = 66.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Include Cover", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = includeCover,
+                        onCheckedChange = onIncludeCoverChange,
+                        modifier = Modifier.testTag("builder_include_cover")
+                    )
+                }
+                OutlinedButton(
+                    onClick = onChooseCover,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("builder_choose_cover")
+                ) {
+                    Text("Choose Cover Image", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = bookTitle,
+            onValueChange = onBookTitleChange,
+            label = { Text("Book Title") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("builder_title")
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = author,
+                onValueChange = onAuthorChange,
+                label = { Text("Author") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("builder_author")
+            )
+            OutlinedTextField(
+                value = year,
+                onValueChange = onYearChange,
+                label = { Text("Year") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(0.55f)
+                    .testTag("builder_year")
+            )
+        }
+        OutlinedTextField(
+            value = narrator,
+            onValueChange = onNarratorChange,
+            label = { Text("Narrator") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("builder_narrator")
+        )
+
+        if (showOutputFolder) {
+            OutlinedButton(
+                onClick = onPickOutputFolder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("builder_output_folder")
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (outputLabel.isBlank()) "Select Output Folder"
+                    else "Output: $outputLabel"
+                )
+            }
+        } else if (offerOutputFolder) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("builder_output_folder")
+            ) {
+                Text(
+                    text = "Output: ${outputLabel.ifBlank { "Selected Folder" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onPickOutputFolder) {
+                    Text("Change")
+                }
+            }
+        }
+
+        if (includeDeleteSources) {
+            HorizontalDivider()
+            BuilderDeleteSourcesRow(
+                checked = deleteSourceMp3s,
+                onCheckedChange = onDeleteSourceMp3sChange
+            )
+        }
+    }
+}
+
+/**
+ * The one place a compile request is assembled.
+ *
+ * Both entry points call it: the step-4 button in this screen and the confirm button of
+ * [CompileMp3sToM4bDialog], which Listen still opens from an audiobook card. They differ
+ * only in where their values come from, so the request itself — the metadata defaults,
+ * the keepMp3Files inversion, the album/title pairing — cannot drift between them.
+ */
+private fun buildCompileRequest(
+    chapters: List<M4bCompileChapterItem>,
+    title: String,
+    author: String,
+    narrator: String,
+    year: String,
+    includeCover: Boolean,
+    coverOverrideUri: String?,
+    coverPath: String?,
+    deleteSourceMp3s: Boolean,
+    sourceAudiobook: AudiobookEntity?,
+    targetFolderUri: String,
+    isDirectFolder: Boolean
+): M4bCompileRequest = M4bCompileRequest(
+    sourceAudiobook = sourceAudiobook,
+    targetFolderUri = targetFolderUri,
+    isDirectFolder = isDirectFolder,
+    chapters = chapters,
+    metadata = M4aMetadataConfig(
+        enabled = true,
+        keepMp3Files = !deleteSourceMp3s,
+        syncWithEpub = true,
+        title = title.trim().ifBlank { "Audiobook" },
+        author = author.trim().ifBlank { "Unknown Author" },
+        album = title.trim(),
+        narrator = narrator.trim().ifBlank { "LexiVoice" },
+        year = year.trim(),
+        genre = "Audiobook",
+        includeCover = includeCover,
+        coverOverrideUri = coverOverrideUri
+    ),
+    coverPath = coverPath,
+    deleteSourceMp3s = deleteSourceMp3s
+)
 
 data class CompileDialogSeed(
     val sourceAudiobook: AudiobookEntity?,
@@ -480,7 +1264,7 @@ private fun buildSeedFromSafTree(context: android.content.Context, treeUri: Uri)
     val docFiles = rootDoc.listFiles()
     val mp3Docs = docFiles
         .filter { it.isFile && (it.name?.endsWith(".mp3", ignoreCase = true) == true) }
-        .sortedBy { it.name.orEmpty().lowercase() }
+        .sortedNaturallyBy { it.name.orEmpty() }
 
     if (mp3Docs.isEmpty()) return null
 
@@ -537,6 +1321,12 @@ private fun buildSeedFromSafTree(context: android.content.Context, treeUri: Uri)
     )
 }
 
+/**
+ * The compile dialog, still opened by Listen's "Build audiobook" action on an audiobook
+ * card. It is now assembled from [BuilderDetailsStep], [BuilderChaptersStep] and
+ * [BuilderDeleteSourcesRow] — the same pieces S14's steps use — so the two entry points
+ * cannot drift apart. Its layout, order and confirm behaviour are unchanged.
+ */
 @Composable
 fun CompileMp3sToM4bDialog(
     seed: CompileDialogSeed,
@@ -592,10 +1382,18 @@ fun CompileMp3sToM4bDialog(
     }
 
     val selectedCount = chapters.count { it.isSelected }
+    val seedCover = seed.coverPath
+    val customCover = customCoverUri
+    val coverModel: Any? = when {
+        !includeCover -> null
+        customCover != null -> Uri.parse(customCover)
+        seedCover != null -> File(seedCover).takeIf { it.exists() }
+        else -> null
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Compile MP3s to M4B") },
+        title = { Text("Build audiobook") },
         text = {
             Column(
                 modifier = Modifier
@@ -603,180 +1401,63 @@ fun CompileMp3sToM4bDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val coverModel: Any? = when {
-                        !includeCover -> null
-                        customCoverUri != null -> Uri.parse(customCoverUri)
-                        seed.coverPath != null -> File(seed.coverPath).takeIf { it.exists() }
-                        else -> null
-                    }
-                    if (coverModel != null) {
-                        AsyncImage(
-                            model = coverModel,
-                            contentDescription = "Cover Preview",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 48.dp, height = 66.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                BuilderDetailsStep(
+                    coverModel = coverModel,
+                    includeCover = includeCover,
+                    onIncludeCoverChange = { includeCover = it },
+                    onChooseCover = {
+                        pickCoverLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Include Cover", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = includeCover, onCheckedChange = { includeCover = it })
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                pickCoverLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text("Choose Cover Image", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = bookTitle,
-                    onValueChange = { bookTitle = it },
-                    label = { Text("Book Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    },
+                    bookTitle = bookTitle,
+                    onBookTitleChange = { bookTitle = it },
+                    author = author,
+                    onAuthorChange = { author = it },
+                    year = year,
+                    onYearChange = { year = it },
+                    narrator = narrator,
+                    onNarratorChange = { narrator = it },
+                    deleteSourceMp3s = deleteSourceMp3s,
+                    onDeleteSourceMp3sChange = { deleteSourceMp3s = it },
+                    showOutputFolder = seed.needsFolderPick || destFolderUri.isBlank(),
+                    outputLabel = destDisplayLabel,
+                    onPickOutputFolder = { pickOutputFolderLauncher.launch(null) },
+                    includeDeleteSources = false
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = author,
-                        onValueChange = { author = it },
-                        label = { Text("Author") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = year,
-                        onValueChange = { year = it },
-                        label = { Text("Year") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.55f)
-                    )
-                }
-                OutlinedTextField(
-                    value = narrator,
-                    onValueChange = { narrator = it },
-                    label = { Text("Narrator") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (seed.needsFolderPick || destFolderUri.isBlank()) {
-                    OutlinedButton(
-                        onClick = { pickOutputFolderLauncher.launch(null) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (destDisplayLabel.isBlank()) "Select Output Folder"
-                            else "Output: $destDisplayLabel"
-                        )
-                    }
-                }
 
                 HorizontalDivider()
-                Text(
-                    text = "Chapters ($selectedCount of ${chapters.size} selected)",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
 
-                Column(
+                BuilderChaptersStep(
+                    chapters = chapters,
+                    onToggle = { idx ->
+                        if (idx in chapters.indices) {
+                            chapters[idx] = chapters[idx].copy(isSelected = !chapters[idx].isSelected)
+                        }
+                    },
+                    onMove = { from, to ->
+                        if (from in chapters.indices && to in chapters.indices && from != to) {
+                            val moved = chapters.removeAt(from)
+                            chapters.add(to, moved)
+                        }
+                    },
+                    onRename = { idx, title ->
+                        if (idx in chapters.indices) {
+                            chapters[idx] = chapters[idx].copy(title = title)
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 200.dp)
                         .verticalScroll(rememberScrollState())
-                ) {
-                    chapters.forEachIndexed { idx, ch ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    chapters[idx] = ch.copy(isSelected = !ch.isSelected)
-                                }
-                                .padding(vertical = 2.dp)
-                        ) {
-                            Checkbox(
-                                checked = ch.isSelected,
-                                onCheckedChange = { checked -> chapters[idx] = ch.copy(isSelected = checked) }
-                            )
-                            Text(
-                                text = ch.title,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = {
-                                    if (idx > 0) {
-                                        val moved = chapters.removeAt(idx)
-                                        chapters.add(idx - 1, moved)
-                                    }
-                                },
-                                enabled = idx > 0,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(Icons.Default.ArrowUpward, contentDescription = "Move Up", modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (idx < chapters.lastIndex) {
-                                        val moved = chapters.removeAt(idx)
-                                        chapters.add(idx + 1, moved)
-                                    }
-                                },
-                                enabled = idx < chapters.lastIndex,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(Icons.Default.ArrowDownward, contentDescription = "Move Down", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
+                )
 
                 HorizontalDivider()
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { deleteSourceMp3s = !deleteSourceMp3s }
-                        .testTag("delete_source_mp3_checkbox_row")
-                ) {
-                    Checkbox(
-                        checked = deleteSourceMp3s,
-                        onCheckedChange = { deleteSourceMp3s = it }
-                    )
-                    Column {
-                        Text(
-                            text = "Delete source MP3 files after M4B creation",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Frees storage once .m4b is verified",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+
+                BuilderDeleteSourcesRow(
+                    checked = deleteSourceMp3s,
+                    onCheckedChange = { deleteSourceMp3s = it }
+                )
             }
         },
         confirmButton = {
@@ -785,26 +1466,19 @@ fun CompileMp3sToM4bDialog(
                     val chosen = chapters.filter { it.isSelected }
                     if (chosen.isEmpty() || destFolderUri.isBlank()) return@Button
                     onConfirmCompile(
-                        M4bCompileRequest(
+                        buildCompileRequest(
+                            chapters = chosen,
+                            title = bookTitle,
+                            author = author,
+                            narrator = narrator,
+                            year = year,
+                            includeCover = includeCover,
+                            coverOverrideUri = customCoverUri,
+                            coverPath = seed.coverPath,
+                            deleteSourceMp3s = deleteSourceMp3s,
                             sourceAudiobook = seed.sourceAudiobook,
                             targetFolderUri = destFolderUri,
-                            isDirectFolder = destIsDirect,
-                            chapters = chosen,
-                            metadata = M4aMetadataConfig(
-                                enabled = true,
-                                keepMp3Files = !deleteSourceMp3s,
-                                syncWithEpub = true,
-                                title = bookTitle.trim().ifBlank { "Audiobook" },
-                                author = author.trim().ifBlank { "Unknown Author" },
-                                album = bookTitle.trim(),
-                                narrator = narrator.trim().ifBlank { "LexiVoice" },
-                                year = year.trim(),
-                                genre = "Audiobook",
-                                includeCover = includeCover,
-                                coverOverrideUri = customCoverUri
-                            ),
-                            coverPath = seed.coverPath,
-                            deleteSourceMp3s = deleteSourceMp3s
+                            isDirectFolder = destIsDirect
                         )
                     )
                 },

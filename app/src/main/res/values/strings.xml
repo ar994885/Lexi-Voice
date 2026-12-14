@@ -1,18 +1,110 @@
 <resources>
     <string name="app_name">LexiVoice</string>
     <string name="tab_library">Library</string>
-    <string name="tab_audiobooks">Audiobooks</string>
-    <string name="tab_m4b_builder">M4B Builder</string>
-    <string name="tab_paste_speak">Paste &amp; Speak</string>
-    <string name="tab_folders">Manage Folders</string>
     <string name="tab_settings">Settings</string>
     <string name="export_audio_mp3">Export Audio (MP3 / M4B)</string>
     <string name="notification_channel_tts">TTS Playback</string>
     <string name="notification_channel_export">Audio Export</string>
     <string name="notification_channel_m4b">Audiobook Playback</string>
     <string name="notification_channel_overlay">Floating overlay</string>
+    <string name="notification_channel_cast_scan">Character analysis</string>
     <string name="cancel">Cancel</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Resume</string>
     <string name="select_all">Select All</string>
     <string name="deselect_all">Deselect All</string>
     <string name="range_select">Range Select</string>
+
+    <!-- Phase 1 — navigation shell -->
+    <string name="tab_listen">Listen</string>
+    <string name="tab_studio">Studio</string>
+    <string name="cd_back">Back</string>
+    <string name="more_sheet_title">More</string>
+    <string name="more_quick_listen">Quick Listen</string>
+    <string name="more_book_folders">Book folders</string>
+
+    <!-- Phase 1 — S11 Studio (placeholder) -->
+    <string name="studio_title">Studio</string>
+    <string name="studio_tile_create_title">Create audiobook</string>
+    <string name="studio_tile_create_body">Turn a book into MP3 chapters or one M4B file.</string>
+    <string name="studio_tile_export_title">Export edited book</string>
+    <string name="studio_tile_export_body">Save a copy with your text replacements and new details.</string>
+    <string name="studio_tile_build_title">Build from audio files</string>
+    <string name="studio_tile_build_body">Combine MP3 or WAV files you already have into one audiobook.</string>
+    <string name="studio_recent_title">Recent</string>
+    <string name="studio_recent_empty">No exports yet.</string>
+    <string name="studio_pick_book_title">Choose a book</string>
+    <string name="studio_pick_book_empty">Add a book to the Library first.</string>
+    <string name="studio_pick_book_library">Go to Library</string>
+
+    <!-- Phase 1 — S4 Book (stub) -->
+    <string name="book_read">Read</string>
+    <string name="book_listen">Listen</string>
+    <string name="book_create_audiobook">Create audiobook</string>
+    <string name="book_export">Export</string>
+    <string name="book_export_edited">Export edited book</string>
+    <string name="book_meta">%1$d chapters · %2$s · EPUB</string>
+    <string name="book_progress">%1$d%% · Chapter %2$d of %3$d</string>
+    <string name="book_export_done">Saved the edited EPUB.</string>
+    <string name="book_export_failed">Could not export this book.</string>
+
+    <!-- Phase 2 — S1 Library -->
+    <string name="library_title">Library</string>
+    <string name="cd_search">Search books</string>
+    <string name="cd_more_options">Library options</string>
+    <string name="library_search_placeholder">Search books by title or author…</string>
+    <string name="library_continue_reading">Continue reading</string>
+    <string name="library_your_books">Your books</string>
+    <string name="library_filters">Filters</string>
+    <string name="library_filters_count">Filters · %1$d</string>
+    <string name="library_filters_title">Filters</string>
+    <string name="library_progress_section">Progress</string>
+    <string name="library_shelf_section">Shelf</string>
+    <string name="library_folder_section">Folder</string>
+    <string name="library_language_section">Language</string>
+    <string name="library_hidden_switch">Show hidden books</string>
+    <string name="library_all_progress">All</string>
+    <string name="library_progress_not_started">Not started</string>
+    <string name="library_progress_in_progress">In progress</string>
+    <string name="library_all_books">All books</string>
+    <string name="library_all_folders">All folders</string>
+    <string name="library_all_languages">All languages</string>
+    <string name="library_new_shelf">New shelf</string>
+    <string name="library_clear_all">Clear all</string>
+    <string name="library_show_books">Show books</string>
+    <string name="library_clear_filters">Clear filters</string>
+    <string name="library_empty_title">Your library is empty</string>
+    <string name="library_empty_body">Add an EPUB file or point LexiVoice at a folder of books.</string>
+    <string name="library_no_match_title">No books match these filters</string>
+    <string name="library_no_match_body">Clear a filter to see more books.</string>
+    <string name="library_scanning">Scanning…</string>
+    <string name="library_add_books">Add books</string>
+    <string name="library_add_import">Import an EPUB file</string>
+    <string name="library_add_folder">Add a folder</string>
+    <string name="library_refresh">Refresh library</string>
+    <string name="library_find_device">Find books on device</string>
+    <string name="library_book_folders">Book folders</string>
+    <string name="library_view_list">List view</string>
+    <string name="library_view_grid">Grid view</string>
+    <string name="book_finished">Finished</string>
+
+    <!-- Phase 2 — S16 Book folders -->
+    <string name="folders_title">Book folders</string>
+    <string name="folders_add_saf_title">Add a folder</string>
+    <string name="folders_add_saf_body">Recommended. Works after a restart.</string>
+    <string name="folders_add_direct_title">Add a path directly</string>
+    <string name="folders_add_direct_body">Advanced. Needed for some file managers.</string>
+    <string name="folders_section">%1$d folders</string>
+    <string name="folders_counts">%1$d EPUBs · %2$d audiobooks</string>
+    <string name="folders_last_scanned">Last scanned %1$s</string>
+    <string name="folders_duplicate">Added twice: folder access and direct path</string>
+    <string name="folders_empty_hint">No books found. Check the folder contains .epub files.</string>
+    <string name="folders_none">No folders yet. Add a folder to index EPUB books and audiobooks.</string>
+    <string name="folders_scanning">Scanning…</string>
+    <string name="folders_footer">%1$d folders · %2$d books · %3$d audiobooks</string>
+    <string name="folders_find_device">Find books on device</string>
+    <string name="folders_refresh_all">Refresh all</string>
+    <string name="folders_refresh">Refresh</string>
+    <string name="folders_remove">Remove</string>
+    <string name="folders_row_options">Folder options</string>
 </resources>

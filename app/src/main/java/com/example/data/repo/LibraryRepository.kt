@@ -16,8 +16,11 @@ import com.example.data.db.BookEntity
 import com.example.data.db.FolderDao
 import com.example.data.db.LibrarySortOption
 import com.example.data.db.WatchedFolderEntity
+import com.example.util.NaturalOrder
+import com.example.util.sortedNaturallyBy
 import com.example.epub.EpubParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,15 +58,50 @@ class LibraryRepository(
         languageFilter: String? = null,
         showHidden: Boolean = false,
         sortOption: LibrarySortOption = LibrarySortOption.RECENT
-    ): Flow<List<BookEntity>> = bookDao.observeLibraryBooks(
-        searchQuery = searchQuery,
-        folderFilter = folderFilter,
-        shelfId = shelfId,
-        progressFilter = progressFilter,
-        languageFilter = languageFilter,
-        showHidden = showHidden,
-        sortOption = sortOption
-    )
+    ): Flow<List<BookEntity>> = bookDao
+        .observeLibraryBooks(
+            searchQuery = searchQuery,
+            folderFilter = folderFilter,
+            shelfId = shelfId,
+            progressFilter = progressFilter,
+            languageFilter = languageFilter,
+            showHidden = showHidden,
+            sortOption = sortOption
+        )
+        // SQLite has no natural sort, so "Book 10" lands before "Book 2". The DAO keeps its
+        // COLLATE NOCASE ordering (section 11.1: no query change) and the title/author
+        // orderings are redone here with the shared comparator. Date and recency sorts are
+        // left exactly as the query returned them.
+        .map { books ->
+            // Comparators are written out rather than built with compareBy(comparator) { }:
+            // that overload needs both of its type arguments or neither, so an explicit
+            // <BookEntity> silently picks the vararg overload and the selector stops
+            // resolving (8J3 build fix, second attempt).
+            when (sortOption) {
+                LibrarySortOption.TITLE -> books.sortedNaturallyBy { it.title }
+                LibrarySortOption.AUTHOR -> books.sortedWith(
+                    Comparator<BookEntity> { a, b ->
+                        val byAuthor = NaturalOrder.compare(a.author, b.author)
+                        if (byAuthor != 0) byAuthor else NaturalOrder.compare(a.title, b.title)
+                    }
+                )
+                // Direction matters: the two progress sorts differ only in it, and the
+                // tie-break on title is natural in both.
+                LibrarySortOption.PROGRESS_ASC -> books.sortedWith(
+                    Comparator<BookEntity> { a, b ->
+                        val byProgress = a.progressPercent.compareTo(b.progressPercent)
+                        if (byProgress != 0) byProgress else NaturalOrder.compare(a.title, b.title)
+                    }
+                )
+                LibrarySortOption.PROGRESS_DESC -> books.sortedWith(
+                    Comparator<BookEntity> { a, b ->
+                        val byProgress = b.progressPercent.compareTo(a.progressPercent)
+                        if (byProgress != 0) byProgress else NaturalOrder.compare(a.title, b.title)
+                    }
+                )
+                LibrarySortOption.RECENT, LibrarySortOption.DATE_ADDED -> books
+            }
+        }
 
     fun observeLibraryBooks(
         searchQuery: String,
@@ -80,6 +118,21 @@ class LibraryRepository(
     )
 
     fun observeBook(bookId: Long): Flow<BookEntity?> = bookDao.observeBookById(bookId)
+
+    /**
+     * Puts every book on a shelf back to "no shelf". Uses the DAO calls that already
+     * exist (read all, upsert), so no query, entity or schema changes.
+     *
+     * Without this, deleting a shelf left its books pointing at a row that no longer
+     * exists, which made them invisible in every shelf view.
+     */
+    suspend fun clearShelfAssignment(shelfId: Long): Int = withContext(Dispatchers.IO) {
+        val affected = bookDao.getAllBooksOnce().filter { it.shelfId == shelfId }
+        affected.forEach { book ->
+            bookDao.upsertBook(book.copy(shelfId = 0L))
+        }
+        affected.size
+    }
 
     suspend fun getBookById(bookId: Long): BookEntity? = bookDao.getBookById(bookId)
 
@@ -206,6 +259,26 @@ class LibraryRepository(
             progressPercent = pct,
             lastOpenedAt = syncedAt
         )
+    }
+
+    /**
+     * Where Paged mode was left, 0f..1f. Written on its own, not through
+     * [updateReadingProgress], because a page turn must not touch the chapter, the sentence,
+     * the scroll offset or the progress percentage.
+     */
+    suspend fun updatePagedRatio(bookId: Long, ratio: Float) = withContext(Dispatchers.IO) {
+        bookDao.updatePagedRatio(bookId, ratio.coerceIn(0f, 1f))
+    }
+
+    /**
+     * The chapter count as the reader counts it.
+     *
+     * Indexing can only read the package document, where a chapter split over four files counts
+     * as four; once a book has actually been parsed, the merged count is the true one and every
+     * "Ch 5 / 692" on the shelf should say 407.
+     */
+    suspend fun updateChapterCount(bookId: Long, chapterCount: Int) = withContext(Dispatchers.IO) {
+        bookDao.updateChapterCount(bookId, chapterCount.coerceAtLeast(1))
     }
 
     suspend fun updateBookShelf(bookId: Long, shelfId: Long) = withContext(Dispatchers.IO) {

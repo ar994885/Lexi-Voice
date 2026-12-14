@@ -30,6 +30,7 @@ import com.example.MainActivity
 import com.example.data.db.AudiobookEntity
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
+import com.example.tts.MediaSessionArbiter
 import com.example.tts.SleepTimerMode
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
@@ -83,8 +84,23 @@ object M4bPlayerStateHolder {
     var syncSegments: List<SyncAlignmentSegment> = emptyList()
         private set
 
-    fun setSyncSegments(segments: List<SyncAlignmentSegment>) {
+    /**
+     * The same segment list, observable, tagged with the book it belongs to.
+     *
+     * The plain property above is written by the service on a background thread and read
+     * by screens, which cannot see it change: an already-open player therefore kept the
+     * plain subtitle branch when timings arrived late. A `StateFlow` is what makes a late
+     * publication recompose. The book id travels with the list so a book switch can never
+     * leave the previous book's chapter and sentence indices in the new subtitle box —
+     * those indices are only meaningful inside one book.
+     */
+    private val _syncSegments =
+        MutableStateFlow(SyncSegmentsSnapshot(audiobookId = -1L, segments = emptyList()))
+    val syncSegmentsFlow: StateFlow<SyncSegmentsSnapshot> = _syncSegments.asStateFlow()
+
+    fun setSyncSegments(segments: List<SyncAlignmentSegment>, audiobookId: Long) {
         syncSegments = segments
+        _syncSegments.value = SyncSegmentsSnapshot(audiobookId = audiobookId, segments = segments)
     }
 
     fun updateState(transform: (M4bPlaybackState) -> M4bPlaybackState) {
@@ -92,7 +108,34 @@ object M4bPlayerStateHolder {
     }
 }
 
+/** One observable publication of the sync segments, fenced by the audiobook they belong to. */
+data class SyncSegmentsSnapshot(
+    val audiobookId: Long,
+    val segments: List<SyncAlignmentSegment>
+)
+
 class M4bPlaybackService : Service() {
+
+    /*
+     * ============================================================================
+     *  DO NOT REMOVE. HEADPHONE / BLUETOOTH MEDIA KEYS LIVE HERE TOO.
+     * ============================================================================
+     *  One phone, one set of media keys: Android sends them to exactly ONE active
+     *  MediaSession, the highest ranked one. This service and TtsPlaybackService
+     *  each own a session, so a session left active here takes the earphone button
+     *  away from the reader (or the other way round).
+     *
+     *  Rules, same as the TTS service:
+     *   1. handleIntent() is the only dispatcher for a key-down. Do not add a raw
+     *      ACTION_MEDIA_BUTTON block beside it.
+     *   2. Acquire the keys through MediaSessionArbiter.acquire(OWNER_AUDIOBOOK)
+     *      before setActive(true) and before publishing STATE_PLAYING.
+     *   3. Never publish STATE_PLAYING while paused; deactivate on stop/destroy.
+     *   4. Do not create a second session for a new feature - the mini player, the
+     *      overlay and the notification all reuse this one.
+     * ============================================================================
+     */
+
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var exoPlayer: ExoPlayer? = null
@@ -106,6 +149,7 @@ class M4bPlaybackService : Service() {
     private var sleepTimerMinutes: Int = 0
     private var lastSavedTick: Long = 0L
     private var wasPausedByUser: Boolean = false
+    private var loggedSessionActive: Boolean? = null
 
     private var loadedBookId: Long = -1L
     private var isPlaylistMode: Boolean = false
@@ -121,17 +165,32 @@ class M4bPlaybackService : Service() {
 
         mediaSession = MediaSessionCompat(this, "LexiVoiceM4bSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
-                override fun onPlay() = resumePlayback()
-                override fun onPause() = pausePlayback()
+                // The mirror of the TTS log: a press that reaches the audiobook while the
+                // reader is speaking is the bug, and this line says so out loud.
+                override fun onPlay() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onPlay from a key (ttsPlaying=${TtsStateHolder.state.value.isPlaying})")
+                    resumePlayback()
+                }
+
+                override fun onPause() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onPause from a key")
+                    pausePlayback()
+                }
                 override fun onSkipToNext() = jumpRelativeChapterAsync(1)
                 override fun onSkipToPrevious() = jumpRelativeChapterAsync(-1)
                 override fun onFastForward() = skipBy(30_000L)
                 override fun onRewind() = skipBy(-15_000L)
                 override fun onSeekTo(pos: Long) = seekToGlobal(pos)
-                override fun onStop() = stopAndDismiss()
+                override fun onStop() {
+                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onStop from a key")
+                    stopAndDismiss()
+                }
             })
-            isActive = true
+            // Not active until this player actually starts: see the block comment at the
+            // top of the class. Ownership is taken in updateMediaSessionAndNotification().
+            isActive = false
         }
+        MediaSessionArbiter.register(MediaSessionArbiter.OWNER_AUDIOBOOK) { mediaSession }
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -147,6 +206,9 @@ class M4bPlaybackService : Service() {
                         M4bPlayerStateHolder.updateState { it.copy(isPlaying = isPlaying) }
                         if (isPlaying) {
                             FloatingOverlayController.markActiveSource(UnifiedOverlaySource.AUDIOBOOK)
+                            // Same call as the TTS start: the bubble is started by playback,
+                            // not by a toggle hidden inside the reader's sheet (11A, bug 1).
+                            FloatingOverlayController.onPlaybackStarted(this@M4bPlaybackService)
                             acquireWakeLock()
                             startPositionPoller()
                         } else {
@@ -195,7 +257,11 @@ class M4bPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        MediaButtonReceiver.handleIntent(mediaSession, intent)
+        // One dispatcher for a key-down: the session callback below. Guarded because the
+        // library call has thrown from inside a broadcast before, and a key that cannot
+        // be routed must not take the player down.
+        runCatching { MediaButtonReceiver.handleIntent(mediaSession, intent) }
+            .onFailure { Log.w("M4bPlaybackService", "media key could not be handed to the session", it) }
         val action = intent?.action
         if (action != null && action != ACTION_STOP) {
             startForeground(NOTIFICATION_ID, buildNotification())
@@ -288,6 +354,9 @@ class M4bPlaybackService : Service() {
                 app.audiobookRepository.getAudiobookById(bookId)
             }
             if (entity == null) {
+                // Same clear on the degraded path: a start that finds no audiobook still
+                // must not leave the overlay flagged visible.
+                FloatingOverlayController.setVisible(this@M4bPlaybackService, false)
                 stopSelf()
                 return@launch
             }
@@ -381,7 +450,10 @@ class M4bPlaybackService : Service() {
                 (chapterFiles == playlistChapterFiles && resolvedChapters == playlistChapters)
             val singleM4bUnchanged = usePlaylist ||
                 (resolvedChapters == playlistChapters && totalDur == M4bPlayerStateHolder.state.value.durationMs)
-            val segsUnchanged = segments.size == M4bPlayerStateHolder.syncSegments.size
+            // Content, not count: a same-count metadata update (a re-exported chapter with
+            // paragraph IDs, say) has to reach the screen. Comparing sizes only kept the
+            // old list, which is why karaoke could stay off after a refresh.
+            val segsUnchanged = segments == M4bPlayerStateHolder.syncSegments
             val mediaSynced = if (usePlaylist) {
                 exoPlayer?.mediaItemCount == chapterFiles.size
             } else {
@@ -392,7 +464,7 @@ class M4bPlaybackService : Service() {
             }
         }
 
-        M4bPlayerStateHolder.setSyncSegments(segments)
+        M4bPlayerStateHolder.setSyncSegments(segments, entity.id)
         val previousFiles = playlistChapterFiles
         isPlaylistMode = usePlaylist
         playlistChapters = resolvedChapters
@@ -868,6 +940,11 @@ class M4bPlaybackService : Service() {
         // idle audiobook player claiming PLAYING and taking the headset button from
         // the TTS reader.
         runCatching { mediaSession.isActive = false }
+        MediaSessionArbiter.release(MediaSessionArbiter.OWNER_AUDIOBOOK)
+        // TtsPlaybackService has always cleared this on stop; the audiobook did not, so a
+        // stopped audiobook left cfg.isVisible true and the bubble service flagged visible
+        // with nothing playing (11C, bug 1).
+        FloatingOverlayController.setVisible(this, false)
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -875,6 +952,27 @@ class M4bPlaybackService : Service() {
 
     private fun updateMediaSessionAndNotification() {
         val st = M4bPlayerStateHolder.state.value
+        if (st.isPlaying) {
+            // Take the keys, then publish PLAYING. Recency and the playing state are both
+            // part of how Android ranks the two sessions.
+            MediaSessionArbiter.acquire(MediaSessionArbiter.OWNER_AUDIOBOOK)
+            if (!mediaSession.isActive &&
+                MediaSessionArbiter.mayActivate(MediaSessionArbiter.OWNER_AUDIOBOOK)
+            ) {
+                mediaSession.isActive = true
+            }
+        } else if (mediaSession.isActive && TtsStateHolder.state.value.isPlaying) {
+            // A paused audiobook must not sit on the media keys while the reader is
+            // speaking. Android keeps an active session in the button stack even when its
+            // published state is PAUSED, so leaving this one active is how a paused
+            // audiobook kept the earphone button after the handoff to TTS: the reader was
+            // playing, its session was active, and the key still went elsewhere.
+            //
+            // Only while TTS is actually playing: with both players paused, ownership is
+            // left exactly where it was, so the audiobook can still be resumed from the
+            // earphones in the direction that already worked.
+            mediaSession.isActive = false
+        }
         val stateCode = if (st.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
         val pbState = PlaybackStateCompat.Builder()
             .setActions(
@@ -891,6 +989,8 @@ class M4bPlaybackService : Service() {
             .setState(stateCode, st.currentPositionMs, st.playbackSpeed)
             .build()
         mediaSession.setPlaybackState(pbState)
+        // After the state is published, so the line matches what Android ranks on.
+        logSessionActiveOnce(st.isPlaying)
 
         val chapterName = st.chapters.getOrNull(st.currentChapterIndex)?.title ?: st.author
         val meta = MediaMetadataCompat.Builder()
@@ -902,6 +1002,18 @@ class M4bPlaybackService : Service() {
 
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    /** One line per transition, so the dump and the log can be read together. */
+    private fun logSessionActiveOnce(playing: Boolean) {
+        val active = mediaSession.isActive
+        if (loggedSessionActive == active) return
+        loggedSessionActive = active
+        Log.i(
+            MediaSessionArbiter.LOG_TAG,
+            "audiobook: session active=$active playing=$playing ttsPlaying=" +
+                "${TtsStateHolder.state.value.isPlaying} owner=${MediaSessionArbiter.currentOwner()}"
+        )
     }
 
     private fun buildNotification(): Notification {
@@ -977,6 +1089,8 @@ class M4bPlaybackService : Service() {
         bookObserverJob?.cancel()
         exoPlayer?.release()
         exoPlayer = null
+        runCatching { mediaSession.isActive = false }
+        MediaSessionArbiter.unregister(MediaSessionArbiter.OWNER_AUDIOBOOK)
         mediaSession.release()
         releaseWakeLock()
         serviceScope.cancel()

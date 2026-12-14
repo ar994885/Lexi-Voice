@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +58,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,6 +86,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -104,6 +109,52 @@ import com.example.tts.TtsSourceType
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
+
+// ---- speed / pitch on the docked bar (Phase 15.1) -------------------------------
+// Presets for the long-press cycle. Both lists stay inside the ranges the service
+// already clamps to (rate 0.5–3.0, pitch 0.5–2.0), so a long press can never send a
+// value the engine would silently drop.
+private val SPEED_PRESETS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+private val PITCH_PRESETS = listOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f)
+
+/** Next preset after [current], wrapping. A value that is not a preset starts at the first. */
+private fun nextPreset(current: Float, presets: List<Float>): Float {
+    val i = presets.indexOfFirst { kotlin.math.abs(it - current) < 0.01f }
+    return if (i < 0) presets.first() else presets[(i + 1) % presets.size]
+}
+
+/** "1.0" / "0.75" / "1.25" — two decimals at most, never a bare trailing dot. */
+private fun formatTtsValue(v: Float): String {
+    val s = String.format(Locale.US, "%.2f", v).trimEnd('0')
+    return if (s.endsWith('.')) s + "0" else s
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TtsValueChip(
+    label: String,
+    testTag: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
 
 @Composable
 fun TtsDockedBar(
@@ -138,35 +189,138 @@ fun TtsDockedBar(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onOpenControlsSheet() }
-                ) {
+                val barContext = LocalContext.current
+                val barApp = barContext.applicationContext as LexiVoiceApplication
+                val barPrefs = barApp.preferencesRepository
+                val barScope = rememberCoroutineScope()
+                var showSpeedPopup by remember { mutableStateOf(false) }
+                var showPitchPopup by remember { mutableStateOf(false) }
+
+                // Same write path as the controls sheet: the service action changes the
+                // engine now, the prefs write makes it survive leaving the reader. No new
+                // preference keys (Phase 15.1).
+                val writeRate: (Float) -> Unit = { rate ->
+                    TtsPlaybackService.sendAction(barContext, TtsPlaybackService.ACTION_SET_RATE) {
+                        putExtra(TtsPlaybackService.EXTRA_FLOAT, rate)
+                    }
+                    barScope.launch { barPrefs.updateTtsSettings { it.copy(speechRate = rate) } }
+                }
+                val writePitch: (Float) -> Unit = { pitch ->
+                    TtsPlaybackService.sendAction(barContext, TtsPlaybackService.ACTION_SET_PITCH) {
+                        putExtra(TtsPlaybackService.EXTRA_FLOAT, pitch)
+                    }
+                    barScope.launch { barPrefs.updateTtsSettings { it.copy(pitch = pitch) } }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = ttsState.chapterTitle.ifBlank { ttsState.bookTitle.ifBlank { "Ready to Speak" } },
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        // The title keeps the tap-through to the controls sheet; the chips
+                        // sit outside this so a chip press cannot also open the sheet.
+                        modifier = Modifier.clickable { onOpenControlsSheet() }
                     )
-                    Text(
-                        text = buildString {
-                            append(String.format(Locale.US, "%.1fx", ttsState.speechRate))
-                            if (ttsState.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
-                                append(" • Sleep: Ch End")
-                            } else if (ttsState.sleepTimerMode == SleepTimerMode.MINUTES) {
-                                val mins = (ttsState.sleepRemainingMs / 60000L) + 1
-                                append(" • Sleep: ${mins}m")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            TtsValueChip(
+                                label = formatTtsValue(ttsState.speechRate) + "×",
+                                testTag = "tts_speed_chip",
+                                onClick = { showSpeedPopup = true },
+                                onLongClick = { writeRate(nextPreset(ttsState.speechRate, SPEED_PRESETS)) }
+                            )
+                            DropdownMenu(
+                                expanded = showSpeedPopup,
+                                onDismissRequest = { showSpeedPopup = false }
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .width(220.dp)
+                                        .padding(horizontal = 12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Speech rate", style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = formatTtsValue(ttsState.speechRate) + "×",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Slider(
+                                        value = ttsState.speechRate,
+                                        onValueChange = { writeRate(it) },
+                                        valueRange = 0.5f..3.0f,
+                                        modifier = Modifier.testTag("tts_speed_slider")
+                                    )
+                                }
                             }
-                            if (ttsState.selectedLocaleTag.isNotBlank()) {
-                                append(" • ${ttsState.selectedLocaleTag}")
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box {
+                            TtsValueChip(
+                                label = "Pitch " + formatTtsValue(ttsState.pitch),
+                                testTag = "tts_pitch_chip",
+                                onClick = { showPitchPopup = true },
+                                onLongClick = { writePitch(nextPreset(ttsState.pitch, PITCH_PRESETS)) }
+                            )
+                            DropdownMenu(
+                                expanded = showPitchPopup,
+                                onDismissRequest = { showPitchPopup = false }
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .width(220.dp)
+                                        .padding(horizontal = 12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Voice pitch", style = MaterialTheme.typography.labelLarge)
+                                        Text(
+                                            text = formatTtsValue(ttsState.pitch),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Slider(
+                                        value = ttsState.pitch,
+                                        onValueChange = { writePitch(it) },
+                                        valueRange = 0.5f..2.0f,
+                                        // Not "tts_pitch_slider": the controls sheet already
+                                        // uses that tag for its own pitch slider, and renaming
+                                        // an existing tag is not allowed (Phase 15.1).
+                                        modifier = Modifier.testTag("tts_bar_pitch_slider")
+                                    )
+                                }
                             }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                        }
+                    }
+                    val caption = buildString {
+                        if (ttsState.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
+                            append("Sleep: Ch End")
+                        } else if (ttsState.sleepTimerMode == SleepTimerMode.MINUTES) {
+                            val mins = (ttsState.sleepRemainingMs / 60000L) + 1
+                            append("Sleep: ${mins}m")
+                        }
+                        if (ttsState.selectedLocaleTag.isNotBlank()) {
+                            if (isNotEmpty()) append(" • ")
+                            append(ttsState.selectedLocaleTag)
+                        }
+                    }
+                    if (caption.isNotEmpty()) {
+                        Text(
+                            text = caption,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 val ctx = LocalContext.current
@@ -230,7 +384,7 @@ fun TtsDockedBar(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Return to Reader Appearance Bar"
+                            contentDescription = "Stop and close TTS player"
                         )
                     }
                 }
@@ -257,7 +411,7 @@ fun TtsControlsModalSheet(
     var customMinutesInput by remember { mutableStateOf("20") }
     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
     val exportProgress by ExportStateHolder.state.collectAsStateWithLifecycle()
-    val canDrawOverlay = remember(overlayState.isVisible) {
+    val canDrawOverlay = remember(overlayState.userEnabled) {
         Settings.canDrawOverlays(context)
     }
 
@@ -417,9 +571,17 @@ fun TtsControlsModalSheet(
             // Step 1 -> Step 2 -> Step 3: Engine -> Language -> Voice Hierarchy
             Text("1. Speech Engine", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
-            val selectedEngineLabel = ttsState.availableEngines
+            // A switched-off engine is still named here — the reader chose it, and the
+            // Settings switch that turned it off lives elsewhere — but it is marked, so
+            // the label never claims a silenced engine is the one narrating.
+            val selectedEngine = ttsState.availableEngines
                 .firstOrNull { it.packageName == ttsState.selectedEnginePackage }
-                ?.label ?: ttsState.selectedEnginePackage.ifBlank { "System Default TTS Engine" }
+            val selectedEngineLabel = when {
+                selectedEngine == null ->
+                    ttsState.selectedEnginePackage.ifBlank { "System Default TTS Engine" }
+                !selectedEngine.isEnabled -> "${selectedEngine.label} (off)"
+                else -> selectedEngine.label
+            }
             OutlinedButton(
                 onClick = {
                     TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_INIT_ENGINES)
@@ -571,9 +733,21 @@ fun TtsControlsModalSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Two different jobs, kept apart (9.2, bug 3):
+                //  - the Settings switch decides whether the feature exists at all;
+                //  - this button hides it for now, and cannot contradict that switch.
+                // Before, this button flipped the same flag Settings owned, which is how a
+                // user could turn the feature on in Settings and still get nothing.
+                val hiddenForNow = overlayState.isTemporarilyHidden
                 Button(
                     onClick = {
-                        FloatingOverlayController.setVisible(context, !overlayState.isVisible)
+                        if (!overlayState.masterEnabled) {
+                            // Explicit user action in the surface that shows the bar, so
+                            // turning it on here is the same as turning it on in Settings.
+                            FloatingOverlayController.setVisible(context, true)
+                        } else {
+                            FloatingOverlayController.setTemporarilyHidden(!hiddenForNow)
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -581,7 +755,13 @@ fun TtsControlsModalSheet(
                 ) {
                     Icon(Icons.Default.PictureInPictureAlt, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text(if (overlayState.isVisible) "Hide Floating Bar" else "Show Floating Bar")
+                    Text(
+                        when {
+                            !overlayState.masterEnabled -> "Show Floating Bar"
+                            hiddenForNow -> "Show Floating Bar"
+                            else -> "Hide Floating Bar"
+                        }
+                    )
                 }
 
                 if (!canDrawOverlay) {
@@ -608,7 +788,10 @@ fun TtsControlsModalSheet(
             title = { Text("Select TTS Engine") },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(ttsState.availableEngines, key = { it.packageName }) { engine ->
+                    // Only engines that can narrate are offered here. Disabled ones stay
+                    // visible in Settings, where their switch lives, and out of voice
+                    // selection, which is the one place a silent engine would be a trap.
+                    items(ttsState.availableEngines.filter { it.isEnabled }, key = { it.packageName }) { engine ->
                         val selected = engine.packageName == ttsState.selectedEnginePackage
                         ListItem(
                             headlineContent = { Text(engine.label) },
@@ -768,9 +951,21 @@ fun InAppFloatingTtsPopup(
     onTapSentence: (FloatingOverlayState) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    if (!overlayState.isVisible) return
+    // The original precedence, restored: the system bubble is the player whenever Android
+    // lets it draw, and this popup is the fallback for a device without that permission.
+    // With the permission granted the bubble floats over LexiVoice too, so mounting this
+    // one as well would put two players on the screen.
     val context = LocalContext.current
     if (Settings.canDrawOverlays(context)) return
+    // Nothing to play means nothing to show: without this the popup mounted a placeholder
+    // card ("Open an EPUB or Audiobook to play") on every screen and sat on their headers
+    // (Phase 10, bug 2). A paused session still resolves to a source, so pausing keeps the
+    // popup; only a stop takes it away.
+    if (!overlayState.userEnabled) return
+    if (overlayState.activeSource == UnifiedOverlaySource.NONE) return
+    // One transport per screen: a screen drawing its own docked bar or full player holds
+    // this flag, and the fallback stays down while it does.
+    if (overlayState.playerSurfaceActive) return
 
     val resolvedColors = remember(overlayState.appearanceSettings) {
         OverlayStyleHelper.resolveColors(overlayState.appearanceSettings)
@@ -782,17 +977,42 @@ fun InAppFloatingTtsPopup(
     val primaryTextColor = Color(resolvedColors.primaryTextArgb)
     val secondaryIconColor = Color(resolvedColors.secondaryIconArgb)
 
-    var offsetX by remember { mutableFloatStateOf(24f) }
-    var offsetY by remember { mutableFloatStateOf(140f) }
-    var bubbleOffsetX by remember { mutableFloatStateOf(24f) }
-    var bubbleOffsetY by remember { mutableFloatStateOf(220f) }
+    // Seeded from the controller, not from a constant: the position outlives this
+    // composition, so leaving the screen and coming back puts the popup where it was left.
+    // The offsets are measured from the top-left of the screen, the way the original popup
+    // placed itself (24, 140), and not from a bottom-end anchor — an anchored popup lands on
+    // top of the docked mini bar, which is the one place it must never start.
+    // A position saved in landscape can be off-screen in portrait, so it is clamped to the
+    // current bounds on the way in.
+    val screenCfg = LocalConfiguration.current
+    val screenDensity = LocalDensity.current
+    val maxOffsetX = with(screenDensity) { (screenCfg.screenWidthDp * 0.9f).dp.toPx() }
+    val maxOffsetY = with(screenDensity) { (screenCfg.screenHeightDp * 0.85f).dp.toPx() }
+    fun clampX(value: Float) = value.coerceIn(0f, maxOffsetX)
+    fun clampY(value: Float) = value.coerceIn(0f, maxOffsetY)
+    var offsetX by remember {
+        mutableFloatStateOf(clampX(FloatingOverlayController.popupOffset(false).first))
+    }
+    var offsetY by remember {
+        mutableFloatStateOf(clampY(FloatingOverlayController.popupOffset(false).second))
+    }
+    var bubbleOffsetX by remember {
+        mutableFloatStateOf(clampX(FloatingOverlayController.popupOffset(true).first))
+    }
+    var bubbleOffsetY by remember {
+        mutableFloatStateOf(clampY(FloatingOverlayController.popupOffset(true).second))
+    }
 
     if (overlayState.isTemporarilyHidden) {
         Box(
             modifier = modifier
                 .offset { IntOffset(bubbleOffsetX.roundToInt(), bubbleOffsetY.roundToInt()) }
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragEnd = {
+                            FloatingOverlayController.setPopupOffset(bubbleOffsetX, bubbleOffsetY, true)
+                        }
+                    ) { change, dragAmount ->
                         change.consume()
                         bubbleOffsetX += dragAmount.x
                         bubbleOffsetY += dragAmount.y
@@ -826,7 +1046,11 @@ fun InAppFloatingTtsPopup(
             modifier = modifier
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
+                    detectDragGestures(
+                        onDragEnd = {
+                            FloatingOverlayController.setPopupOffset(offsetX, offsetY, false)
+                        }
+                    ) { change, dragAmount ->
                         change.consume()
                         offsetX += dragAmount.x
                         offsetY += dragAmount.y
@@ -892,6 +1116,30 @@ fun InAppFloatingTtsPopup(
                                 contentDescription = "Close overlay",
                                 tint = secondaryIconColor,
                                 modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    // The overlay permission is what lets the bubble leave the app. Without
+                    // it setVisibleInternal used to do nothing at all, so the feature failed
+                    // silently (Phase 11A, bug 1). One prompt, where the player is.
+                    if (!Settings.canDrawOverlays(context)) {
+                        TextButton(
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                runCatching { context.startActivity(intent) }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("floating_popup_allow_overlay_button")
+                        ) {
+                            Text(
+                                text = "Allow the bubble over other apps",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = secondaryIconColor
                             )
                         }
                     }

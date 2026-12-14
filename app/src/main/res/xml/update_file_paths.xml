@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="updates/" />
+    <!-- Cast snapshots, so the character sheet can share one without copying it. -->
+    <files-path name="character_casts" path="character_casts/" />
+    <!-- A copy of the book made for the share sheet; cleared by the system with the cache. -->
+    <cache-path name="shared_books" path="share/" />
 </paths>

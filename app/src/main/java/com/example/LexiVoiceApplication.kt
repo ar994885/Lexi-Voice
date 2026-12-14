@@ -15,12 +15,62 @@ import com.example.data.db.LexiDatabase
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.repo.AudiobookRepository
 import com.example.data.repo.BackupSyncRepository
+import com.example.data.repo.CharacterVoiceRepository
 import com.example.data.repo.LibraryRepository
 import com.example.data.repo.PronunciationRepository
+import com.example.epub.ChapterIndexMigrator
 import com.example.library.FolderSyncWorker
 import com.example.overlay.FloatingOverlayController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderFactory {
+
+    /**
+     * Work that must outlive the screen that started it. Today that is the edited-book
+     * export: it used to run in the screen's own `rememberCoroutineScope`, so navigating
+     * away cancelled it mid-write — a partial file, no record, and nothing said.
+     *
+     * Main.immediate because the jobs write Compose state as they progress; the actual
+     * file work inside them switches to IO itself.
+     */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /**
+     * How many of this app's Activities are started right now.
+     *
+     * The overlay's "am I in front?" flag used to be driven by MainActivity's own lifecycle.
+     * ExportChaptersActivity is a second Activity: when it comes forward MainActivity gets
+     * ON_STOP, the flag went false while the user was still inside LexiVoice, and the system
+     * bubble was drawn over the wizard (Phase 13, bug 2). Counting here makes it a process
+     * fact, and any Activity added later inherits it as long as it calls [activityStarted]
+     * and [activityStopped].
+     */
+    private var startedActivities: Int = 0
+
+    @Synchronized
+    fun activityStarted() {
+        startedActivities++
+        FloatingOverlayController.setAppActive(true)
+    }
+
+    @Synchronized
+    fun activityStopped() {
+        startedActivities = (startedActivities - 1).coerceAtLeast(0)
+        if (startedActivities == 0) FloatingOverlayController.setAppActive(false)
+    }
+
+    /**
+     * The edited-book export in flight, if any. Held here rather than in the wizard
+     * because the wizard's own flag dies with its composition: without this, leaving the
+     * screen mid-export and coming back let a second export start into the same
+     * destination.
+     */
+    @Volatile
+    var editedBookExportJob: Job? = null
 
     val database: LexiDatabase by lazy { LexiDatabase.getInstance(this) }
     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }
@@ -51,6 +101,21 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         PronunciationRepository(
             dao = database.pronunciationRuleDao(),
             onDataChanged = { backupSyncRepository.scheduleAutoMirror() }
+        )
+    }
+
+    /**
+     * The per-book cast and the per-chapter speaker scripts. Offline only: the engine that
+     * fills them is plain Kotlin, and every voice it assigns comes from an engine already
+     * installed on the phone.
+     */
+    val characterVoiceRepository: CharacterVoiceRepository by lazy {
+        CharacterVoiceRepository(
+            dao = database.characterVoiceDao(),
+            context = this,
+            // A whole-book save is one transaction; without the database it could only be
+            // a sequence of writes that a failure part-way would leave half-done.
+            database = database
         )
     }
 
@@ -97,6 +162,28 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         runCatching {
             FolderSyncWorker.schedulePeriodic(this)
         }
+        // One-time, and only once: chapters are now one entry per real chapter instead of one per
+        // spine document, so every stored chapter index — reading position, bookmarks, cast
+        // scripts, audiobook sync maps — has to be translated before a book is opened again.
+        // It records a version when it finishes, so every later start is a single preference read.
+        appScope.launch {
+            runCatching {
+                val report = ChapterIndexMigrator(
+                    context = this@LexiVoiceApplication,
+                    database = database,
+                    preferencesRepository = preferencesRepository,
+                    audiobookRepository = audiobookRepository
+                ).migrateIfNeeded()
+                Log.i(
+                    TAG,
+                    "chapter index migration: ${report.booksMigrated} migrated, " +
+                        "${report.booksSkipped} already current, " +
+                        "${report.booksUnreadable} unreadable, " +
+                        "${report.audiobooksRemapped} sync maps remapped, " +
+                        "${report.audiobooksUnlinked} audiobooks unlinked"
+                )
+            }.onFailure { Log.w(TAG, "chapter index migration failed", it) }
+        }
     }
 
     private fun createNotificationChannels() {
@@ -142,18 +229,34 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
                 setShowBadge(false)
             }
 
+            // A whole-book character scan is long enough that it has to survive the
+            // reader leaving the app, so it runs as a foreground service and reports
+            // here. LOW: visible with a progress bar, silent.
+            val castScanChannel = NotificationChannel(
+                CHANNEL_CHARACTER_SCAN,
+                getString(R.string.notification_channel_cast_scan),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Progress of the whole-book character analysis"
+                setShowBadge(false)
+            }
+
             manager.createNotificationChannel(ttsChannel)
             manager.createNotificationChannel(exportChannel)
             manager.createNotificationChannel(m4bChannel)
             manager.createNotificationChannel(overlayChannel)
+            manager.createNotificationChannel(castScanChannel)
         }
     }
 
     companion object {
+        private const val TAG = "LexiVoiceApp"
+
         const val CHANNEL_TTS_PLAYBACK = "lexivoice_tts_playback"
         const val CHANNEL_AUDIO_EXPORT = "lexivoice_audio_export"
         const val CHANNEL_M4B_PLAYBACK = "lexivoice_m4b_playback"
         const val CHANNEL_OVERLAY = "lexivoice_overlay"
+        const val CHANNEL_CHARACTER_SCAN = "lexivoice_character_scan"
     }
 }
 

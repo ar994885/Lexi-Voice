@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
@@ -20,6 +21,7 @@ import com.example.data.db.AudiobookDao
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.FolderDao
 import com.example.data.prefs.PreferencesRepository
+import com.example.util.sortedNaturallyBy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -33,6 +35,43 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
+
+/**
+ * MediaStore directories that hold music and system sounds rather than audiobooks.
+ * The scan groups every .mp3 by folder, so without this the Music directory becomes
+ * an audiobook and shows up in Studio's "continue" rows.
+ */
+private val MUSIC_DIRECTORIES = listOf(
+    "Music/",
+    "Ringtones/",
+    "Alarms/",
+    "Notifications/",
+    "Podcasts/"
+)
+
+private val MUSIC_DIRECTORY_NAMES = listOf("music", "ringtones", "alarms", "notifications", "podcasts")
+
+/**
+ * True when a folder key points into a MediaStore music or system-sound directory.
+ *
+ * Auto-discovered folders are keyed `folder://content://…/tree/primary%3AMusic%2FAlbum`,
+ * which decodes to `…/tree/primary:Music/Album` — the separator before the name is a
+ * colon, not a slash, so matching only "/music/" missed every SAF folder. Direct paths
+ * (`/storage/emulated/0/Music/Album`) use slashes. Both forms are handled, including a
+ * bare `…/Music` or `…:Music` with no subfolder.
+ */
+fun isUnderMusicDirectory(folderKey: String): Boolean {
+    val decoded = runCatching { Uri.decode(folderKey) }
+        .getOrDefault(folderKey)
+        .lowercase(Locale.ROOT)
+        .replace('\\', '/')
+    return MUSIC_DIRECTORY_NAMES.any { name ->
+        decoded.contains("/$name/") ||
+            decoded.contains(":$name/") ||
+            decoded.endsWith("/$name") ||
+            decoded.endsWith(":$name")
+    }
+}
 
 class AudiobookRepository(
     private val context: Context,
@@ -266,6 +305,28 @@ class AudiobookRepository(
                     audiobookDao.deleteAudiobook(item.id)
                 }
             }
+
+            // Rows the old scan created for music and system-sound folders. Removed here
+            // rather than only hidden in one screen, so Listen and Studio agree — and
+            // kept when the user pointed at that folder on purpose, or it is an export
+            // target, because those are deliberate.
+            fun matchesAny(folderKey: String, keys: List<String>): Boolean {
+                val row = runCatching { Uri.decode(folderKey) }.getOrDefault(folderKey)
+                    .lowercase(Locale.ROOT)
+                return keys.any { key ->
+                    val decoded = runCatching { Uri.decode(key) }.getOrDefault(key)
+                        .lowercase(Locale.ROOT)
+                    decoded.isNotBlank() && (row == decoded || row.startsWith(decoded))
+                }
+            }
+
+            val deliberate = watched.map { it.uriOrPath } + exportFolderUris
+            for (item in allExisting) {
+                if (!item.isFolderAudiobook) continue
+                if (!isUnderMusicDirectory(item.folderUri ?: item.fileUri)) continue
+                if (matchesAny(item.fileUri.removePrefix("folder://"), deliberate)) continue
+                audiobookDao.deleteAudiobook(item.id)
+            }
         }
 
         // Collapse rows that describe the same file. MediaStore discovery and the
@@ -391,11 +452,20 @@ class AudiobookRepository(
         fromAudioCollection: Boolean,
         out: MutableList<MediaStoreAudioCandidate>
     ) {
-        val projection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.SIZE
-        )
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.RELATIVE_PATH
+            )
+        } else {
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE
+            )
+        }
         val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR " +
             "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
         val selectionArgs = arrayOf("%.m4b", "%.mp3")
@@ -407,11 +477,21 @@ class AudiobookRepository(
                     val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                     val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
                     while (cursor.moveToNext()) {
                         val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
                         val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
                         val lower = name.lowercase(Locale.ROOT)
                         if (!lower.endsWith(".m4b") && !lower.endsWith(".mp3")) continue
+                        // Music, ringtones and alarm sounds are audio files too, and the
+                        // scan groups every .mp3 by its folder — which turned the user's
+                        // Music directory into an audiobook. Skip those directories.
+                        if (relIdx >= 0) {
+                            val relative = cursor.getString(relIdx).orEmpty()
+                            if (MUSIC_DIRECTORIES.any { relative.startsWith(it, ignoreCase = true) }) {
+                                continue
+                            }
+                        }
                         val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else -1L
                         out.add(
                             MediaStoreAudioCandidate(
@@ -431,7 +511,7 @@ class AudiobookRepository(
      * unreadable volume, missing permission, provider error — returns false so the
      * row survives.
      */
-    private fun isFolderProvablyGone(folderKey: String): Boolean {
+    fun isFolderProvablyGone(folderKey: String): Boolean {
         if (!folderKey.startsWith("folder://")) return false
         val target = folderKey.removePrefix("folder://")
 
@@ -648,7 +728,7 @@ class AudiobookRepository(
         mp3Files: List<File>,
         existingSync: BookSyncMap?
     ): BookSyncMap {
-        val sorted = mp3Files.sortedBy { it.name.lowercase() }
+        val sorted = mp3Files.sortedNaturallyBy { it.name }
         val existingByName = existingSync?.chapters.orEmpty().associateBy { it.fileName }
         var detectedAlbum = existingSync?.bookTitle.orEmpty()
         var detectedArtist = existingSync?.author.orEmpty()
@@ -691,7 +771,7 @@ class AudiobookRepository(
         mp3Docs: List<Triple<String, String, Uri>>,
         existingSync: BookSyncMap?
     ): BookSyncMap {
-        val sorted = mp3Docs.sortedBy { it.second.lowercase() }
+        val sorted = mp3Docs.sortedNaturallyBy { it.second }
         val existingByName = existingSync?.chapters.orEmpty().associateBy { it.fileName }
         var detectedAlbum = existingSync?.bookTitle.orEmpty()
         var detectedArtist = existingSync?.author.orEmpty()
@@ -1040,6 +1120,173 @@ class AudiobookRepository(
      * when the same name is copied twice: `sync_map (1).json`, `sync_map_1.json`,
      * `sync_map-2.json`.
      */
+    /** What [remapSyncMapsForBook] did, so the caller can log or report it. */
+    data class SyncRemapOutcome(val remapped: Int = 0, val unlinked: Int = 0)
+
+    /**
+     * Rewrites the chapter indices of every sync map that belongs to an audiobook exported from
+     * [bookFileKey], then rebuilds the flattened timeline the player actually reads.
+     *
+     * Only the JSON changes: the MP3/M4B files are untouched. An audiobook whose maps cannot be
+     * read, or whose chapters cannot be mapped, is **unlinked** rather than left pointing at a
+     * chapter that moved — the player then asks to re-link instead of jumping to the wrong place.
+     */
+    suspend fun remapSyncMapsForBook(
+        bookFileKey: String,
+        remapChapter: suspend (oldChapterIndex: Int) -> Int?,
+        remapSentence: suspend (oldChapterIndex: Int, oldSentenceIndex: Int, text: String) -> Int
+    ): SyncRemapOutcome = withContext(Dispatchers.IO) {
+        var remapped = 0
+        var unlinked = 0
+        val linked = runCatching { audiobookDao.getAllAudiobooksOnce() }
+            .getOrDefault(emptyList())
+            .filter { it.sourceEpubKey == bookFileKey }
+        for (audiobook in linked) {
+            val ok = runCatching { remapOneAudiobook(audiobook, remapChapter, remapSentence) }
+                .getOrDefault(false)
+            if (ok) {
+                remapped++
+            } else {
+                audiobookDao.clearSourceEpubLink(audiobook.id)
+                unlinked++
+            }
+        }
+        SyncRemapOutcome(remapped = remapped, unlinked = unlinked)
+    }
+
+    /**
+     * Remaps one audiobook's maps in place, then rewrites the consolidated map and the timeline.
+     *
+     * Every map in the folder is rewritten, not just `sync_map.json`: the folder scan merges all
+     * of them by chapter index, so a stale duplicate left behind would merge the old numbering
+     * straight back in.
+     */
+    private suspend fun remapOneAudiobook(
+        audiobook: AudiobookEntity,
+        remapChapter: suspend (oldChapterIndex: Int) -> Int?,
+        remapSentence: suspend (oldChapterIndex: Int, oldSentenceIndex: Int, text: String) -> Int
+    ): Boolean {
+        val folder = audiobook.folderUri?.takeIf { it.isNotBlank() } ?: return false
+        var unmapped = false
+
+        suspend fun remap(map: BookSyncMap): BookSyncMap {
+            val chapters = map.chapters.map { chapter ->
+                val newIndex = remapChapter(chapter.chapterIndex)
+                if (newIndex == null) {
+                    unmapped = true
+                    chapter
+                } else {
+                    chapter.copy(
+                        chapterIndex = newIndex,
+                        sentences = chapter.sentences.map { sentence ->
+                            sentence.copy(
+                                sentenceIndex = remapSentence(
+                                    chapter.chapterIndex,
+                                    sentence.sentenceIndex,
+                                    sentence.text
+                                )
+                            )
+                        }
+                    )
+                }
+            }
+            return map.copy(chapters = chapters.sortedBy { it.chapterIndex })
+        }
+
+        // Decode and remap everything first, so a map that cannot be remapped leaves the folder
+        // exactly as it was instead of half-written.
+        val targets = mutableListOf<Pair<Any, BookSyncMap>>()
+        if (audiobook.isDirectPath) {
+            val dir = File(folder)
+            if (!dir.isDirectory) return false
+            val files = (dir.listFiles() ?: emptyArray()).filter { it.isFile && isSyncMapFileName(it.name) }
+            if (files.isEmpty()) return false
+            for (file in files) {
+                val map = runCatching { SyncAlignmentSerializer.decodeBookSyncMap(file.readText()) }
+                    .getOrNull() ?: return false
+                targets += file to remap(map)
+            }
+        } else {
+            val dirUri = Uri.parse(folder)
+            val uris = listSyncMapUris(dirUri)
+            if (uris.isEmpty()) return false
+            for (uri in uris) {
+                val map = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                        SyncAlignmentSerializer.decodeBookSyncMap(reader.readText())
+                    }
+                }.getOrNull() ?: return false
+                targets += uri to remap(map)
+            }
+        }
+        if (unmapped || targets.isEmpty()) return false
+
+        for ((target, map) in targets) {
+            if (target is File) {
+                writeConsolidatedSyncMapToFile(target, map)
+            } else if (target is Uri) {
+                writeSyncMapToDocument(target, map)
+            }
+        }
+
+        val consolidated = SyncMapMerger.merge(targets.map { it.second }) ?: return false
+        if (consolidated.chapters.isEmpty()) return false
+        if (audiobook.isDirectPath) {
+            writeConsolidatedSyncMapToFile(File(folder, SYNC_MAP_FILE_NAME), consolidated)
+        } else {
+            writeConsolidatedSyncMapToDocument(Uri.parse(folder), consolidated)
+        }
+        writeFlattenedSyncFor(audiobook, consolidated)
+        return true
+    }
+
+    /** Rebuilds the local timeline file the player reads, from the remapped map. */
+    private fun writeFlattenedSyncFor(audiobook: AudiobookEntity, map: BookSyncMap) {
+        val flattened = SyncAlignmentSerializer.flattenToTimeline(map)
+        if (flattened.segments.isEmpty()) return
+        val target = audiobook.syncJsonPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?: File(
+                File(context.filesDir, "sync").apply { mkdirs() },
+                "${sha256("folder://${audiobook.folderUri}")}.json"
+            )
+        target.parentFile?.mkdirs()
+        SyncAlignmentSerializer.saveSegments(target, flattened.segments)
+    }
+
+    /** Overwrites an existing sync map document, keeping its name. */
+    private fun writeSyncMapToDocument(documentUri: Uri, map: BookSyncMap) {
+        runCatching {
+            val json = SyncAlignmentSerializer.encodeBookSyncMap(map)
+            context.contentResolver.openOutputStream(documentUri, "wt")?.use { out ->
+                out.write(json.toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+            }
+        }
+    }
+
+    /** Every `sync_map*.json` directly inside a tree-backed folder. */
+    private fun listSyncMapUris(dirUri: Uri): List<Uri> = runCatching {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            dirUri, DocumentsContract.getDocumentId(dirUri)
+        )
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        )
+        val found = mutableListOf<Uri>()
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(nameIdx) ?: continue
+                if (!isSyncMapFileName(name)) continue
+                val id = cursor.getString(idIdx) ?: continue
+                found += DocumentsContract.buildDocumentUriUsingTree(dirUri, id)
+            }
+        }
+        found
+    }.getOrDefault(emptyList())
+
     private fun isSyncMapFileName(name: String): Boolean {
         val n = name.trim().lowercase(Locale.ROOT)
         return n.startsWith("sync_map") && n.endsWith(".json")

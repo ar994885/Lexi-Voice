@@ -1,11 +1,9 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -39,11 +37,26 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.withFrameNanos
+import com.example.audiobook.ReadAlongBlock
+import com.example.audiobook.ReadAlongBlockSplitter
+import com.example.audiobook.ReadAlongGlowSource
+import com.example.audiobook.ReadAlongWordMapper
+import com.example.audiobook.SubtitleSentence
+import com.example.audiobook.WordTiming
+import com.example.audiobook.SubtitleWindowCache
+import com.example.audiobook.WordTimingEstimator
+import com.example.ui.components.KaraokeLine
+import com.example.ui.components.rememberReducedMotion
+import com.example.ui.components.rememberWordAccentColor
+import com.example.ui.components.rememberSubtitleLineMeasure
+import com.example.ui.components.wordGlowSpanStyle
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Bedtime
@@ -66,6 +79,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -77,11 +91,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -91,12 +107,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -114,6 +137,8 @@ import com.example.audiobook.SyncReconciler
 import com.example.data.prefs.ReaderSettings
 import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
+import com.example.epub.continuationHrefs
+import com.example.epub.ReaderParagraph
 import com.example.overlay.FloatingOverlayController
 import com.example.tts.SleepTimerMode
 import kotlinx.coroutines.Dispatchers
@@ -128,9 +153,17 @@ fun M4bPlayerScreen(
     audiobookId: Long,
     onBack: () -> Unit,
     forceReadAlongTrigger: Long = 0L,
+    onOpenBookDetails: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+
+    // The audiobook player is the whole screen; the floating bubble has nothing to add and
+    // would only cover the artwork.
+    DisposableEffect(Unit) {
+        FloatingOverlayController.setPlayerSurface("audiobook_player", true)
+        onDispose { FloatingOverlayController.setPlayerSurface("audiobook_player", false) }
+    }
     val app = context.applicationContext as LexiVoiceApplication
     val playerState by M4bPlayerStateHolder.state.collectAsStateWithLifecycle()
     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
@@ -144,6 +177,10 @@ fun M4bPlayerScreen(
     var showSleepDialog by remember { mutableStateOf(false) }
     var showSkipIntervalDialog by remember { mutableStateOf(false) }
     var readAlongEnabled by remember { mutableStateOf(true) }
+    // The book this audiobook was generated from, when there is one (8.9 "Book details").
+    // Resolved from the sync key rather than passed in, so the entry point works however
+    // the player was opened — row, notification, deep link.
+    var linkedBookId by remember { mutableStateOf<Long?>(null) }
     var epubChapters by remember { mutableStateOf<List<EpubChapterSummary>>(emptyList()) }
     var loadedWebPayload by remember { mutableStateOf<EpubParser.WebChapterPayload?>(null) }
     var isSeeking by remember { mutableStateOf(false) }
@@ -157,6 +194,17 @@ fun M4bPlayerScreen(
     LaunchedEffect(forceReadAlongTrigger) {
         if (forceReadAlongTrigger > 0L) {
             readAlongEnabled = true
+        }
+    }
+
+    LaunchedEffect(playerState.sourceEpubKey) {
+        val key = playerState.sourceEpubKey
+        linkedBookId = if (key.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching { app.libraryRepository.getBookByFileKey(key)?.id }.getOrNull()
+            }
         }
     }
 
@@ -211,7 +259,10 @@ fun M4bPlayerScreen(
                     isDirectPath = playerState.sourceEpubIsDirect,
                     chapterIndex = targetCh.index,
                     chapterHref = targetCh.href,
-                    chapterTitle = targetCh.title
+                    chapterTitle = targetCh.title,
+                    // The read-along text must cover the whole chapter, or the subtitle box
+                    // goes blank half-way through a split one.
+                    continuationHrefs = targetCh.continuationHrefs
                 )
             }
             loadedWebPayload = payload
@@ -226,17 +277,30 @@ fun M4bPlayerScreen(
     val rawChPosMs = (playerState.currentPositionMs - chStartMs).coerceIn(0L, chDurMs)
     val displayChPosMs = if (isSeeking) seekSliderPos.toLong().coerceIn(0L, chDurMs) else rawChPosMs
 
-    // The chapter's spoken segments, in spoken order.
-    val chapterSyncSegments = remember(
-        loadedWebPayload?.chapterIndex,
-        playerState.activeSyncChapterIndex
-    ) {
-        val payload = loadedWebPayload
-        if (payload == null || payload.chapterIndex != playerState.activeSyncChapterIndex) {
-            emptyList()
+    // The book's segments, observed rather than polled, and fenced by audiobook id.
+    //
+    // The service publishes this list when it finishes loading it, which can be long after
+    // the player is on screen. A plain property could not be seen changing, so an
+    // already-open player kept the plain subtitle branch when timings arrived late. The id
+    // that travels with the list means a book switch can never leave the previous book's
+    // chapter and sentence indices in the new subtitle box.
+    val segmentsSnapshot by M4bPlayerStateHolder.syncSegmentsFlow.collectAsStateWithLifecycle()
+    val bookSyncSegments = remember(segmentsSnapshot, playerState.audiobookId) {
+        if (segmentsSnapshot.audiobookId == playerState.audiobookId) {
+            segmentsSnapshot.segments
         } else {
-            M4bPlayerStateHolder.syncSegments.filter { it.chapterIndex == payload.chapterIndex }
+            emptyList()
         }
+    }
+
+    // The chapter's spoken segments, in spoken order.
+    //
+    // Derived from the active sync chapter and this book's segments only. It used to be
+    // gated on the linked EPUB payload, which is not what karaoke needs: the EPUB is for
+    // the read-along, and a book whose EPUB is absent (or not yet loaded) was stuck on the
+    // plain paragraph branch even though its sentence timings were perfectly usable.
+    val chapterSyncSegments = remember(bookSyncSegments, playerState.activeSyncChapterIndex) {
+        bookSyncSegments.filter { it.chapterIndex == playerState.activeSyncChapterIndex }
     }
 
     // Map each spoken segment onto the sentence the parser produces now. Computed
@@ -293,6 +357,134 @@ fun M4bPlayerScreen(
         paraText?.takeIf { it.isNotBlank() } ?: playerState.activeSyncText.trim()
     }
 
+    // The spoken sentence inside the live subtitle box, with its word timings.
+    //
+    // Computed once per sentence, not per frame: the word timeline is a few dozen longs
+    // and rebuilding it on every position tick would allocate for no reason. Old files
+    // carry no word offsets at all, and WordTimingEstimator computes the same estimate
+    // from the sentence's own duration, so karaoke works on every book already exported.
+    val activeKaraokeSegment = remember(chapterSyncSegments, playerState.activeSyncSentenceIndex) {
+        chapterSyncSegments.firstOrNull { it.sentenceIndex == playerState.activeSyncSentenceIndex }
+    }
+    val karaokeTimings = remember(activeKaraokeSegment) {
+        activeKaraokeSegment?.let {
+            WordTimingEstimator.timingsFor(
+                text = it.text,
+                startMs = it.startMs,
+                endMs = it.endMs,
+                storedOffsets = it.wordOffsetsMs
+            )
+        }.orEmpty()
+    }
+
+    // The timed sentence Synced Read-Along can paint a word from.
+    //
+    // Segment → reconciled parser sentence, validated against the paragraph text it will
+    // be drawn in. If any hop fails the source is null: the paragraph highlight stays and
+    // no word is painted, because a wrong word is worse than no word. The raw sync
+    // sentence index is never used as a parser index, and no word is ever found by
+    // searching the paragraph for its text.
+    val readAlongGlowSource: ReadAlongGlowSource? = remember(
+        chapterSyncSegments,
+        segmentToSentence,
+        activeKaraokeSegment,
+        karaokeTimings,
+        loadedWebPayload?.paragraphs,
+        playerState.activeSyncSentenceIndex
+    ) {
+        val payload = loadedWebPayload ?: return@remember null
+        val active = activeKaraokeSegment ?: return@remember null
+        if (karaokeTimings.isEmpty()) return@remember null
+        val segmentPos = chapterSyncSegments.indexOfFirst { it.sentenceIndex == active.sentenceIndex }
+        if (segmentPos < 0) return@remember null
+        val parserPos = segmentToSentence.getOrNull(segmentPos) ?: return@remember null
+        if (parserPos < 0) return@remember null
+        val sentence = payload.sentences.getOrNull(parserPos) ?: return@remember null
+        val paragraph = payload.paragraphs.getOrNull(sentence.paragraphIndex) ?: return@remember null
+        if (sentence.startInParagraph < 0) return@remember null
+        if (sentence.endInParagraph > paragraph.text.length) return@remember null
+        if (paragraph.text.substring(sentence.startInParagraph, sentence.endInParagraph) != sentence.text) {
+            return@remember null
+        }
+        ReadAlongGlowSource(
+            paragraphIndex = sentence.paragraphIndex,
+            sentenceStartInParagraph = sentence.startInParagraph,
+            sentenceText = sentence.text,
+            timings = karaokeTimings
+        )
+    }
+
+    // What the box shows when there is no window to draw: the paragraph text when the
+    // reconciled EPUB has it, otherwise the spoken sentence itself. The box must not
+    // disappear just because the linked EPUB is missing.
+    val subtitleFallbackText = remember(liveSubtitleText, activeKaraokeSegment) {
+        liveSubtitleText.ifBlank { activeKaraokeSegment?.text?.trim().orEmpty() }
+    }
+
+    // The paragraph the spoken sentence belongs to, as the box needs it: whole sentences in
+    // reading order, each with the identity its timings are keyed by.
+    //
+    // Stored paragraph id first (written by the exporter). When a book predates it, the
+    // reconciled EPUB paragraph is the trusted fallback: the neighbouring sentences come
+    // from there, while the spoken sentence keeps the segment's own text and identity so
+    // its word offsets still land. With neither, the box shows the active sentence alone —
+    // never the whole chapter dressed up as one paragraph.
+    val subtitleSentences = remember(
+        chapterSyncSegments,
+        activeKaraokeSegment,
+        activeHighlightIdx,
+        activeParagraphIdx,
+        loadedWebPayload?.paragraphs
+    ) {
+        val active = activeKaraokeSegment ?: return@remember emptyList()
+        val paragraphId = active.paragraphIndex
+        if (paragraphId >= 0) {
+            chapterSyncSegments
+                .filter { it.paragraphIndex == paragraphId }
+                .sortedBy { it.sentenceIndex }
+                .map { SubtitleSentence(it.sentenceIndex, it.text) }
+        } else {
+            val para = loadedWebPayload?.paragraphs?.getOrNull(activeParagraphIdx)
+            if (para == null || para.sentences.isEmpty()) {
+                listOf(SubtitleSentence(active.sentenceIndex, active.text))
+            } else {
+                val before = para.sentences
+                    .filter { it.globalIndex < activeHighlightIdx }
+                    .map { SubtitleSentence(it.globalIndex, it.text) }
+                val after = para.sentences
+                    .filter { it.globalIndex > activeHighlightIdx }
+                    .map { SubtitleSentence(it.globalIndex, it.text) }
+                before + SubtitleSentence(active.sentenceIndex, active.text) + after
+            }
+        }
+    }
+
+    // The paragraph the window is built inside. Read every frame; it never re-measures.
+    val subtitleParagraphId = activeKaraokeSegment?.paragraphIndex ?: activeParagraphIdx
+
+    // A clock that runs between position polls, so a word lights on its real onset
+    // rather than on the next tick of the poller. It re-anchors on every poll and on
+    // every speed change, and it stops dead when playback pauses.
+    val karaokeClockMs by produceState(
+        initialValue = playerState.currentPositionMs,
+        playerState.currentPositionMs,
+        playerState.isPlaying,
+        playerState.playbackSpeed
+    ) {
+        value = playerState.currentPositionMs
+        if (!playerState.isPlaying) return@produceState
+        var base = playerState.currentPositionMs
+        var lastFrame = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                val elapsedNs = now - lastFrame
+                lastFrame = now
+                base += ((elapsedNs / 1_000_000L) * playerState.playbackSpeed).toLong()
+                value = base
+            }
+        }
+    }
+
     Scaffold(
         modifier = modifier,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -331,27 +523,46 @@ fun M4bPlayerScreen(
                         val totalDur = playerState.durationMs.coerceAtLeast(1L)
                         val bookElapsed = playerState.currentPositionMs.coerceIn(0L, totalDur)
                         val bookLeft = (totalDur - bookElapsed).coerceAtLeast(0L)
+                        // Two lines instead of one 40-character line: at fontScale 1.3 the
+                        // single line was already ellipsising on a 360 dp phone.
                         Text(
-                            text = "Book: ${formatDuration(bookElapsed)} / ${formatDuration(totalDur)} • ${formatDuration(bookLeft)} left",
+                            text = "Book: ${formatDuration(bookElapsed)} / ${formatDuration(totalDur)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("m4b_whole_book_progress_label")
                         )
+                        Text(
+                            text = "${formatDuration(bookLeft)} left",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("m4b_whole_book_left_label")
+                        )
                     }
                 },
                 actions = {
+                    // Per-session hide, like the reader sheet's button: the Settings switch
+                    // owns whether the feature exists, this owns whether it is showing now
+                    // (9.2, bug 3). Reading it off `userEnabled` would leave the icon
+                    // saying "Hide" while the bubble was already hidden.
+                    val overlayHiddenForNow = overlayState.isTemporarilyHidden
                     IconButton(
                         onClick = {
-                            FloatingOverlayController.setVisible(context, !overlayState.isVisible)
+                            if (!overlayState.masterEnabled) {
+                                FloatingOverlayController.setVisible(context, true)
+                            } else {
+                                FloatingOverlayController.setTemporarilyHidden(!overlayHiddenForNow)
+                            }
                         },
                         modifier = Modifier.testTag("m4b_floating_popup_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.PictureInPictureAlt,
-                            contentDescription = if (overlayState.isVisible) "Hide Floating Overlay" else "Show Floating Overlay",
-                            tint = if (overlayState.isVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            contentDescription = if (overlayHiddenForNow) "Show Floating Overlay" else "Hide Floating Overlay",
+                            tint = if (overlayHiddenForNow) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary
                         )
                     }
                     if (playerState.hasSyncedEpub) {
@@ -413,7 +624,11 @@ fun M4bPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = formatDuration(displayChPosMs),
+                            // Elapsed and percent together: the time tells you where you
+                            // are in the chapter, the percentage tells you how much of it
+                            // is left without doing the subtraction.
+                            text = formatDuration(displayChPosMs) + " · " +
+                                ((displayChPosMs.toFloat() / chDurMs.coerceAtLeast(1L).toFloat()) * 100).toInt() + "%",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("m4b_chapter_elapsed_label")
@@ -549,6 +764,26 @@ fun M4bPlayerScreen(
                             )
                         }
                     }
+                    val bookId = linkedBookId
+                    if (bookId != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            TextButton(
+                                onClick = { onOpenBookDetails(bookId) },
+                                modifier = Modifier.testTag("m4b_book_details_button")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.MenuBook,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Book details")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -565,6 +800,10 @@ fun M4bPlayerScreen(
                         payload = payload,
                         playerState = playerState,
                         activeParagraphIndex = activeParagraphIdx,
+                        glowSource = readAlongGlowSource,
+                        // The same clock the Cover View uses; read inside the active
+                        // paragraph only, so a word tick does not recompose the list.
+                        clock = { karaokeClockMs },
                         onSeekToParagraph = { paraIndex ->
                             val targetPara = payload.paragraphs.getOrNull(paraIndex) ?: return@LyricReadAlongView
                             val targetSentenceIdx = targetPara.sentences.firstOrNull()?.globalIndex ?: 0
@@ -643,7 +882,7 @@ fun M4bPlayerScreen(
                         }
                     }
 
-                    if (liveSubtitleText.isNotBlank()) {
+                    if (subtitleFallbackText.isNotBlank() || subtitleSentences.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -652,23 +891,26 @@ fun M4bPlayerScreen(
                                 .fillMaxWidth()
                                 .testTag("m4b_live_subtitle_box")
                         ) {
-                            AnimatedContent(
-                                targetState = liveSubtitleText,
-                                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                                label = "live_subtitle_crossfade"
-                            ) { currentLine ->
-                                Text(
-                                    text = currentLine,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 5,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp)
-                                )
-                            }
+                            // The box keeps its bounds, corner radius, background, 14 dp
+                            // insets and five-line cap. What changed is inside it: a fitted
+                            // paragraph window is drawn, the spoken sentence carries the
+                            // karaoke glow, and its neighbours are plain text. The window is
+                            // measured against this exact content width, so what fits is what
+                            // is drawn — and the box wraps to its content as it always has,
+                            // with no fixed height and no per-word layout change.
+                            LiveSubtitleContent(
+                                sentences = subtitleSentences,
+                                paragraphIndex = subtitleParagraphId,
+                                chapterIndex = playerState.activeSyncChapterIndex,
+                                activeSentenceIndex = activeKaraokeSegment?.sentenceIndex ?: -1,
+                                timings = karaokeTimings,
+                                // Read inside the child, so a word tick recomposes the
+                                // subtitle and nothing else on the screen.
+                                clock = { karaokeClockMs },
+                                isPlaying = playerState.isPlaying,
+                                fallbackText = subtitleFallbackText,
+                                maxLines = SubtitleBoxMaxLines
+                            )
                         }
                     }
 
@@ -1102,10 +1344,21 @@ private fun LyricReadAlongView(
     payload: EpubParser.WebChapterPayload,
     playerState: M4bPlaybackState,
     activeParagraphIndex: Int,
+    glowSource: ReadAlongGlowSource?,
+    clock: () -> Long,
     onSeekToParagraph: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
+    // One word accent for the whole list: the same amber the subtitle box uses, which the
+    // theme already picks from the system setting — deeper on light, brighter on dark. The
+    // letters carry it and the shadow is only the halo, so the spoken word stays visible on
+    // dense body text where a shadow alone barely reads.
+    val reducedMotion = rememberReducedMotion()
+    val wordAccent = rememberWordAccentColor()
+    val glowStyle = remember(wordAccent, reducedMotion) {
+        wordGlowSpanStyle(glowColor = wordAccent, reducedMotion = reducedMotion, color = wordAccent)
+    }
     var selectedPreviewParaIndex by remember(payload.chapterIndex) { mutableStateOf<Int?>(null) }
     var isUserDragging by remember { mutableStateOf(false) }
     var lastUserInteractionMs by remember { mutableLongStateOf(0L) }
@@ -1173,26 +1426,13 @@ private fun LyricReadAlongView(
                         }
                         .testTag("m4b_lyric_paragraph_$idx")
                 ) {
-                    Text(
-                        text = para.text,
-                        fontSize = when {
-                            isActive -> 19.sp
-                            para.isHeading -> 17.sp
-                            else -> 16.sp
-                        },
-                        lineHeight = if (isActive) 29.sp else 25.sp,
-                        fontWeight = when {
-                            isActive || para.isHeading -> FontWeight.SemiBold
-                            else -> FontWeight.Normal
-                        },
-                        color = when {
-                            isActive || isPreviewSelected -> MaterialTheme.colorScheme.onSurface
-                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
-                        },
-                        modifier = Modifier.padding(
-                            horizontal = if (isActive || isPreviewSelected) 14.dp else 6.dp,
-                            vertical = if (isActive || isPreviewSelected) 12.dp else 6.dp
-                        )
+                    ReadAlongParagraphBody(
+                        paragraph = para,
+                        isActive = isActive,
+                        isPreviewSelected = isPreviewSelected,
+                        glowSource = glowSource,
+                        clock = clock,
+                        glowStyle = glowStyle
                     )
                 }
             }
@@ -1212,14 +1452,21 @@ private fun LyricReadAlongView(
                     .padding(start = 16.dp, bottom = 16.dp)
                     .widthIn(max = 220.dp)
             ) {
-                Text(
-                    text = "Ch ${playerState.currentChapterIndex + 1} • $currentChTitle",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    // The number gets its own line so a long title is not squeezed by it.
+                    Text(
+                        text = "Chapter ${playerState.currentChapterIndex + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = currentChTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -1289,4 +1536,189 @@ private fun resolveParagraphStartMs(
     val fraction = targetSentenceIdx.toFloat() / totalSentences.toFloat()
     val chDur = (rangeEnd - rangeStart).coerceAtLeast(0L)
     return rangeStart + (chDur * fraction).toLong()
+}
+
+/**
+ * The subtitle box's line cap. It is the cap the box has always had: the paragraph window
+ * and the karaoke words are fitted inside it, never allowed to grow it.
+ */
+private const val SubtitleBoxMaxLines = 5
+
+/**
+ * The subtitle box's contents, in its own composable so the word clock only invalidates
+ * this scope.
+ *
+ * The clock is passed as a lambda and read here: a plain `Long` parameter would be read
+ * while composing the whole player screen, and a player that recomposed 60 times a second
+ * to move one highlight is a cost the box must not add.
+ *
+ * The window is chosen against this exact content width, measured with the same style and
+ * measurer the text is drawn with, and cached so a word tick inside a window measures
+ * nothing.
+ */
+@Composable
+private fun LiveSubtitleContent(
+    sentences: List<SubtitleSentence>,
+    paragraphIndex: Int,
+    chapterIndex: Int,
+    activeSentenceIndex: Int,
+    timings: List<WordTiming>,
+    clock: () -> Long,
+    isPlaying: Boolean,
+    fallbackText: String,
+    maxLines: Int
+) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(14.dp)
+    ) {
+        val contentWidthPx = constraints.maxWidth
+        val measureLines = rememberSubtitleLineMeasure(contentWidthPx)
+        val windowCache = remember { SubtitleWindowCache() }
+        val clockMs = clock()
+        val currentWord = remember(timings, clockMs) {
+            WordTimingEstimator.wordAt(timings, clockMs)
+        }
+        val window = if (sentences.isEmpty()) {
+            null
+        } else {
+            windowCache.window(
+                key = listOf(chapterIndex, paragraphIndex, contentWidthPx, maxLines, sentences),
+                paragraphIndex = paragraphIndex,
+                sentences = sentences,
+                activeSentenceIndex = activeSentenceIndex,
+                maxLines = maxLines,
+                activeWordCharStart = currentWord?.charStart,
+                measureLines = measureLines
+            )
+        }
+        KaraokeLine(
+            window = window,
+            fallbackText = fallbackText,
+            activeTimings = timings,
+            clockMs = clockMs,
+            isPlaying = isPlaying,
+            modifier = Modifier.fillMaxWidth(),
+            maxLines = maxLines
+        )
+    }
+}
+
+/**
+ * One Synced Read-Along paragraph, drawn as measured blocks.
+ *
+ * A paragraph taller than the screen cannot be read while it scrolls, so it is drawn as
+ * blocks of at most [ReadAlongBlockSplitter.MAX_BLOCK_LINES] rendered lines. The blocks are
+ * views of the same paragraph — same identity, same text, same style, same padding — and
+ * they are recalculated when the text, the available width or the typography changes, never
+ * on a word tick.
+ *
+ * Only the active paragraph reads the clock and carries a word glow; every other paragraph
+ * is plain text, exactly as before. When the spoken word cannot be mapped with certainty
+ * the paragraph keeps its highlight and no word is painted.
+ */
+@Composable
+private fun ReadAlongParagraphBody(
+    paragraph: ReaderParagraph,
+    isActive: Boolean,
+    isPreviewSelected: Boolean,
+    glowSource: ReadAlongGlowSource?,
+    clock: () -> Long,
+    glowStyle: SpanStyle
+) {
+    // The paragraph's own typography, merged onto the ambient style the same way a Text()
+    // with fontSize/lineHeight/weight/color parameters does, so nothing about the text
+    // changes when it is drawn in blocks.
+    val baseStyle = LocalTextStyle.current
+    val textStyle = baseStyle.copy(
+        fontSize = when {
+            isActive -> 19.sp
+            paragraph.isHeading -> 17.sp
+            else -> 16.sp
+        },
+        lineHeight = if (isActive) 29.sp else 25.sp,
+        fontWeight = when {
+            isActive || paragraph.isHeading -> FontWeight.SemiBold
+            else -> FontWeight.Normal
+        },
+        color = when {
+            isActive || isPreviewSelected -> MaterialTheme.colorScheme.onSurface
+            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+        }
+    )
+
+    val glowRange = if (isActive && glowSource != null && glowSource.paragraphIndex == paragraph.index) {
+        ReadAlongWordMapper.wordRange(
+            paragraphText = paragraph.text,
+            sentenceStartInParagraph = glowSource.sentenceStartInParagraph,
+            sentenceText = glowSource.sentenceText,
+            timings = glowSource.timings,
+            clockMs = clock()
+        )
+    } else {
+        null
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = if (isActive || isPreviewSelected) 14.dp else 6.dp,
+                vertical = if (isActive || isPreviewSelected) 12.dp else 6.dp
+            )
+    ) {
+        val contentWidthPx = constraints.maxWidth
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val measureLines = remember(measurer, textStyle, contentWidthPx, density) {
+            { candidate: String ->
+                if (candidate.isEmpty()) {
+                    0
+                } else {
+                    measurer.measure(
+                        text = AnnotatedString(candidate),
+                        style = textStyle,
+                        constraints = Constraints(maxWidth = contentWidthPx.coerceAtLeast(1)),
+                        maxLines = Int.MAX_VALUE
+                    ).lineCount
+                }
+            }
+        }
+        val blocks = remember(paragraph.text, measureLines, textStyle) {
+            ReadAlongBlockSplitter.split(
+                paragraphIndex = paragraph.index,
+                text = paragraph.text,
+                measureLines = measureLines
+            )
+        }
+        Column {
+            blocks.forEach { block ->
+                Text(
+                    text = readAlongAnnotatedText(block, glowRange, glowStyle),
+                    style = textStyle
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One block as drawable text, with the spoken word accented where it falls inside this
+ * block. A word that crosses a block boundary is accented in both blocks, because the
+ * range is clipped to the block rather than dropped.
+ */
+private fun readAlongAnnotatedText(
+    block: ReadAlongBlock,
+    glowRange: IntRange?,
+    glowStyle: SpanStyle
+): AnnotatedString {
+    if (glowRange == null) return AnnotatedString(block.text)
+    val from = maxOf(glowRange.first, block.charStart)
+    val to = minOf(glowRange.last + 1, block.charEnd)
+    if (to <= from) return AnnotatedString(block.text)
+    return buildAnnotatedString {
+        append(block.text)
+        addStyle(glowStyle, from - block.charStart, to - block.charStart)
+    }
 }

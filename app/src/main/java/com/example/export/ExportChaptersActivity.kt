@@ -11,9 +11,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import com.example.ui.components.InAppFloatingTtsPopup
+import com.example.overlay.FloatingOverlayController
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,7 +23,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,10 +46,11 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -56,16 +62,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +78,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,22 +92,46 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.documentfile.provider.DocumentFile
-import coil.compose.AsyncImage
-import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.compose.AsyncImage
 import com.example.LexiVoiceApplication
 import com.example.data.prefs.SavedExportFolder
 import com.example.epub.EpubParser
+import com.example.epub.allHrefs
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
+import com.example.ui.components.ChapterTitleDialog
 import com.example.ui.theme.LexiVoiceTheme
+import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class ExportChaptersActivity : ComponentActivity() {
+
+    // Counted with MainActivity so the overlay knows LexiVoice is still in front while this
+    // wizard is open; without it MainActivity's ON_STOP made the flag false and the system
+    // bubble drew over this screen (Phase 13, bug 2).
+    private var foregroundCounted = false
+
+    override fun onStart() {
+        super.onStart()
+        if (!foregroundCounted) {
+            foregroundCounted = true
+            (application as LexiVoiceApplication).activityStarted()
+        }
+    }
+
+    override fun onStop() {
+        if (foregroundCounted) {
+            foregroundCounted = false
+            (application as LexiVoiceApplication).activityStopped()
+        }
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -116,15 +146,26 @@ class ExportChaptersActivity : ComponentActivity() {
 
         setContent {
             LexiVoiceTheme {
-                ExportChaptersScreen(
-                    sourceTitle = bookTitle,
-                    sourceAuthor = bookAuthor,
-                    fileKey = fileKey,
-                    isDirectPath = isDirectPath,
-                    coverPath = coverPath,
-                    scratchpadText = scratchpadText,
-                    onBack = { finish() }
-                )
+                // This is a separate Activity, so nothing mounted in the main NavHost can
+                // draw here — which used to make this the one screen with no way to pause
+                // playback (Phase 11A, bug 3). It hosts the same popup component, reading
+                // the same controller state, so there is still exactly one player.
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ExportChaptersScreen(
+                        sourceTitle = bookTitle,
+                        sourceAuthor = bookAuthor,
+                        fileKey = fileKey,
+                        isDirectPath = isDirectPath,
+                        coverPath = coverPath,
+                        scratchpadText = scratchpadText,
+                        onBack = { finish() }
+                    )
+                    val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
+                    InAppFloatingTtsPopup(
+                        overlayState = overlayState,
+                        onTapSentence = { /* the reader is the jump target; this wizard is not */ }
+                    )
+                }
             }
         }
     }
@@ -166,7 +207,7 @@ class ExportChaptersActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ExportChaptersScreen(
     sourceTitle: String,
@@ -192,23 +233,27 @@ private fun ExportChaptersScreen(
     var rangeAnchorPos by remember { mutableIntStateOf(-1) }
     var selectionVersion by remember { mutableIntStateOf(0) }
     var editingChapterPos by remember { mutableIntStateOf(-1) }
-    var editChapterDraft by remember { mutableStateOf("") }
-    var showOutputSheet by remember { mutableStateOf(false) }
-    var showTtsExportWarningDialog by remember { mutableStateOf(false) }
+    // The title the rename dialog opens with. The dialog owns the draft while it is
+    // open, so nothing writes this during editing.
+    var editChapterInitialTitle by remember { mutableStateOf("") }
+    // S12 is a numbered workflow, so the state is the step, not a sheet flag.
+    // 2 = chapters, 4 = output & details, 5 = review. 1 and 3 arrive in 5C.
+    var step by rememberSaveable { mutableIntStateOf(1) }
+    var showVoicePicker by remember { mutableStateOf(false) }
 
     // Advanced M4B Audiobook & Folder state
-    var selectedFolderUri by remember { mutableStateOf("") }
-    var selectedFolderName by remember { mutableStateOf("") }
-    var combineM4b by remember { mutableStateOf(false) }
-    var keepMp3s by remember { mutableStateOf(true) }
-    var syncWithEpub by remember { mutableStateOf(fileKey.isNotBlank()) }
-    var m4bTitle by remember { mutableStateOf(sourceTitle) }
-    var m4bAuthor by remember { mutableStateOf(sourceAuthor) }
-    var m4bAlbum by remember { mutableStateOf(sourceTitle) }
-    var m4bNarrator by remember { mutableStateOf("LexiVoice TTS") }
-    var m4bYear by remember { mutableStateOf("2026") }
-    var m4bGenre by remember { mutableStateOf("Audiobook") }
-    var m4bIncludeCover by remember { mutableStateOf(true) }
+    var selectedFolderUri by rememberSaveable { mutableStateOf("") }
+    var selectedFolderName by rememberSaveable { mutableStateOf("") }
+    var combineM4b by rememberSaveable { mutableStateOf(false) }
+    var keepMp3s by rememberSaveable { mutableStateOf(true) }
+    var syncWithEpub by rememberSaveable { mutableStateOf(fileKey.isNotBlank()) }
+    var metaTitle by rememberSaveable { mutableStateOf(sourceTitle) }
+    var metaAuthor by rememberSaveable { mutableStateOf(sourceAuthor) }
+    var metaAlbum by rememberSaveable { mutableStateOf(sourceTitle) }
+    var metaNarrator by rememberSaveable { mutableStateOf("LexiVoice TTS") }
+    var metaYear by rememberSaveable { mutableStateOf("2026") }
+    var metaGenre by rememberSaveable { mutableStateOf("Audiobook") }
+    var includeCoverArt by rememberSaveable { mutableStateOf(true) }
     var customCoverUri by remember { mutableStateOf<String?>(null) }
 
     val pickCoverLauncher = rememberLauncherForActivityResult(
@@ -216,7 +261,7 @@ private fun ExportChaptersScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             customCoverUri = uri.toString()
-            m4bIncludeCover = true
+            includeCoverArt = true
         }
     }
 
@@ -252,6 +297,7 @@ private fun ExportChaptersScreen(
                         originalTitle = ch.title,
                         exportTitle = ch.title,
                         href = ch.href,
+                        hrefs = ch.allHrefs,
                         wordCount = ch.wordCount,
                         estimatedMinutes = ch.estimatedMinutes,
                         isSelected = true
@@ -317,10 +363,59 @@ private fun ExportChaptersScreen(
             onEditChapterName = { pos ->
                 if (pos in chapters.indices) {
                     editingChapterPos = pos
-                    editChapterDraft = chapters[pos].exportTitle
+                    editChapterInitialTitle = chapters[pos].exportTitle
                 }
             }
         )
+    }
+
+
+    fun launchExportNow() {
+        val chosen = chapters.filter { it.isSelected }
+        if (chosen.isEmpty() || selectedFolderUri.isBlank()) return
+        val config = ExportBatchConfig(
+            sourceTitle = sourceTitle,
+            bookFileKey = fileKey,
+            isDirectPath = isDirectPath,
+            coverPath = coverPath,
+            outputTreeUri = selectedFolderUri,
+            outputFolderName = selectedFolderName.ifBlank { "Export Folder" },
+            chapters = chosen.map {
+                ExportChapterRequest(
+                    index = it.index,
+                    originalTitle = it.originalTitle,
+                    exportTitle = it.exportTitle,
+                    href = it.href,
+                    hrefs = it.hrefs,
+                    wordCount = it.wordCount,
+                    estimatedMinutes = it.estimatedMinutes,
+                    plainTextOverride = it.plainTextOverride
+                )
+            },
+            m4aMetadata = M4aMetadataConfig(
+                enabled = combineM4b,
+                keepMp3Files = keepMp3s,
+                syncWithEpub = syncWithEpub,
+                title = metaTitle,
+                author = metaAuthor,
+                album = metaAlbum,
+                narrator = metaNarrator,
+                year = metaYear,
+                genre = metaGenre,
+                includeCover = includeCoverArt,
+                coverOverrideUri = customCoverUri
+            ),
+            enginePackage = ttsState.selectedEnginePackage,
+            voiceName = ttsState.selectedVoiceName,
+            localeTag = ttsState.selectedLocaleTag,
+            speechRate = ttsState.speechRate,
+            pitch = ttsState.pitch,
+            // The same switch the reader uses, so one toggle governs both. Chapters with no
+            // saved script export in the single voice above, exactly as before.
+            multiVoiceEnabled = ttsState.multiVoiceEnabled
+        )
+        AudioExportService.startExport(context, config)
+        step = 1
     }
 
     Scaffold(
@@ -336,16 +431,16 @@ private fun ExportChaptersScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Export Audio Chapters",
+                            text = "Create audiobook",
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = sourceTitle,
+                            text = "Step 1 of 4 · Choose chapters · $sourceTitle",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -377,10 +472,34 @@ private fun ExportChaptersScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)",
+                                    text = buildString {
+                                        if (exportProgress.isPaused) append("Paused · ")
+                                        append("Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)")
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (exportProgress.isPaused) {
+                                        AudioExportService.resumeExport(context)
+                                    } else {
+                                        AudioExportService.pauseExport(context)
+                                    }
+                                },
+                                modifier = Modifier.testTag("export_pause_button")
+                            ) {
+                                Icon(
+                                    if (exportProgress.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    contentDescription = if (exportProgress.isPaused) {
+                                        "Resume export"
+                                    } else {
+                                        "Pause export"
+                                    }
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (exportProgress.isPaused) "Resume" else "Pause")
                             }
                             TextButton(
                                 onClick = { AudioExportService.cancelExport(context) },
@@ -440,30 +559,31 @@ private fun ExportChaptersScreen(
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(
-                                    text = "$selectedCount of ${chapters.size} selected",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Est. ~$selectedMinutes min audio",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        // Column, not a SpaceBetween Row: at font scale 2.0 the Row left the
+                        // button a sliver of width and it collapsed to one character per line
+                        // (8J, bug 4).
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "$selectedCount of ${chapters.size} selected",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Est. ~$selectedMinutes min audio",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
                             Button(
-                                onClick = { showOutputSheet = true },
+                                onClick = { step = 2 },
                                 enabled = selectedCount > 0 && !isLoading,
-                                modifier = Modifier.testTag("export_choose_output_button")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("export_choose_output_button")
                             ) {
                                 Icon(Icons.Default.AudioFile, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Output & Export")
+                                Text("Next: Choose a voice", maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -482,10 +602,13 @@ private fun ExportChaptersScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Row(
+                    // FlowRow, not Row: Select all / Deselect all / Select a range do not fit
+                    // one line at font scale 2.0, and overflowing pushed the row below out
+                    // from under the toolbar (8J, bug 8).
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         OutlinedButton(
                             onClick = {
@@ -520,7 +643,7 @@ private fun ExportChaptersScreen(
                                 rangeSelectMode = !rangeSelectMode
                                 rangeAnchorPos = -1
                             },
-                            label = { Text("Range") },
+                            label = { Text("Select a range") },
                             leadingIcon = {
                                 Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
@@ -532,15 +655,50 @@ private fun ExportChaptersScreen(
                         )
                     }
 
+                    // FlowRow: "Deselect first 4" and "Over 12 hours of audio" do not fit
+                    // one line at font scale 2.0, and a plain Row clipped the second one
+                    // (9.3, bug 6).
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                // Front matter is not reliably identifiable from titles, so
+                                // this is the plan's fallback: deselect the first four.
+                                chapters.forEachIndexed { pos, chapter ->
+                                    if (pos < 4 && chapter.isSelected) {
+                                        chapters[pos] = chapter.copy(isSelected = false)
+                                    }
+                                }
+                                selectionVersion++
+                            },
+                            modifier = Modifier.testTag("deselect_front_matter_button")
+                        ) {
+                            Text("Deselect first 4", style = MaterialTheme.typography.labelMedium)
+                        }
+                        if (selectedMinutes > 720) {
+                            Text(
+                                text = "Over 12 hours of audio",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("long_export_warning")
+                            )
+                        }
+                    }
+
                     Text(
                         text = if (rangeSelectMode) {
                             if (rangeAnchorPos >= 0) {
-                                "Anchor set at Chapter ${rangeAnchorPos + 1} — tap ending chapter to select range"
+                                "Start at Chapter ${rangeAnchorPos + 1} — tap the last chapter in the range"
                             } else {
-                                "Shift/Range Select ON: tap start chapter, scroll, then tap end chapter"
+                                "Select a range is on: tap the first chapter, scroll, then tap the last"
                             }
                         } else {
-                            "Tip: Long-press any chapter and drag up/down to multi-select continuously"
+                            "Tip: press and hold a chapter, then drag to select several."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (rangeSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -558,8 +716,11 @@ private fun ExportChaptersScreen(
             } else {
                 // Genuine RecyclerView with DragSelectTouchListener (OnItemTouchListener)
                 AndroidView(
+                    // weight, not fillMaxSize: inside this Column the list must take what the
+                    // toolbar left, not the whole screen height (9.3, bug 6).
                     modifier = Modifier
-                        .fillMaxSize()
+                        .weight(1f)
+                        .fillMaxWidth()
                         .testTag("export_chapters_recyclerview"),
                     factory = { ctx ->
                         RecyclerView(ctx).apply {
@@ -595,52 +756,300 @@ private fun ExportChaptersScreen(
     }
 
     if (editingChapterPos in chapters.indices) {
-        AlertDialog(
-            onDismissRequest = { editingChapterPos = -1 },
-            title = { Text("Edit Chapter Export Title") },
-            text = {
-                OutlinedTextField(
-                    value = editChapterDraft,
-                    onValueChange = { editChapterDraft = it },
-                    label = { Text("Chapter Title (MP3 & M4B TOC)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val trimmed = editChapterDraft.trim()
-                    if (trimmed.isNotEmpty() && editingChapterPos in chapters.indices) {
-                        chapters[editingChapterPos] = chapters[editingChapterPos].copy(exportTitle = trimmed)
-                        selectionVersion++
-                    }
-                    editingChapterPos = -1
-                }) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingChapterPos = -1 }) {
-                    Text("Cancel")
-                }
+        // Shared with Build from audio files (S14 step 2): both rename the same field,
+        // so both use the same dialog. Wording, blank-title rule and Save/Cancel are
+        // unchanged from the inline copy this replaced.
+        ChapterTitleDialog(
+            initialValue = editChapterInitialTitle,
+            onDismiss = { editingChapterPos = -1 },
+            onSave = { trimmed ->
+                chapters[editingChapterPos] = chapters[editingChapterPos].copy(exportTitle = trimmed)
+                selectionVersion++
             }
         )
     }
 
-    if (showOutputSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showOutputSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Step 4 of 4 — Review & create (8.12).
+    if (step == 4) {
+        val chosen = chapters.filter { it.isSelected }
+        val minutes = chosen.sumOf { it.estimatedMinutes }
+        // Three formats, three real sizes: keeping the MP3s alongside the M4B writes
+        // both, so the estimate has to add them up.
+        val perMinuteMb = when {
+            combineM4b && keepMp3s -> 1.20
+            combineM4b -> 0.48
+            else -> 0.72
+        }
+        val sizeMb = minutes * perMinuteMb
+        val sizeLabel = if (sizeMb >= 1024) {
+            String.format(Locale.US, "%.1f GB", sizeMb / 1024)
+        } else {
+            String.format(Locale.US, "%.0f MB", sizeMb)
+        }
+        val formatLabel = if (combineM4b) {
+            if (keepMp3s) "MP3 chapters + chaptered M4B" else "Chaptered M4B"
+        } else {
+            "MP3 chapters"
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            // These step screens are siblings of the Scaffold, not its content, so they
+            // cover the app bar and start at y=0. The inset the bar would have paid is
+            // paid here instead (8J, bug 2).
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
             ) {
+                StepHeaderBar(
+                    step = 4,
+                    title = "Review & create",
+                    onBack = { step = 3 },
+                    modifier = Modifier.padding(top = 12.dp)
+                )
                 Text(
-                    text = "Output Folder & Audiobook Settings",
+                    text = "Review & create",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Spacer(Modifier.height(12.dp))
+
+                ReviewRow("Book", sourceTitle)
+                ReviewRow(
+                    "Chapters",
+                    "${chosen.size} of ${chapters.size} selected · ~$minutes min"
+                )
+                ReviewRow("Format", formatLabel)
+                ReviewRow("Save to", selectedFolderName.ifBlank { "Not chosen" })
+                ReviewRow("Details", "$metaTitle · $metaAuthor · $metaNarrator")
+                ReviewRow(
+                    "Cover",
+                    when {
+                        !includeCoverArt -> "None"
+                        customCoverUri != null -> "Chosen image"
+                        else -> "The book's cover"
+                    }
+                )
+                ReviewRow(
+                    "Estimated size",
+                    "~$sizeLabel · ${chosen.size} chapters · $minutes min"
+                )
+
+                Spacer(Modifier.height(16.dp))
+
+                if (ttsState.isPlaying) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("review_tts_warning")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Read aloud is playing. Exporting at the same time can degrade the audio.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            TextButton(
+                                onClick = {
+                                    TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_PAUSE)
+                                },
+                                modifier = Modifier.testTag("review_pause_tts_button")
+                            ) {
+                                Text("Pause read aloud first")
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                Button(
+                    onClick = { launchExportNow() },
+                    enabled = chosen.isNotEmpty() && selectedFolderUri.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("start_batch_export_button")
+                ) {
+                    Text("Start export")
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { step = 3 },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Back to edit")
+                }
+            }
+        }
+    }
+
+    // Step 2 of 4 — Choose a voice (8.12). Engine, language and voice open the app's own
+    // picker sheet, so the heading is true; speed and pitch are edited inline.
+    if (step == 2) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            // These step screens are siblings of the Scaffold, not its content, so they
+            // cover the app bar and start at y=0. The inset the bar would have paid is
+            // paid here instead (8J, bug 2).
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                StepHeaderBar(
+                    step = 2,
+                    title = "Choose a voice",
+                    onBack = { step = 1 },
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+                Text(
+                    text = "Choose a voice",
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Spacer(Modifier.height(12.dp))
+
+                ReviewRow("Engine", ttsState.selectedEnginePackage.ifBlank { "System default" })
+                ReviewRow("Language", ttsState.selectedLocaleTag.ifBlank { "Device default" })
+                ReviewRow("Voice", ttsState.selectedVoiceName.ifBlank { "Default voice" })
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showVoicePicker = true },
+                    // The sheet carries play/pause and a sleep timer as well as the
+                    // pickers, so it stays closed while an export is writing audio.
+                    enabled = !exportProgress.isRunning,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_change_voice")
+                ) {
+                    Text("Change engine, language or voice")
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Speed · " + String.format(Locale.US, "%.2f", ttsState.speechRate) + "×",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = ttsState.speechRate.coerceIn(0.5f, 3f),
+                    onValueChange = { rate ->
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_RATE) {
+                            putExtra(TtsPlaybackService.EXTRA_FLOAT, rate)
+                        }
+                    },
+                    valueRange = 0.5f..3f,
+                    modifier = Modifier.testTag("create_speed_slider")
+                )
+
+                Text(
+                    text = "Pitch · " + String.format(Locale.US, "%.2f", ttsState.pitch),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = ttsState.pitch.coerceIn(0.5f, 2f),
+                    onValueChange = { pitch ->
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_PITCH) {
+                            putExtra(TtsPlaybackService.EXTRA_FLOAT, pitch)
+                        }
+                    },
+                    valueRange = 0.5f..2f,
+                    modifier = Modifier.testTag("create_pitch_slider")
+                )
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val sample = chapters.firstOrNull { it.isSelected }
+                            ?.plainTextOverride
+                            ?.take(400)
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "This is a preview of the voice LexiVoice will use for your audiobook."
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEST_SPEAK) {
+                            putExtra(TtsPlaybackService.EXTRA_TEXT, sample)
+                        }
+                    },
+                    modifier = Modifier.testTag("create_voice_preview")
+                ) {
+                    Text("Preview")
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Export uses the same engine. Playing read aloud while exporting degrades the audio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = { step = 3 },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("create_next")
+                ) {
+                    Text("Next: Output & details")
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { step = 1 },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Back to chapters")
+                }
+            }
+        }
+    }
+
+    // The same picker the reader uses, so there is one implementation of engine,
+    // language and voice selection.
+    if (showVoicePicker) {
+        com.example.ui.components.TtsControlsModalSheet(
+            ttsState = ttsState,
+            onDismiss = { showVoicePicker = false }
+        )
+    }
+
+    // Step 3 of 4 — Output & details: the old Output sheet as a full step.
+    if (step == 3) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            // These step screens are siblings of the Scaffold, not its content, so they
+            // cover the app bar and start at y=0. The inset the bar would have paid is
+            // paid here instead (8J, bug 2).
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                StepHeaderBar(
+                    step = 3,
+                    title = "Output & details",
+                    onBack = { step = 2 },
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+                Text(
+                    text = "Output & details",
                     style = MaterialTheme.typography.titleLarge
                 )
                 if (ttsState.isPlaying || ttsState.isActive) {
@@ -763,7 +1172,7 @@ private fun ExportChaptersScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Export as Chaptered M4B Audiobook (.m4b)",
+                                text = "One M4B file with chapters",
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
@@ -789,7 +1198,7 @@ private fun ExportChaptersScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Sync audio with EPUB read-along",
+                                text = "Keep text and audio in step",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
@@ -810,19 +1219,32 @@ private fun ExportChaptersScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Keep individual MP3 chapter files",
+                            text = "Also keep the MP3 files",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Switch(checked = keepMp3s, onCheckedChange = { keepMp3s = it })
                     }
+                }
 
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "M4B Audiobook Metadata & Cover Art",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                    Spacer(Modifier.height(8.dp))
+                // F8a: details and cover are part of every export, not only M4B. The
+                // service already honours coverOverrideUri for MP3 (APIC frame), so this
+                // is a layout change only.
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Audiobook Details & Cover Art",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                Text(
+                    text = if (combineM4b) {
+                        "Written into the M4B and into each MP3's tags."
+                    } else {
+                        "Written into each MP3's tags."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
 
                     // Cover art preview + PickVisualMedia selector
                     Row(
@@ -831,7 +1253,7 @@ private fun ExportChaptersScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         val coverModel: Any? = when {
-                            !m4bIncludeCover -> null
+                            !includeCoverArt -> null
                             customCoverUri != null -> Uri.parse(customCoverUri)
                             coverPath != null -> File(coverPath).takeIf { it.exists() }
                             else -> null
@@ -852,8 +1274,8 @@ private fun ExportChaptersScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Embed Cover Art", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = m4bIncludeCover, onCheckedChange = { m4bIncludeCover = it })
+                                Text("Use a cover image", style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = includeCoverArt, onCheckedChange = { includeCoverArt = it })
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
@@ -868,7 +1290,7 @@ private fun ExportChaptersScreen(
                                 }
                                 if (customCoverUri != null) {
                                     TextButton(onClick = { customCoverUri = null }) {
-                                        Text("Reset")
+                                        Text("Use the book's cover")
                                     }
                                 }
                             }
@@ -877,8 +1299,8 @@ private fun ExportChaptersScreen(
 
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = m4bTitle,
-                        onValueChange = { m4bTitle = it },
+                        value = metaTitle,
+                        onValueChange = { metaTitle = it },
                         label = { Text("Audiobook Title") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -886,15 +1308,15 @@ private fun ExportChaptersScreen(
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = m4bAuthor,
-                            onValueChange = { m4bAuthor = it },
+                            value = metaAuthor,
+                            onValueChange = { metaAuthor = it },
                             label = { Text("Author") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
-                            value = m4bNarrator,
-                            onValueChange = { m4bNarrator = it },
+                            value = metaNarrator,
+                            onValueChange = { metaNarrator = it },
                             label = { Text("Narrator") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -902,145 +1324,114 @@ private fun ExportChaptersScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = m4bAlbum,
-                        onValueChange = { m4bAlbum = it },
-                        label = { Text("Album / Series") },
+                        value = metaAlbum,
+                        onValueChange = { metaAlbum = it },
+                        label = { Text("Series") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = m4bYear,
-                            onValueChange = { m4bYear = it },
+                            value = metaYear,
+                            onValueChange = { metaYear = it },
                             label = { Text("Year") },
                             singleLine = true,
                             modifier = Modifier.weight(0.4f)
                         )
                         OutlinedTextField(
-                            value = m4bGenre,
-                            onValueChange = { m4bGenre = it },
+                            value = metaGenre,
+                            onValueChange = { metaGenre = it },
                             label = { Text("Genre") },
                             singleLine = true,
                             modifier = Modifier.weight(0.6f)
                         )
                     }
-                }
 
                 Spacer(Modifier.height(18.dp))
-                fun launchExportNow() {
-                    val chosen = chapters.filter { it.isSelected }
-                    if (chosen.isEmpty() || selectedFolderUri.isBlank()) return
-                    val config = ExportBatchConfig(
-                        sourceTitle = sourceTitle,
-                        bookFileKey = fileKey,
-                        isDirectPath = isDirectPath,
-                        coverPath = coverPath,
-                        outputTreeUri = selectedFolderUri,
-                        outputFolderName = selectedFolderName.ifBlank { "Export Folder" },
-                        chapters = chosen.map {
-                            ExportChapterRequest(
-                                index = it.index,
-                                originalTitle = it.originalTitle,
-                                exportTitle = it.exportTitle,
-                                href = it.href,
-                                wordCount = it.wordCount,
-                                estimatedMinutes = it.estimatedMinutes,
-                                plainTextOverride = it.plainTextOverride
-                            )
-                        },
-                        m4aMetadata = M4aMetadataConfig(
-                            enabled = combineM4b,
-                            keepMp3Files = keepMp3s,
-                            syncWithEpub = syncWithEpub,
-                            title = m4bTitle,
-                            author = m4bAuthor,
-                            album = m4bAlbum,
-                            narrator = m4bNarrator,
-                            year = m4bYear,
-                            genre = m4bGenre,
-                            includeCover = m4bIncludeCover,
-                            coverOverrideUri = customCoverUri
-                        ),
-                        enginePackage = ttsState.selectedEnginePackage,
-                        voiceName = ttsState.selectedVoiceName,
-                        localeTag = ttsState.selectedLocaleTag,
-                        speechRate = ttsState.speechRate,
-                        pitch = ttsState.pitch
-                    )
-                    AudioExportService.startExport(context, config)
-                    showOutputSheet = false
-                }
 
                 Button(
-                    onClick = {
-                        val chosen = chapters.filter { it.isSelected }
-                        if (chosen.isEmpty() || selectedFolderUri.isBlank()) return@Button
-                        if (ttsState.isPlaying) {
-                            showTtsExportWarningDialog = true
-                        } else {
-                            launchExportNow()
-                        }
-                    },
+                    onClick = { step = 4 },
                     enabled = selectedFolderUri.isNotBlank() && selectedCount > 0,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("start_batch_export_button")
+                        .heightIn(min = 52.dp)
+                        .testTag("export_next_review_button")
                 ) {
+                    Text("Next: Review")
+                }
+                if (selectedFolderUri.isBlank() || selectedCount == 0) {
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (combineM4b) {
-                            if (keepMp3s) "Start Export ($selectedCount Ch → MP3 + M4B)"
-                            else "Build M4B Audiobook ($selectedCount Ch)"
+                        text = if (selectedCount == 0) {
+                            "Select at least one chapter to continue."
                         } else {
-                            "Start Batch MP3 Export ($selectedCount Ch)"
-                        }
+                            "Choose a folder to save into."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
 
-                if (showTtsExportWarningDialog) {
-                    AlertDialog(
-                        onDismissRequest = { showTtsExportWarningDialog = false },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Default.WarningAmber,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        title = { Text("Pause Live TTS Before Exporting?") },
-                        text = {
-                            Text(
-                                "Live TTS playback and batch audio export both use the Android TextToSpeech engine. " +
-                                    "Running them simultaneously can cause poor audio quality or skipped sentences."
-                            )
-                        },
-                        confirmButton = {
-                            Button(
-                                onClick = {
-                                    showTtsExportWarningDialog = false
-                                    TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_PAUSE)
-                                    launchExportNow()
-                                },
-                                modifier = Modifier.testTag("export_pause_tts_and_start_button")
-                            ) {
-                                Text("Pause TTS & Start Export")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(
-                                onClick = {
-                                    showTtsExportWarningDialog = false
-                                    launchExportNow()
-                                },
-                                modifier = Modifier.testTag("export_anyway_button")
-                            ) {
-                                Text("Export Anyway")
-                            }
                         }
-                    )
-                }
-            }
         }
+    }
+}
+
+/** "Step 3 of 4" with the step name and a back arrow to the previous step. */
+@Composable
+private fun StepHeaderBar(
+    step: Int,
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("create_step_header"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onBack, modifier = Modifier.testTag("create_back")) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back to the previous step"
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Step $step of 4",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/** One read-only label/value pair on the review step. */
+@Composable
+private fun ReviewRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(110.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
     }
 }

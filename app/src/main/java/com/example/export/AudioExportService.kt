@@ -27,10 +27,17 @@ import com.example.audiobook.BookSyncMap
 import com.example.audiobook.SyncAlignmentSerializer
 import com.example.audiobook.SyncMapChapterEntry
 import com.example.audiobook.SyncMapSentenceEntry
+import com.example.audiobook.WordSyncMethod
+import com.example.audiobook.WordTimingEstimator
+import com.example.tts.SpokenTextBuilder
 import com.example.epub.EpubChapterSummary
+import com.example.data.db.BookCharacterEntity
 import com.example.epub.EpubParser
 import com.example.epub.ReaderSentence
+import com.example.tts.CharacterVoiceCatalog
+import com.example.tts.MultiEngineTtsPool
 import com.example.tts.PronunciationProcessor
+import com.example.tts.SentenceSpeakerAssignment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +45,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -56,11 +65,18 @@ class AudioExportService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var exportJob: Job? = null
     private var tts: TextToSpeech? = null
+    /** Pooled engines, so a chapter that mixes engines does not re-init one per sentence. */
+    private var multiEnginePool: MultiEngineTtsPool? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val pendingSyntheses = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     @Volatile
     private var isCancelledFlag = false
+
+    // Phase 5B. True while the user has paused. The pipeline suspends on this at the next
+    // chunk boundary; nothing is torn down, so a resume continues from the next
+    // unsynthesised chunk. A StateFlow rather than a flag so the gate does not poll.
+    private val pauseSignal = MutableStateFlow(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -79,6 +95,8 @@ class AudioExportService : Service() {
                     return START_NOT_STICKY
                 }
                 isCancelledFlag = false
+                // A fresh export starts unpaused, whatever the previous run left behind.
+                pauseSignal.value = false
                 startForeground(
                     NOTIFICATION_ID,
                     buildDualProgressNotification(
@@ -91,7 +109,27 @@ class AudioExportService : Service() {
                 )
                 startExportPipeline(config)
             }
+            ACTION_PAUSE_EXPORT -> {
+                // Nothing is torn down: no tts.stop(), no tts.shutdown(). Only the wake
+                // lock is released, because the pipeline is idle until the resume.
+                pauseSignal.value = true
+                wakeLock?.let { if (it.isHeld) it.release() }
+                ExportStateHolder.update {
+                    it.copy(isPaused = true)
+                }
+                refreshProgressNotification()
+            }
+            ACTION_RESUME_EXPORT -> {
+                pauseSignal.value = false
+                ExportStateHolder.update { it.copy(isPaused = false) }
+                wakeLock?.let { if (!it.isHeld) it.acquire(4 * 60 * 60 * 1000L) }
+                refreshProgressNotification()
+            }
             ACTION_CANCEL_EXPORT -> {
+                // A cancel while paused must still end. The gate is left alone on
+                // purpose: awaitUnpaused() is a cancellable suspension, so cancelling
+                // the job is what releases it — flipping the signal first would let the
+                // pipeline start one more chunk on its way out.
                 isCancelledFlag = true
                 pendingSyntheses.values.forEach { it.complete(false) }
                 pendingSyntheses.clear()
@@ -100,6 +138,7 @@ class AudioExportService : Service() {
                     it.copy(
                         isRunning = false,
                         isCancelled = true,
+                        isPaused = false,
                         currentChapterTitle = "Export cancelled"
                     )
                 }
@@ -108,6 +147,18 @@ class AudioExportService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Suspends the pipeline while paused, and returns immediately otherwise.
+     *
+     * Called at the chapter, chunk and M4B stages only — never inside a TTS utterance
+     * callback — so a pause always lands on a boundary and the engine stays alive.
+     * Cancellation still works while suspended: cancelling the job cancels this wait.
+     */
+    private suspend fun awaitUnpaused() {
+        if (!pauseSignal.value) return
+        pauseSignal.first { !it }
     }
 
     private fun startExportPipeline(config: ExportBatchConfig) {
@@ -159,7 +210,14 @@ class AudioExportService : Service() {
                 val needSentenceWavs = buildM4b || wantSentenceSync
 
                 val chapterSummaries = config.chapters.map {
-                    EpubChapterSummary(index = it.index, title = it.originalTitle, href = it.href)
+                    // hrefs travels with the request: an export of a split chapter has to read
+                    // every document of it, not just the one the chapter starts in.
+                    EpubChapterSummary(
+                        index = it.index,
+                        title = it.originalTitle,
+                        href = it.href,
+                        hrefs = it.hrefs
+                    )
                 }
 
                 val chapterSentencesMap: Map<Int, List<ReaderSentence>> =
@@ -189,6 +247,7 @@ class AudioExportService : Service() {
                 val total = config.chapters.size
                 config.chapters.forEachIndexed { batchIdx, chapterReq ->
                     if (isCancelledFlag) throw CancellationException("Cancelled by user")
+                    awaitUnpaused()
 
                     val displayNum = batchIdx + 1
                     val fileOrderNum = (chapterReq.index + 1).coerceAtLeast(1)
@@ -221,6 +280,28 @@ class AudioExportService : Service() {
                             )
                         }
 
+                        // Character voices for this chapter, if the reader analysed it and
+                        // turned the switch on. Read from the saved script: exporting a book
+                        // never runs the attribution engine, so a 200-chapter export is not
+                        // 200 analyses.
+                        val useMultiVoiceCast = config.multiVoiceEnabled && matchedBookId != null
+                        val chapterScriptAssignments: Map<Int, SentenceSpeakerAssignment> =
+                            if (useMultiVoiceCast && matchedBookId != null) {
+                                app.characterVoiceRepository.getSavedChapterScriptOrNull(
+                                    bookId = matchedBookId,
+                                    chapterIndex = chapterReq.index
+                                )?.assignments.orEmpty()
+                            } else {
+                                emptyMap()
+                            }
+                        val bookCastByName: Map<String, BookCharacterEntity> =
+                            if (useMultiVoiceCast && matchedBookId != null) {
+                                app.characterVoiceRepository.getCharactersForBook(matchedBookId)
+                                    .associateBy { it.canonicalName.lowercase(Locale.ROOT) }
+                            } else {
+                                emptyMap()
+                            }
+
                         val sentenceWavs = mutableListOf<M4bSentenceWavInput>()
                         val allChapterWavFiles = mutableListOf<File>()
                         val chapterSentenceEntries = mutableListOf<SyncMapSentenceEntry>()
@@ -232,16 +313,39 @@ class AudioExportService : Service() {
                             val chunkWavs = mutableListOf<File>()
                             val sentStartMs = chapterCursorMs
 
+                            val assignment = chapterScriptAssignments[sentence.globalIndex]
+                            val speakerEntity = if (useMultiVoiceCast && bookCastByName.isNotEmpty()) {
+                                val wanted = assignment?.speakerName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                                bookCastByName[wanted]
+                                    ?: bookCastByName[CharacterVoiceCatalog.NARRATOR_NAME.lowercase(Locale.ROOT)]
+                            } else null
+
                             subChunks.forEachIndexed { subIdx, subText ->
+                                awaitUnpaused()
                                 val cleanRaw = subText.trim()
-                                val cleanSpeech = PronunciationProcessor.applyAudioRules(
-                                    rawText = cleanRaw,
-                                    rules = activeRules,
-                                    bookId = matchedBookId
-                                ).trim()
+                                // One preparation function for live playback and export, so
+                                // a rule can never apply on one side only. sanitize = false
+                                // keeps export's bytes exactly as they were: it has never
+                                // stripped brackets or collapsed whitespace, and changing
+                                // that now would alter audio for every book already exported.
+                                val cleanSpeech = SpokenTextBuilder.build(
+                                    display = cleanRaw,
+                                    rules = PronunciationProcessor.mappingRulesFor(activeRules, matchedBookId),
+                                    buildMap = false,
+                                    sanitize = false
+                                ).text.trim()
                                 if (cleanSpeech.isNotBlank()) {
                                     val wavFile = File(workDir, "c_${batchIdx}_s_${sPos}_$subIdx.wav")
-                                    val ok = synthesizeChunkToWav(cleanSpeech, wavFile)
+                                    val ok = if (speakerEntity != null) {
+                                        synthesizeCharacterChunkToWav(
+                                            text = cleanSpeech,
+                                            outFile = wavFile,
+                                            config = config,
+                                            speaker = speakerEntity
+                                        )
+                                    } else {
+                                        synthesizeChunkToWav(cleanSpeech, wavFile)
+                                    }
                                     if (ok && wavFile.exists() && wavFile.length() > 44L) {
                                         chunkWavs.add(wavFile)
                                         allChapterWavFiles.add(wavFile)
@@ -253,12 +357,30 @@ class AudioExportService : Service() {
                             }
 
                             val sentEndMs = chapterCursorMs.coerceAtLeast(sentStartMs + 50L)
+                            // Word timings are written here because this is the only
+                            // place the sentence's real audio duration is known. The
+                            // offsets are additive: the sentence entry keeps its exact
+                            // shape, and a build that predates them reads the file as
+                            // before. They are relative to offsetMs and start at zero.
+                            val wordOffsets = WordTimingEstimator.offsetsMsFor(
+                                text = sentence.text,
+                                startMs = sentStartMs,
+                                endMs = sentEndMs
+                            )
                             chapterSentenceEntries.add(
                                 SyncMapSentenceEntry(
                                     sentenceIndex = sentence.globalIndex,
                                     text = sentence.text,
                                     offsetMs = sentStartMs,
-                                    endOffsetMs = sentEndMs
+                                    endOffsetMs = sentEndMs,
+                                    wordOffsetsMs = wordOffsets,
+                                    wordMethod = WordSyncMethod.ESTIMATED,
+                                    // Straight from the parsed sentence. A synthesized
+                                    // placeholder (a chapter title standing in for text)
+                                    // carries its own index and is left as it is; nothing is
+                                    // inferred from audio chunks, so an unknown grouping
+                                    // stays unknown rather than inventing a paragraph.
+                                    paragraphIndex = sentence.paragraphIndex
                                 )
                             )
 
@@ -360,11 +482,13 @@ class AudioExportService : Service() {
                         var chapterDurationMs = 0L
                         chunks.forEachIndexed { chunkIdx, chunkText ->
                             if (isCancelledFlag) throw CancellationException("Cancelled by user")
-                            val spokenChunk = PronunciationProcessor.applyAudioRules(
-                                rawText = chunkText,
-                                rules = activeRules,
-                                bookId = matchedBookId
-                            ).ifBlank { chunkText }
+                            awaitUnpaused()
+                            val spokenChunk = SpokenTextBuilder.build(
+                                display = chunkText,
+                                rules = PronunciationProcessor.mappingRulesFor(activeRules, matchedBookId),
+                                buildMap = false,
+                                sanitize = false
+                            ).text.ifBlank { chunkText }
                             val wavFile = File(workDir, "c_${batchIdx}_k_${chunkIdx}.wav")
                             val ok = synthesizeChunkToWav(spokenChunk, wavFile)
                             if (ok && wavFile.exists() && wavFile.length() > 44L) {
@@ -442,6 +566,7 @@ class AudioExportService : Service() {
                 }
 
                 var m4bOutputName: String? = null
+                awaitUnpaused()
                 if (buildM4b && m4bChapterGroups.isNotEmpty() && !isCancelledFlag) {
                     val m4bTitle = sanitizeFileName(bookTitle)
                     val m4bFileName = "$m4bTitle.m4b"
@@ -504,6 +629,7 @@ class AudioExportService : Service() {
                         isRunning = false,
                         isCompleted = true,
                         isCancelled = false,
+                        isPaused = false,
                         currentChapterTitle = "Export complete",
                         currentChapterProgressPercent = 100,
                         batchProgressPercent = 100,
@@ -519,13 +645,19 @@ class AudioExportService : Service() {
                 completedCleanly = true
             } catch (_: CancellationException) {
                 ExportStateHolder.update {
-                    it.copy(isRunning = false, isCancelled = true, currentChapterTitle = "Export cancelled")
+                    it.copy(
+                        isRunning = false,
+                        isCancelled = true,
+                        isPaused = false,
+                        currentChapterTitle = "Export cancelled"
+                    )
                 }
             } catch (e: Exception) {
                 ExportStateHolder.update {
                     it.copy(
                         isRunning = false,
                         isCompleted = false,
+                        isPaused = false,
                         errorMessage = e.message ?: "Export failed"
                     )
                 }
@@ -564,6 +696,11 @@ class AudioExportService : Service() {
     }
 
     private fun resolveCoverArtBytes(config: ExportBatchConfig): Pair<ByteArray?, String?> {
+        // Approved §11.1.9 exception (5B.1). This is the first check on purpose: a chosen
+        // image stays in customCoverUri when the switch is turned off, so a guard placed
+        // after the override branch would still embed it while the review says "None".
+        if (!config.m4aMetadata.includeCover) return null to null
+
         val overrideUri = config.m4aMetadata.coverOverrideUri
         if (!overrideUri.isNullOrBlank()) {
             val bytes = runCatching {
@@ -650,6 +787,7 @@ class AudioExportService : Service() {
                 readyDeferred.complete(false)
             }
         }
+        multiEnginePool = MultiEngineTtsPool(applicationContext)
         tts = if (config.enginePackage.isNotBlank()) {
             TextToSpeech(applicationContext, listener, config.enginePackage)
         } else {
@@ -658,6 +796,58 @@ class AudioExportService : Service() {
         withTimeoutOrNull(15_000L) {
             readyDeferred.await()
         } ?: false
+    }
+
+    /**
+     * Synthesises one sentence through the voice assigned to [speaker].
+     *
+     * Two paths, in this order: the pooled engine for the character's own engine package
+     * (so a book can mix engines), then the export's own engine with the character's voice,
+     * language, rate and pitch applied. A character with no assigned voice falls back to the
+     * export's settings, which is exactly the single-voice export this build had before.
+     */
+    private suspend fun synthesizeCharacterChunkToWav(
+        text: String,
+        outFile: File,
+        config: ExportBatchConfig,
+        speaker: BookCharacterEntity
+    ): Boolean {
+        val targetEnginePkg = speaker.localEnginePackage.ifBlank { config.enginePackage }
+        val targetVoiceName = speaker.localVoiceName.ifBlank { config.voiceName }
+        val targetLocaleTag = speaker.localLocaleTag.ifBlank { config.localeTag }
+        val effectiveRate = (config.speechRate * speaker.rateOffset).coerceIn(0.5f, 3.0f)
+        val effectivePitch = (config.pitch * speaker.pitchOffset).coerceIn(0.5f, 2.0f)
+
+        val pool = multiEnginePool
+        if (pool != null && targetEnginePkg.isNotBlank() && targetEnginePkg != config.enginePackage) {
+            val uttId = "exp_mv_${UUID.randomUUID()}"
+            val poolOk = pool.synthesizeToFile(
+                text = text,
+                enginePackage = targetEnginePkg,
+                voiceName = targetVoiceName,
+                localeTag = targetLocaleTag,
+                speechRate = effectiveRate,
+                pitch = effectivePitch,
+                destFile = outFile,
+                utteranceId = uttId
+            )
+            if (poolOk) return true
+        }
+
+        val engine = tts ?: return false
+        withContext(Dispatchers.Main) {
+            val matchedVoice = if (targetVoiceName.isNotBlank()) {
+                runCatching { engine.voices?.firstOrNull { it.name == targetVoiceName } }.getOrNull()
+            } else null
+            if (matchedVoice != null) {
+                runCatching { engine.voice = matchedVoice }
+            } else if (targetLocaleTag.isNotBlank()) {
+                runCatching { engine.language = Locale.forLanguageTag(targetLocaleTag) }
+            }
+            engine.setSpeechRate(effectiveRate)
+            engine.setPitch(effectivePitch)
+        }
+        return synthesizeChunkToWav(text, outFile)
     }
 
     private suspend fun synthesizeChunkToWav(text: String, outFile: File): Boolean {
@@ -780,6 +970,27 @@ class AudioExportService : Service() {
             .ifBlank { "Chapter" }
     }
 
+    /**
+     * Re-posts the progress notification from the last published state, so pausing or
+     * resuming flips the button immediately instead of waiting for the next chunk.
+     */
+    private fun refreshProgressNotification() {
+        val state = ExportStateHolder.state.value
+        if (!state.isRunning) return
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.notify(
+            NOTIFICATION_ID,
+            buildDualProgressNotification(
+                chapterTitle = state.currentChapterTitle,
+                chapterPercent = state.currentChapterProgressPercent,
+                currentChapterNum = state.currentChapterNumber,
+                totalChapters = state.totalChapters,
+                batchPercent = state.batchProgressPercent,
+                paused = state.isPaused
+            )
+        )
+    }
+
     private fun updateDualNotification(
         chapterTitle: String,
         chapterPercent: Int,
@@ -806,7 +1017,8 @@ class AudioExportService : Service() {
                 chapterPercent = chapterPercent,
                 currentChapterNum = currentChapterNum,
                 totalChapters = totalChapters,
-                batchPercent = batchPercent
+                batchPercent = batchPercent,
+                paused = pauseSignal.value
             )
         )
     }
@@ -816,12 +1028,22 @@ class AudioExportService : Service() {
         chapterPercent: Int,
         currentChapterNum: Int,
         totalChapters: Int,
-        batchPercent: Int
+        batchPercent: Int,
+        paused: Boolean = false
     ): Notification {
         val cancelIntent = PendingIntent.getService(
             this,
             99,
             Intent(this, AudioExportService::class.java).setAction(ACTION_CANCEL_EXPORT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        // One button, two actions: it offers whatever the export is not currently doing.
+        val pauseOrResumeIntent = PendingIntent.getService(
+            this,
+            98,
+            Intent(this, AudioExportService::class.java)
+                .setAction(if (paused) ACTION_RESUME_EXPORT else ACTION_PAUSE_EXPORT),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
@@ -838,6 +1060,11 @@ class AudioExportService : Service() {
             setProgressBar(R.id.pb_chapter_progress, 100, chapterPercent.coerceIn(0, 100), false)
             setTextViewText(R.id.tv_batch_status, "Chapter $currentChapterNum of $totalChapters")
             setProgressBar(R.id.pb_batch_progress, 100, batchPercent.coerceIn(0, 100), false)
+            setOnClickPendingIntent(R.id.btn_pause_export, pauseOrResumeIntent)
+            setTextViewText(
+                R.id.btn_pause_export,
+                getString(if (paused) R.string.resume else R.string.pause)
+            )
             setOnClickPendingIntent(R.id.btn_cancel_export, cancelIntent)
         }
 
@@ -889,6 +1116,7 @@ class AudioExportService : Service() {
             it.copy(
                 isRunning = false,
                 isCancelled = true,
+                isPaused = false,
                 errorMessage = "Export stopped: Android's background time limit was reached. " +
                     "Re-run the export, or keep LexiVoice in the foreground."
             )
@@ -904,6 +1132,8 @@ class AudioExportService : Service() {
 
         const val ACTION_START_EXPORT = "com.example.export.START"
         const val ACTION_CANCEL_EXPORT = "com.example.export.CANCEL"
+        const val ACTION_PAUSE_EXPORT = "com.example.export.PAUSE"
+        const val ACTION_RESUME_EXPORT = "com.example.export.RESUME"
 
         fun startExport(context: Context, config: ExportBatchConfig) {
             ExportStateHolder.pendingBatchConfig = config
@@ -913,6 +1143,21 @@ class AudioExportService : Service() {
 
         fun cancelExport(context: Context) {
             val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_CANCEL_EXPORT)
+            context.startService(intent)
+        }
+
+        /**
+         * Phase 5B. Pauses at the next chunk boundary. The TTS engine stays initialised
+         * and the chapters already written stay on disk, so resuming continues from the
+         * next unsynthesised chunk instead of starting the book again.
+         */
+        fun pauseExport(context: Context) {
+            val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_PAUSE_EXPORT)
+            context.startService(intent)
+        }
+
+        fun resumeExport(context: Context) {
+            val intent = Intent(context, AudioExportService::class.java).setAction(ACTION_RESUME_EXPORT)
             context.startService(intent)
         }
     }

@@ -8,9 +8,11 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.ReaderThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,8 +35,18 @@ enum class ReaderTextAlign(val label: String) {
 }
 
 enum class ReaderMode(val label: String) {
-    SCROLL("Scroll"),
+    SCROLL("Continuous Flow"),
     PAGED("Paged")
+}
+
+/** How a page turns in Paged mode. The engine implements each one; this is the choice. */
+enum class PageTurnStyle(val label: String) {
+    CURL_SHADOW("Paper Curl"),
+    SLIDE("Slide"),
+    COVER("Cover"),
+    SHIFT("Shift"),
+    FADE("Fade"),
+    NONE("Instant")
 }
 
 data class ReaderSettings(
@@ -60,7 +72,9 @@ data class ReaderSettings(
     val customFontName: String = "",
     val showSystemStatusBar: Boolean = true,
     val keepScreenAwake: Boolean = false,
-    val pageTurnSound: Boolean = false
+    val pageTurnSound: Boolean = false,
+    val pageTurnStyle: PageTurnStyle = PageTurnStyle.CURL_SHADOW,
+    val pageTurnSpeedMs: Int = 300
 )
 
 data class TtsSettings(
@@ -68,7 +82,15 @@ data class TtsSettings(
     val voiceName: String = "",
     val localeTag: String = "",
     val speechRate: Float = 1.0f,
-    val pitch: Float = 1.0f
+    val pitch: Float = 1.0f,
+    /** Assign a voice per character instead of one voice for the whole book. */
+    val multiVoiceEnabled: Boolean = false,
+    /**
+     * Engines the reader has switched off. Some engines cannot be uninstalled — Google's
+     * speech services ship with the system — so "do not narrate with this" has to be a
+     * setting rather than a package removal.
+     */
+    val disabledEngines: Set<String> = emptySet()
 )
 
 data class SavedExportFolder(
@@ -114,14 +136,20 @@ class PreferencesRepository(private val context: Context) {
         val READER_SHOW_STATUS_BAR = booleanPreferencesKey("reader_show_status_bar")
         val READER_KEEP_AWAKE = booleanPreferencesKey("reader_keep_awake")
         val READER_PAGE_TURN_SOUND = booleanPreferencesKey("reader_page_turn_sound")
+        val READER_PAGED_MODE_INTRODUCED = booleanPreferencesKey("reader_paged_mode_introduced")
+        val READER_PAGE_TURN_STYLE = stringPreferencesKey("reader_page_turn_style")
+        val READER_PAGE_TURN_SPEED_MS = intPreferencesKey("reader_page_turn_speed_ms")
 
         val TTS_ENGINE = stringPreferencesKey("tts_engine")
         val TTS_VOICE = stringPreferencesKey("tts_voice")
         val TTS_LOCALE = stringPreferencesKey("tts_locale")
         val TTS_RATE = floatPreferencesKey("tts_rate")
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
+        val TTS_MULTI_VOICE_ENABLED = booleanPreferencesKey("tts_multi_voice_enabled")
+        val TTS_DISABLED_ENGINES = stringSetPreferencesKey("tts_disabled_engines")
 
         val LIBRARY_GRID_VIEW = booleanPreferencesKey("library_grid_view")
+        val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
         val SAVED_EXPORT_FOLDERS = stringPreferencesKey("saved_export_folders_json")
         val PASTE_SCRATCHPAD_TEXT = stringPreferencesKey("paste_scratchpad_text")
@@ -135,6 +163,8 @@ class PreferencesRepository(private val context: Context) {
 
         val AUDIOBOOK_REWIND_SEC = intPreferencesKey("audiobook_rewind_sec")
         val AUDIOBOOK_FORWARD_SEC = intPreferencesKey("audiobook_forward_sec")
+
+        val CHAPTER_INDEX_VERSION = intPreferencesKey("chapter_index_version")
     }
 
     private fun decodeReaderSettings(prefs: Preferences): ReaderSettings {
@@ -146,10 +176,26 @@ class PreferencesRepository(private val context: Context) {
         val textAlign = prefs[Keys.READER_TEXT_ALIGN]?.let { raw ->
             runCatching { ReaderTextAlign.valueOf(raw) }.getOrNull()
         } ?: ReaderTextAlign.PUBLISHER
-        // Paged mode is retired. A stored PAGED value is read as SCROLL so an
-        // existing install cannot fall back into it; the enum stays because the
-        // column layout it drives is still compiled.
-        val readingMode = ReaderMode.SCROLL
+        // Paged mode is a real mode again: it has its own reader surface and its own
+        // engine, so a stored PAGED value is honoured. Continuous Flow stays the default
+        // for anything that never chose.
+        //
+        // One exception, and it matters: the version before this one forced every install
+        // to Continuous Flow, so a PAGED value left in DataStore is a leftover from a mode
+        // that was retired, not a choice. The first read after this build ships clears it
+        // once, and only after that is a stored PAGED value treated as the reader's choice.
+        val pagedModeIntroduced = prefs[Keys.READER_PAGED_MODE_INTRODUCED] ?: false
+        val storedMode = prefs[Keys.READER_MODE]?.let { raw ->
+            runCatching { ReaderMode.valueOf(raw) }.getOrNull()
+        }
+        val readingMode = when {
+            !pagedModeIntroduced && storedMode == ReaderMode.PAGED -> ReaderMode.SCROLL
+            storedMode != null -> storedMode
+            else -> ReaderMode.SCROLL
+        }
+        val pageTurnStyle = prefs[Keys.READER_PAGE_TURN_STYLE]?.let { raw ->
+            runCatching { PageTurnStyle.valueOf(raw) }.getOrNull()
+        } ?: PageTurnStyle.CURL_SHADOW
         val rawBrightness = prefs[Keys.READER_BRIGHTNESS] ?: -1f
         val brightness = if (rawBrightness < 0f) -1f else rawBrightness.coerceIn(0.05f, 1.0f)
 
@@ -176,7 +222,9 @@ class PreferencesRepository(private val context: Context) {
             customFontName = prefs[Keys.CUSTOM_FONT_NAME] ?: "",
             showSystemStatusBar = prefs[Keys.READER_SHOW_STATUS_BAR] ?: true,
             keepScreenAwake = prefs[Keys.READER_KEEP_AWAKE] ?: false,
-            pageTurnSound = prefs[Keys.READER_PAGE_TURN_SOUND] ?: false
+            pageTurnSound = prefs[Keys.READER_PAGE_TURN_SOUND] ?: false,
+            pageTurnStyle = pageTurnStyle,
+            pageTurnSpeedMs = (prefs[Keys.READER_PAGE_TURN_SPEED_MS] ?: 300).coerceIn(150, 600)
         )
     }
 
@@ -190,8 +238,14 @@ class PreferencesRepository(private val context: Context) {
             voiceName = prefs[Keys.TTS_VOICE] ?: "",
             localeTag = prefs[Keys.TTS_LOCALE] ?: "",
             speechRate = prefs[Keys.TTS_RATE] ?: 1.0f,
-            pitch = prefs[Keys.TTS_PITCH] ?: 1.0f
+            pitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
+            multiVoiceEnabled = prefs[Keys.TTS_MULTI_VOICE_ENABLED] ?: false,
+            disabledEngines = prefs[Keys.TTS_DISABLED_ENGINES] ?: emptySet()
         )
+    }
+
+    val appThemeMode: Flow<AppThemeMode> = context.dataStore.data.map {
+        AppThemeMode.fromStored(it[Keys.APP_THEME_MODE])
     }
 
     val isGridView: Flow<Boolean> = context.dataStore.data.map { it[Keys.LIBRARY_GRID_VIEW] ?: true }
@@ -250,6 +304,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.READER_SHOW_STATUS_BAR] = updated.showSystemStatusBar
             prefs[Keys.READER_KEEP_AWAKE] = updated.keepScreenAwake
             prefs[Keys.READER_PAGE_TURN_SOUND] = updated.pageTurnSound
+            prefs[Keys.READER_PAGED_MODE_INTRODUCED] = true
+            prefs[Keys.READER_PAGE_TURN_STYLE] = updated.pageTurnStyle.name
+            prefs[Keys.READER_PAGE_TURN_SPEED_MS] = updated.pageTurnSpeedMs.coerceIn(150, 600)
         }
     }
 
@@ -260,7 +317,9 @@ class PreferencesRepository(private val context: Context) {
                 voiceName = prefs[Keys.TTS_VOICE] ?: "",
                 localeTag = prefs[Keys.TTS_LOCALE] ?: "",
                 speechRate = prefs[Keys.TTS_RATE] ?: 1.0f,
-                pitch = prefs[Keys.TTS_PITCH] ?: 1.0f
+                pitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
+                multiVoiceEnabled = prefs[Keys.TTS_MULTI_VOICE_ENABLED] ?: false,
+                disabledEngines = prefs[Keys.TTS_DISABLED_ENGINES] ?: emptySet()
             )
             val updated = transform(current)
             prefs[Keys.TTS_ENGINE] = updated.enginePackage
@@ -268,7 +327,27 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.TTS_LOCALE] = updated.localeTag
             prefs[Keys.TTS_RATE] = updated.speechRate
             prefs[Keys.TTS_PITCH] = updated.pitch
+            prefs[Keys.TTS_MULTI_VOICE_ENABLED] = updated.multiVoiceEnabled
+            prefs[Keys.TTS_DISABLED_ENGINES] = updated.disabledEngines
         }
+    }
+
+    suspend fun setAppThemeMode(mode: AppThemeMode) {
+        context.dataStore.edit { it[Keys.APP_THEME_MODE] = mode.name }
+    }
+
+    /**
+     * Which chapter numbering the stored chapter indices were written in.
+     *
+     * 1 = one chapter per spine document, which is every build before chapters were merged;
+     * 2 = merged chapters. An install that has never run the migrator reads 1, which is what
+     * makes the migration run exactly once and never again.
+     */
+    suspend fun getChapterIndexVersion(): Int =
+        context.dataStore.data.first()[Keys.CHAPTER_INDEX_VERSION] ?: 1
+
+    suspend fun setChapterIndexVersion(version: Int) {
+        context.dataStore.edit { it[Keys.CHAPTER_INDEX_VERSION] = version }
     }
 
     suspend fun setGridView(grid: Boolean) {

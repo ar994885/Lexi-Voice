@@ -39,17 +39,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.UploadFile
@@ -96,13 +99,17 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
+import com.example.data.prefs.AppThemeMode
 import com.example.data.prefs.FloatingAppearanceMode
 import com.example.data.prefs.FloatingOverlaySettings
 import com.example.data.prefs.ReaderSettings
 import com.example.data.repo.BackupSyncRepository
+import com.example.export.EpubCheckRunner
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.OverlayStyleHelper
+import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
+import com.example.ui.components.ReadingModeSection
 import com.example.ui.components.TtsControlsModalSheet
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -125,10 +132,39 @@ private val OVERLAY_BORDER_SWATCHES = listOf(
     0xFF1F2937.toInt()
 )
 
+/**
+ * One settings group: the S17 name and the one-line explanation under it (8.17). Rows
+ * still carry no explanation of their own; that is the next pass.
+ */
+@Composable
+private fun SettingsGroupHeader(
+    title: String,
+    explanation: String,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = explanation,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    onOpenDrawer: () -> Unit,
     onOpenPronunciationRules: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -146,9 +182,17 @@ fun SettingsScreen(
     val readerSettings by prefsRepo.readerSettings.collectAsStateWithLifecycle(
         initialValue = ReaderSettings()
     )
+    val appThemeMode by prefsRepo.appThemeMode.collectAsStateWithLifecycle(
+        initialValue = AppThemeMode.SYSTEM
+    )
 
+    var settingsQuery by remember { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
     var showTtsSheet by remember { mutableStateOf(false) }
+    // Read on composition and after a removal; a directory check, so no I/O thread needed.
+    var validatorInstalled by remember(resumeTick) {
+        mutableStateOf(EpubCheckRunner.isAvailable(context))
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -254,20 +298,63 @@ fun SettingsScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
+            // Settings is a top-level destination with its own tab, so it has no drawer
+            // button (8.17).
             TopAppBar(
                 modifier = Modifier.statusBarsPadding(),
-                navigationIcon = {
-                    IconButton(
-                        onClick = onOpenDrawer,
-                        modifier = Modifier.testTag("drawer_menu_button")
-                    ) {
-                        Icon(Icons.Default.Menu, contentDescription = "Open Navigation Menu")
-                    }
-                },
                 title = { Text("Settings") }
             )
         }
     ) { paddingValues ->
+        // S17 search. One query, nine groups: a group stays visible when the query
+        // matches its own name, its explanation, or any row inside it. The wrappers below
+        // keep their blocks un-indented on purpose — the diff then shows which group each
+        // line belongs to instead of re-indenting the whole screen.
+        val query = settingsQuery.trim()
+        fun groupMatches(vararg words: String): Boolean =
+            query.isBlank() || words.any { it.contains(query, ignoreCase = true) }
+
+        val show_reading = groupMatches(
+            "Reading", "How the reader behaves while you are in a book",
+            "Volume keys turn pages", "font size", "line spacing", "theme", "margins"
+        )
+        val show_listening = groupMatches(
+            "Listening & voices", "Engine, language, voice, speed and pitch",
+            "Voice and engine", "Text & pronunciation rules", "Default Engine, Language & Voice"
+        )
+        val show_playback = groupMatches(
+            "Playback", "How far the skip buttons jump in the audiobook player",
+            "Rewind", "Forward", "skip"
+        )
+        val show_appearance = groupMatches(
+            "Appearance", "How LexiVoice looks, including the floating player",
+            "Show the floating player", "floating", "bubble", "overlay", "theme", "colour", "color"
+        )
+        val show_library = groupMatches(
+            "Library & folders", "What the Library screen shows",
+            "Show folder filters in the library", "folders"
+        )
+        val show_production = groupMatches(
+            "Production defaults", "Where exports are saved",
+            "export folder", "saved folders"
+        )
+        val show_storage = groupMatches(
+            "Storage & permissions", "Notifications, file access, the overlay and battery",
+            "Notifications", "Find books anywhere on the device", "Find audiobooks automatically",
+            "Keep running in the background", "Downloaded validator", "validator", "battery",
+            "permission", "storage"
+        )
+        val show_backup = groupMatches(
+            "Backup & restore", "Export your rules, bookmarks and progress, or import them back",
+            "backup", "restore", "import", "export"
+        )
+        val show_about = groupMatches(
+            "About & updates", "Version, update checks and credits",
+            "version", "update", "Check for updates", "About"
+        )
+        val nothingMatched = !(show_reading || show_listening || show_playback || show_appearance ||
+            show_library || show_production || show_storage || show_backup || show_about)
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -277,10 +364,184 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Text(
-                    text = "Text-to-Speech & Pronunciation",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                OutlinedTextField(
+                    value = settingsQuery,
+                    onValueChange = { settingsQuery = it },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (settingsQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { settingsQuery = "" },
+                                modifier = Modifier.testTag("settings_search_clear")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    placeholder = { Text("Search settings") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_search")
+                )
+            }
+
+            if (nothingMatched) {
+                item {
+                    Text(
+                        text = "No setting matches \"${settingsQuery.trim()}\".",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("settings_search_empty")
+                    )
+                }
+            }
+            if (show_listening) {
+                item {
+                    SettingsGroupHeader(
+                        title = "Speech engines",
+                        explanation = "Engines that ship with the system cannot be uninstalled, so they are switched off here instead. A disabled engine is not offered for narration, not used for a character, and not asked for its voices.",
+                        testTag = "settings_group_engines"
+                    )
+                }
+                item {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_engine_list")
+                    ) {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            val engines = ttsState.availableEngines
+                            if (engines.isEmpty()) {
+                                Text(
+                                    text = "No speech engines reported yet. Open a book and start narration once, then come back.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                )
+                            }
+                            engines.forEach { engine ->
+                                val isDisabled = engine.packageName in ttsState.disabledEngines
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            scope.launch {
+                                                val next = if (isDisabled) {
+                                                    ttsState.disabledEngines - engine.packageName
+                                                } else {
+                                                    ttsState.disabledEngines + engine.packageName
+                                                }
+                                                prefsRepo.updateTtsSettings { it.copy(disabledEngines = next) }
+                                                TtsPlaybackService.sendAction(
+                                                    context,
+                                                    TtsPlaybackService.ACTION_RELOAD_ENGINES
+                                                )
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .testTag("engine_toggle_${engine.packageName}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(engine.label.ifBlank { engine.packageName }, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            text = if (isDisabled) "Off — will not narrate" else engine.packageName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    androidx.compose.material3.Switch(
+                                        checked = !isDisabled,
+                                        onCheckedChange = null
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (show_reading) {
+            item {
+                SettingsGroupHeader(
+                    title = "Reading",
+                    explanation = "How a book is laid out and turned. Font size, spacing and theme stay in the book's own display settings, where there is a live preview.",
+                    testTag = "settings_group_reading"
+                )
+            }
+
+            // The default reading mode lives here as well as in the reader, because it is a
+            // preference rather than a per-session choice: choosing it should not require
+            // opening a book first.
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    ReadingModeSection(
+                        readerSettings = readerSettings,
+                        onUpdateSettings = { transform ->
+                            val next = transform(readerSettings)
+                            scope.launch { prefsRepo.updateReaderSettings { next } }
+                            readerSettings
+                        },
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // No appearance controls here on purpose: font size, spacing, theme
+                        // and margins are edited in the reader's own sheet, with a live
+                        // preview. Two editors for one preference is how the shelf, the mini
+                        // bar and the rules scope each went wrong (8J, bug 6).
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Volume keys turn pages", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Use Volume Down / Up to turn pages or scroll while reading",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = readerSettings.volumeKeysTurnPages,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        prefsRepo.updateReaderSettings { it.copy(volumeKeysTurnPages = checked) }
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_volume_keys_switch")
+                            )
+                        }
+
+                    }
+                }
+            }
+
+            }
+            if (show_listening) {
+            item {
+                SettingsGroupHeader(
+                    title = "Listening & voices",
+                    explanation = "Engine, language, voice, speed and pitch, plus the rules that change how words are spoken.",
+                    testTag = "settings_group_listening"
                 )
             }
 
@@ -300,7 +561,7 @@ fun SettingsScreen(
                         Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Default Engine, Language & Voice", style = MaterialTheme.typography.titleSmall)
+                            Text("Voice and engine", style = MaterialTheme.typography.titleSmall)
                             val summary = buildString {
                                 append(ttsState.availableEngines.firstOrNull { it.packageName == ttsState.selectedEnginePackage }?.label ?: "System Default")
                                 if (ttsState.selectedLocaleTag.isNotBlank()) append(" • ${ttsState.selectedLocaleTag}")
@@ -343,7 +604,7 @@ fun SettingsScreen(
                         Icon(Icons.Default.Spellcheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Speaking Text Process", style = MaterialTheme.typography.titleSmall)
+                            Text("Text & pronunciation rules", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 text = "Custom pronunciation & word replacement rules for TTS and audio export",
                                 style = MaterialTheme.typography.bodySmall,
@@ -358,13 +619,103 @@ fun SettingsScreen(
                 }
             }
 
+            }
+            if (show_playback) {
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Floating Overlay Controls",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "Playback",
+                    explanation = "How far the skip buttons jump in the audiobook player.",
+                    testTag = "settings_group_playback"
                 )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SettingsStepperRow(
+                            title = "Rewind",
+                            seconds = readerSettings.audiobookRewindSeconds,
+                            testTag = "settings_rewind",
+                            onChange = { next ->
+                                scope.launch {
+                                    prefsRepo.updateReaderSettings { it.copy(audiobookRewindSeconds = next) }
+                                }
+                            }
+                        )
+                        SettingsStepperRow(
+                            title = "Forward",
+                            seconds = readerSettings.audiobookForwardSeconds,
+                            testTag = "settings_forward",
+                            onChange = { next ->
+                                scope.launch {
+                                    prefsRepo.updateReaderSettings { it.copy(audiobookForwardSeconds = next) }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            }
+            if (show_appearance) {
+            item {
+                SettingsGroupHeader(
+                    title = "Appearance",
+                    explanation = "The app theme and how the floating player looks.",
+                    testTag = "settings_group_appearance"
+                )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column {
+                            Text("Theme", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "System follows the phone's dark mode. Light and dark " +
+                                    "override it for LexiVoice only; a book's own reading theme " +
+                                    "is still chosen inside the book.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppThemeMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = appThemeMode == mode,
+                                    onClick = {
+                                        scope.launch { prefsRepo.setAppThemeMode(mode) }
+                                    },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.testTag(
+                                        "settings_theme_mode_${mode.name.lowercase()}"
+                                    )
+                                )
+                            }
+                        }
+                        Text(
+                            text = appThemeMode.description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             item {
@@ -379,12 +730,13 @@ fun SettingsScreen(
                 )
             }
 
+            }
+            if (show_library) {
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Reader & Library Behavior",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "Library & folders",
+                    explanation = "What the Library screen shows.",
+                    testTag = "settings_group_library"
                 )
             }
 
@@ -402,7 +754,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Show Folder Categories in Library", style = MaterialTheme.typography.titleSmall)
+                                Text("Show folder filters in the library", style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     "Display indexed folder filter pills in the Library screen",
                                     style = MaterialTheme.typography.bodySmall,
@@ -420,46 +772,74 @@ fun SettingsScreen(
                             )
                         }
                         HorizontalDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Volume Keys Turn Pages", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Use Volume Down / Up to turn pages or scroll while reading",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = readerSettings.volumeKeysTurnPages,
-                                onCheckedChange = { checked ->
-                                    scope.launch {
-                                        prefsRepo.updateReaderSettings { it.copy(volumeKeysTurnPages = checked) }
-                                    }
-                                },
-                                modifier = Modifier.testTag("settings_volume_keys_switch")
-                            )
-                        }
-
                     }
                 }
             }
 
+            }
+            if (show_production) {
+            if (savedExportFolders.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Production defaults",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Where exports are saved. ${savedExportFolders.size} folder(s) saved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                items(savedExportFolders, key = { it.uri }) { folder ->
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = folder.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    scope.launch { prefsRepo.removeSavedExportFolder(folder.uri) }
+                                }
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Saved Export Folder")
+                            }
+                        }
+                    }
+                }
+            }
+
+            }
+            if (show_storage) {
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Permissions & Background Access",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsGroupHeader(
+                    title = "Storage & permissions",
+                    explanation = "Notifications, file access, the overlay and battery, each with its status.",
+                    testTag = "settings_group_storage"
                 )
             }
 
             item {
                 SettingsPermissionCard(
-                    title = "Notifications (Media & Batch Export)",
+                    title = "Notifications",
                     subtitle = if (hasNotificationPerm) "Granted — lock-screen media controls & dual-progress export notifications active"
                     else "Needed for Android 13+ background playback & export progress notifications",
                     isGranted = hasNotificationPerm,
@@ -475,7 +855,7 @@ fun SettingsScreen(
             if (hasAllFilesScanCapability) {
                 item {
                     SettingsPermissionCard(
-                        title = "Full-Device Book Scanning",
+                        title = "Find books anywhere on the device",
                         subtitle = if (hasAllFilesAccess)
                             "Granted — EPUBs anywhere on this device are found automatically"
                         else "Allow LexiVoice Pro to scan all folders for EPUBs automatically",
@@ -499,7 +879,7 @@ fun SettingsScreen(
 
             item {
                 SettingsPermissionCard(
-                    title = "Audiobook Auto-Discovery",
+                    title = "Find audiobooks automatically",
                     subtitle = if (hasAudioMediaAccess) "Granted — .m4b and .mp3 audiobooks are found automatically"
                     else "Allow LexiVoice to find audiobooks on this device automatically",
                     isGranted = hasAudioMediaAccess,
@@ -535,7 +915,7 @@ fun SettingsScreen(
 
             item {
                 SettingsPermissionCard(
-                    title = "Battery Optimization (Unrestricted Background)",
+                    title = "Keep running in the background",
                     subtitle = if (isIgnoringBatteryOptimizations) {
                         "Unrestricted — TTS playback and batch MP3/M4B export stay alive in background"
                     } else {
@@ -561,11 +941,81 @@ fun SettingsScreen(
             }
 
             item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "App Updates",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
+                SettingsValidatorRow(
+                    installed = validatorInstalled,
+                    onRemove = {
+                        EpubCheckRunner.remove(context)
+                        validatorInstalled = EpubCheckRunner.isAvailable(context)
+                    }
+                )
+            }
+
+            }
+            if (show_backup) {
+            item {
+                SettingsGroupHeader(
+                    title = "Backup & restore",
+                    explanation = "Export your rules, bookmarks and progress, or import them back.",
+                    testTag = "settings_group_backup"
+                )
+            }
+
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "LexiVoice automatically mirrors ${BackupSyncRepository.AUTO_MIRROR_FILENAME} to your configured audio export folder whenever rules, bookmarks, or highlights change.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    exportBackupLauncher.launch(BackupSyncRepository.AUTO_MIRROR_FILENAME)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_export_backup_button")
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export (.json)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Button(
+                                onClick = {
+                                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_import_backup_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import / Merge", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+
+            }
+            if (show_about) {
+            item {
+                SettingsGroupHeader(
+                    title = "About & updates",
+                    explanation = "Version, update checks and credits.",
+                    testTag = "settings_group_about"
                 )
             }
 
@@ -645,7 +1095,7 @@ fun SettingsScreen(
                                 .fillMaxWidth()
                                 .testTag("settings_check_updates_button")
                         ) {
-                            Text(if (updateBusy) "Working\u2026" else "Check for Updates")
+                            Text(if (updateBusy) "Working\u2026" else "Check for updates")
                         }
                         if (updateMessage.isNotBlank()) {
                             Text(
@@ -657,107 +1107,6 @@ fun SettingsScreen(
                     }
                 }
             }
-
-            item {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Backup & Sync (Rules, Highlights & Progress)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            item {
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "LexiVoice automatically mirrors ${BackupSyncRepository.AUTO_MIRROR_FILENAME} to your configured audio export folder whenever rules, bookmarks, or highlights change.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    exportBackupLauncher.launch(BackupSyncRepository.AUTO_MIRROR_FILENAME)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_export_backup_button")
-                            ) {
-                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Export (.json)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Button(
-                                onClick = {
-                                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_import_backup_button")
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Import / Merge", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (savedExportFolders.isNotEmpty()) {
-                item {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Saved Audio Export Folders (${savedExportFolders.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                items(savedExportFolders, key = { it.uri }) { folder ->
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = folder.displayName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = {
-                                    scope.launch { prefsRepo.removeSavedExportFolder(folder.uri) }
-                                }
-                            ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Saved Export Folder")
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -767,6 +1116,48 @@ fun SettingsScreen(
             ttsState = ttsState,
             onDismiss = { showTtsSheet = false }
         )
+    }
+}
+
+/**
+ * One playback skip setting: a label, the current value, and -/+ in five-second steps.
+ * Clamped to the range PreferencesRepository already enforces, so the UI cannot ask for
+ * a value the repository would silently change.
+ */
+@Composable
+private fun SettingsStepperRow(
+    title: String,
+    seconds: Int,
+    testTag: String,
+    onChange: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "${seconds}s",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        IconButton(
+            onClick = { onChange((seconds - 5).coerceIn(5, 300)) },
+            enabled = seconds > 5,
+            modifier = Modifier.testTag("${testTag}_minus")
+        ) {
+            Icon(Icons.Default.Remove, contentDescription = "Less $title")
+        }
+        IconButton(
+            onClick = { onChange((seconds + 5).coerceIn(5, 300)) },
+            enabled = seconds < 300,
+            modifier = Modifier.testTag("${testTag}_plus")
+        ) {
+            Icon(Icons.Default.Add, contentDescription = "More $title")
+        }
     }
 }
 
@@ -814,9 +1205,17 @@ private fun FloatingOverlayControlsCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Enable Floating Playback Overlay", style = MaterialTheme.typography.titleSmall)
+                    Text("Show the floating player", style = MaterialTheme.typography.titleSmall)
+                    // The label carries the scope (S18): this switch is about the surfaces
+                    // that float — the bubble over other apps and the floating popup. The
+                    // bar docked at the bottom of LexiVoice is part of the screen, not an
+                    // overlay, so it is not what this turns off.
                     Text(
-                        text = if (settings.masterEnabled) "Enabled — popup bar & 48dp bubble active" else "Disabled globally",
+                        text = if (settings.masterEnabled) {
+                            "On: the bubble over other apps and the floating popup. The docked player inside LexiVoice always shows."
+                        } else {
+                            "Off: no bubble over other apps and no floating popup. The docked player inside LexiVoice still shows."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1091,6 +1490,74 @@ private fun parseHexColorOrNull(raw: String): Int? {
         6 -> clean.toLongOrNull(16)?.let { (0xFF000000L or it).toInt() }
         8 -> clean.toLongOrNull(16)?.toInt()
         else -> null
+    }
+}
+
+/**
+ * The downloaded EPUBCheck validator (8.17 group 7).
+ *
+ * Remove frees the space and re-enables the download in the export wizard's check step.
+ * The installed version is not shown: the version constant is private inside
+ * EpubCheckRunner.kt, a section 11.1 file, and a getter there would need an exception.
+ */
+@Composable
+private fun SettingsValidatorRow(
+    installed: Boolean,
+    onRemove: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_epubcheck_row")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = if (installed) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "Downloaded validator", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (installed) {
+                        "Installed. Used only when you pick the official EPUBCheck."
+                    } else {
+                        "Not downloaded. ${EpubCheckRunner.downloadSizeLabel()} if you pick the official EPUBCheck."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (installed) {
+                TextButton(
+                    onClick = onRemove,
+                    modifier = Modifier.testTag("settings_epubcheck_remove_button")
+                ) {
+                    Text("Remove")
+                }
+            } else {
+                Text(
+                    text = "Not installed",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 

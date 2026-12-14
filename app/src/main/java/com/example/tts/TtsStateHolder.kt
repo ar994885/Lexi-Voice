@@ -22,7 +22,32 @@ enum class TtsSourceType {
 
 data class TtsEngineOption(
     val packageName: String,
-    val label: String
+    val label: String,
+    /**
+     * False when the reader switched this engine off in Settings.
+     *
+     * A disabled engine still appears in the Settings list — that is where the switch
+     * lives, so hiding it would make the switch impossible to find again — but it is
+     * never offered as a narration engine and never asked for its voices.
+     */
+    val isEnabled: Boolean = true
+)
+
+/**
+ * What happened when one installed engine was asked for its voices.
+ *
+ * The picker needs this to show an engine that reported nothing: "no voices" and
+ * "could not start" look identical in a voice list, and both used to look like the
+ * engine was never installed at all.
+ */
+data class TtsEngineCatalog(
+    val enginePackage: String,
+    val engineLabel: String,
+    val voiceCount: Int = 0,
+    /** Voices on this engine that need a network connection. */
+    val networkVoiceCount: Int = 0,
+    /** Non-blank when the engine could not be started or refused to list voices. */
+    val errorMessage: String = ""
 )
 
 data class TtsLanguageOption(
@@ -35,7 +60,9 @@ data class TtsVoiceOption(
     val name: String,
     val localeTag: String,
     val displayLocale: String,
-    val isNetworkRequired: Boolean
+    val isNetworkRequired: Boolean,
+    val enginePackage: String = "",
+    val engineLabel: String = ""
 )
 
 data class TtsPlaybackState(
@@ -76,7 +103,23 @@ data class TtsPlaybackState(
      */
     val ttsErrorMessage: String = "",
     /** True when [ttsErrorMessage] means the language has no installed voice data. */
-    val missingVoiceData: Boolean = false
+    val missingVoiceData: Boolean = false,
+    /** True while narration assigns a voice per character. */
+    val multiVoiceEnabled: Boolean = false,
+    /** Who is speaking right now, for the docked bar. */
+    val activeSpeakerName: String = "",
+    val activeSpeakerGender: String = "",
+    val activeSpeakerColorHex: String = "#C96528",
+    val activeSpeakerVoiceLabel: String = "",
+    val isAnalyzingChapter: Boolean = false,
+    /** Set when a character voice could not start, so the sheet can offer a way out. */
+    val multiVoiceErrorMessage: String = "",
+    /** Every voice on every installed engine, for the cast picker. */
+    val allMultiEngineVoices: List<TtsVoiceOption> = emptyList(),
+    /** One entry per installed engine the picker was built from, with its load status. */
+    val multiEngineCatalogs: List<TtsEngineCatalog> = emptyList(),
+    /** Engines the reader has switched off; the Settings list shows them as Off. */
+    val disabledEngines: Set<String> = emptySet()
 )
 
 data class TtsSessionContent(
@@ -91,9 +134,40 @@ data class TtsSessionContent(
     val sentences: List<ReaderSentence>
 )
 
+/**
+ * One word paint instruction for the reader.
+ *
+ * [start]..[end] are character offsets inside the sentence span's textContent, in
+ * UTF-16 units. A frame with [start] below zero means "clear the word paint"; the
+ * sentence highlight is unaffected.
+ */
+data class WordPaintFrame(
+    val sentenceIndex: Int,
+    val start: Int,
+    val end: Int,
+    /** Playback generation this frame belongs to, so a stale frame can be dropped. */
+    val generation: Int = 0
+) {
+    val isClear: Boolean get() = sentenceIndex < 0 || start < 0 || end <= start
+
+    companion object {
+        val CLEAR = WordPaintFrame(-1, -1, -1, 0)
+    }
+}
+
 object TtsStateHolder {
     private val _state = MutableStateFlow(TtsPlaybackState())
     val state: StateFlow<TtsPlaybackState> = _state.asStateFlow()
+
+    /**
+     * Word paint runs on its own conflated stream.
+     *
+     * Putting it in [TtsPlaybackState] would emit a whole playback state — and with it a
+     * notification rebuild and every Compose reader of the state — up to fifteen times a
+     * second while a sentence is read.
+     */
+    private val _wordPaint = MutableStateFlow<WordPaintFrame?>(null)
+    val wordPaint: StateFlow<WordPaintFrame?> = _wordPaint.asStateFlow()
 
     @Volatile
     var sessionContent: TtsSessionContent? = null
@@ -105,5 +179,13 @@ object TtsStateHolder {
 
     fun setSessionContent(content: TtsSessionContent) {
         sessionContent = content
+    }
+
+    fun setWordPaint(frame: WordPaintFrame?) {
+        _wordPaint.value = frame
+    }
+
+    fun clearWordPaint() {
+        _wordPaint.value = null
     }
 }

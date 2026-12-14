@@ -82,6 +82,16 @@ class PronunciationRepository(
         return resultId
     }
 
+    /**
+     * Writes an existing rule back unchanged apart from the fields the caller edited.
+     * Used by the per-rule Spoken / Shown switches on S15, which flip one flag at a time
+     * and must not go through the editor dialog to do it.
+     */
+    suspend fun saveRuleFrom(entity: PronunciationRuleEntity) {
+        dao.updateRule(entity)
+        onDataChanged()
+    }
+
     suspend fun setRuleEnabled(id: Long, enabled: Boolean) {
         dao.setRuleEnabled(id, enabled)
         onDataChanged()

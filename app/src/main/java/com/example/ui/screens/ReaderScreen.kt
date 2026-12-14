@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.view.KeyEvent
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,10 +17,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
@@ -40,33 +42,27 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Bookmarks
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,9 +73,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -90,8 +88,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -100,47 +96,52 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
-import com.example.data.prefs.ReaderMode
+import com.example.attribution.CharacterCastJsonStore
+import com.example.data.repo.WholeBookCastStateHolder
 import com.example.export.ExportChaptersActivity
 import com.example.export.ExportStateHolder
-import com.example.overlay.FloatingOverlayController
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsSourceType
 import com.example.tts.TtsStateHolder
+import com.example.overlay.FloatingOverlayController
 import com.example.ui.ReaderViewModel
-import com.example.ui.components.isSafeExternalUrl
 import com.example.ui.components.BookmarksAndHighlightsSheet
+import com.example.ui.components.CharacterCastSheet
+import com.example.ui.components.ChapterPullDirection
 import com.example.ui.components.CustomCssEditorDialog
 import com.example.ui.components.CustomThemeCreatorDialog
 import com.example.ui.components.EpubWebView
 import com.example.ui.components.InBookSearchSheet
 import com.example.ui.components.ReaderAppearanceBottomBar
 import com.example.ui.components.ReaderAudioPlayerDockedBar
-import com.example.ui.components.ReaderTypographySheet
 import com.example.ui.components.ReaderControlSheet
-import com.example.ui.components.ReaderEpubCheckPromptDialog
-import com.example.ui.components.ReaderMetadataDraft
-import com.example.ui.components.ReaderMetadataDialog
 import com.example.ui.components.ReaderMiscSheet
+import com.example.data.prefs.ReaderMode
+import com.example.ui.components.PagedReader
+import com.example.ui.components.SeamlessChapterBannerHoldMs
+import com.example.ui.components.SeamlessChapterTransitionBanner
 import com.example.ui.components.ReaderPullRing
-import com.example.ui.components.ChapterPullDirection
-import androidx.compose.runtime.mutableFloatStateOf
 import com.example.ui.components.ReaderSettingsHubSheet
 import com.example.ui.components.ReaderSettingsPanel
+import com.example.ui.components.ReaderTypographySheet
 import com.example.ui.components.TextSelectionActionBar
 import com.example.ui.components.TextSelectionRectInfo
 import com.example.ui.components.TtsControlsModalSheet
+import com.example.ui.components.isSafeExternalUrl
 import com.example.ui.theme.ReaderThemeMode
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -156,6 +157,8 @@ fun ReaderScreen(
     onBack: () -> Unit,
     onOpenPronunciationRules: (Long) -> Unit = {},
     onOpenAudiobook: (Long) -> Unit = {},
+    onOpenBookDetails: (Long) -> Unit = {},
+    onExportEditedBook: (Long) -> Unit = {},
     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -173,7 +176,6 @@ fun ReaderScreen(
     val importedCustomFonts by viewModel.importedCustomFonts.collectAsStateWithLifecycle()
     val allBookmarksAndHighlights by viewModel.bookmarksAndHighlights.collectAsStateWithLifecycle(initialValue = emptyList())
     val ttsState by TtsStateHolder.state.collectAsStateWithLifecycle()
-    val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
     val exportProgress by ExportStateHolder.state.collectAsStateWithLifecycle()
 
     val bookFileKey = uiState.book?.fileKey.orEmpty()
@@ -186,6 +188,8 @@ fun ReaderScreen(
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val primaryAudiobook = linkedAudiobooks.firstOrNull()
 
+    val castCandidates by viewModel.castCandidates.collectAsStateWithLifecycle()
+    val wholeBookScan by WholeBookCastStateHolder.state.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
@@ -193,7 +197,6 @@ fun ReaderScreen(
     var showTocSheet by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
-    var showHighlightsSheet by remember { mutableStateOf(false) }
     var showEditedTermsSheet by remember { mutableStateOf(false) }
     var termPrefill by remember { mutableStateOf("") }
     val editedTerms by viewModel.editedTerms.collectAsStateWithLifecycle()
@@ -201,28 +204,28 @@ fun ReaderScreen(
     var pullDirection by remember { mutableIntStateOf(0) }
     var pullProgress by remember { mutableFloatStateOf(0f) }
     var pullCommitting by remember { mutableStateOf(false) }
+    // Title of the chapter just crossed into, held for the bubble's lifetime.
+    // Null means no bubble; the timer below clears it back to null.
+    var seamlessBannerTitle by remember { mutableStateOf<String?>(null) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showReaderSettingsHub by remember { mutableStateOf(false) }
     var showReaderControlSheet by remember { mutableStateOf(false) }
     var showReaderMiscSheet by remember { mutableStateOf(false) }
-    var showReaderMetadataDialog by remember { mutableStateOf(false) }
-    // Metadata for the next export only. Never written back to the library.
-    var pendingExportMetadata by remember { mutableStateOf<com.example.export.EpubMetadataOverride?>(null) }
-    var metadataDraft by remember { mutableStateOf(ReaderMetadataDraft()) }
-    var pickedCoverBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var pickedCoverMime by remember { mutableStateOf<String?>(null) }
-    var validationReport by remember { mutableStateOf<com.example.export.EpubValidationReport?>(null) }
     var noteTargetId by remember { mutableStateOf<Long?>(null) }
     var noteDraftOpen by remember { mutableStateOf(false) }
     var noteDraftImage by remember { mutableStateOf("") }
     var noteImageBase64 by remember { mutableStateOf("") }
-    // EPUBCheck is optional: 21 MB, downloaded only if the reader asks for it.
-    var epubCheckPrompt by remember { mutableStateOf(false) }
-    var epubCheckBusy by remember { mutableStateOf(false) }
-    var epubCheckProgress by remember { mutableStateOf("") }
-    var pendingValidationUri by remember { mutableStateOf<Uri?>(null) }
     var showCustomCssDialog by remember { mutableStateOf(false) }
     var showCustomThemeDialog by remember { mutableStateOf(false) }
+    val castImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importCastSnapshot(uri) { message ->
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -237,63 +240,6 @@ fun ReaderScreen(
                     com.example.ui.components.NoteImages.encode(context, uri)
                 }
                 if (encoded.isNotBlank()) noteImageBase64 = encoded
-            }
-        }
-    }
-    val coverPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val loaded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        if (bytes != null) mime to bytes else null
-                    }.getOrNull()
-                }
-                if (loaded != null) {
-                    pickedCoverMime = loaded.first
-                    pickedCoverBytes = loaded.second
-                }
-            }
-        }
-    }
-    val exportEditedEpubLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/epub+zip")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch { snackbarHostState.showSnackbar("Exporting edited EPUB...") }
-            viewModel.exportEditedEpub(uri, pendingExportMetadata) { result ->
-                scope.launch {
-                    if (result.success) {
-                        // Check what we just wrote, not what we started from.
-                        // The real EPUBCheck is offered as an optional download;
-                        // without it the built-in structural checker runs instead.
-                        pendingValidationUri = uri
-                        if (com.example.export.EpubCheckRunner.isAvailable(context)) {
-                            val real = com.example.export.EpubCheckRunner.validate(context, uri)
-                            validationReport = real?.asReport()
-                                ?: com.example.export.EpubValidator.validate(context, uri)
-                        } else {
-                            epubCheckPrompt = true
-                        }
-                        val snackResult = snackbarHostState.showSnackbar(
-                            message = "Saved edited EPUB (${result.processedChapters} chapter(s) updated)",
-                            actionLabel = "Import Copy to Library",
-                            duration = SnackbarDuration.Long
-                        )
-                        if (snackResult == SnackbarResult.ActionPerformed) {
-                            val imported = app.libraryRepository.importSingleEpubUri(uri)
-                            snackbarHostState.showSnackbar(
-                                if (imported != null) "Imported \"${imported.title}\" to Library"
-                                else "Saved EPUB; could not auto-import copy"
-                            )
-                        }
-                    } else {
-                        snackbarHostState.showSnackbar(result.errorMessage ?: "EPUB export failed.")
-                    }
-                }
             }
         }
     }
@@ -313,7 +259,48 @@ fun ReaderScreen(
     var webViewContainerSize by remember { mutableStateOf(IntSize.Zero) }
     var selectionPillSize by remember { mutableStateOf(IntSize.Zero) }
     var showQuickRuleDialog by remember { mutableStateOf(false) }
-    var latestScrollY by remember { mutableIntStateOf(0) }
+    // rememberSaveable: this is the only value handed to saveScrollProgress, so a rotation
+    // used to start the new composition at 0 and save that over the real position (9.3,
+    // bug 5).
+    var latestScrollY by rememberSaveable { mutableIntStateOf(0) }
+
+    // Cold open: the reader used to start every book at the chapter heading, because this
+    // offset began at 0 and nothing read the saved one back. Paged mode restored its place
+    // and scroll mode did not. Seed it once per book from the row, and only when the row's
+    // chapter is the chapter being shown — on a chapter change the stored offset belongs to
+    // the chapter the reader has already left.
+    var scrollOffsetSeeded by remember(uiState.book?.id) { mutableStateOf(false) }
+    LaunchedEffect(uiState.book?.id, uiState.currentChapterIndex) {
+        val book = uiState.book ?: return@LaunchedEffect
+        val sameChapterAsSaved = book.currentChapterIndex == uiState.currentChapterIndex
+        // First open of this book: adopt the saved offset when it belongs to this chapter.
+        // Every later chapter change resets it, so a save taken after the change cannot
+        // write the previous chapter's pixel offset against the new one.
+        latestScrollY = if (!scrollOffsetSeeded && sameChapterAsSaved) book.scrollOffset else 0
+        scrollOffsetSeeded = true
+    }
+    // Reading position as a 0..1 share of the chapter. This is the only unit both readers
+    // understand, so it is what carries the place across a mode switch. The pixel offset
+    // above stays authoritative for Continuous Flow and for anything already saved.
+    // Phase 15.6 — a cold open in Paged mode restores the saved place. The initialiser runs
+    // once per chapter key, so the guard matters twice: only seed when the book row's chapter
+    // is the chapter being shown (on a chapter change it is stale and the new chapter starts
+    // at the top), and only in Paged mode (in Continuous Flow the ratio would reach the scroll
+    // surface through scrollFractionTrigger below — a jump to a place never chosen there).
+    val savedPagedRatio = uiState.book?.pagedRatio ?: -1f
+    var chapterProgressRatio by rememberSaveable(uiState.currentChapterIndex) {
+        mutableFloatStateOf(
+            if (readerSettings.readingMode == ReaderMode.PAGED &&
+                savedPagedRatio in 0f..1f &&
+                uiState.book?.currentChapterIndex == uiState.currentChapterIndex
+            ) savedPagedRatio else 0f
+        )
+    }
+    var scrollFractionTrigger by remember { mutableStateOf<Pair<Float, Long>?>(null) }
+    // Phase 15.2 — following the spoken sentence. One flag drives both the scroll and the
+    // dimming, so the page can never be following in one sense and not the other.
+    var followEnabled by remember(bookId) { mutableStateOf(false) }
+    var followTrigger by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var showAudiobookAvailablePrompt by remember(bookId) { mutableStateOf(false) }
     var promptedAudiobookForSession by remember(bookId) { mutableStateOf(false) }
     var pendingTtsActionDuringExport by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -344,6 +331,17 @@ fun ReaderScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    // Neighbours for Paged mode's chapter peel. Empty until the preload lands, which is
+    // fine: the engine refuses a peel it has no page for.
+    val bookCharacters by viewModel.bookCharacters.collectAsStateWithLifecycle()
+    val isAnalyzingCast by viewModel.isAnalyzingCast.collectAsStateWithLifecycle()
+    val narrativeConfig by viewModel.narrativeConfig.collectAsStateWithLifecycle()
+    val castingError by viewModel.castingError.collectAsStateWithLifecycle()
+    var showCharacterCastSheet by remember { mutableStateOf(false) }
+
+    val prevChapterNeighbor by viewModel.prevChapterNeighbor.collectAsStateWithLifecycle()
+    val nextChapterNeighbor by viewModel.nextChapterNeighbor.collectAsStateWithLifecycle()
 
     val chapterHighlights = remember(allBookmarksAndHighlights, uiState.currentChapterIndex) {
         allBookmarksAndHighlights.filter {
@@ -388,10 +386,12 @@ fun ReaderScreen(
             onRegisterVolumeKeyHandler { keyCode ->
                 when (keyCode) {
                     KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                        followEnabled = false
                         pageFlipTrigger = 1 to System.nanoTime()
                         true
                     }
                     KeyEvent.KEYCODE_VOLUME_UP -> {
+                        followEnabled = false
                         pageFlipTrigger = -1 to System.nanoTime()
                         true
                     }
@@ -406,6 +406,29 @@ fun ReaderScreen(
         }
     }
 
+    // The reader's docked bar is a transport of its own, so the floating bubble stands
+    // down for exactly as long as that bar is on screen. Hide the bar (the X, or the
+    // centre tap) and the bubble is free to come back.
+    DisposableEffect(showAudioPlayerBar) {
+        FloatingOverlayController.setPlayerSurface("reader_docked_bar", showAudioPlayerBar)
+        onDispose { FloatingOverlayController.setPlayerSurface("reader_docked_bar", false) }
+    }
+
+    // Back is not the only way out. Swiping the app away never runs BackHandler, so the
+    // position was never written and the next cold open started at the top of the chapter.
+    // ON_STOP is the last callback a swipe reliably delivers.
+    val readerLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(readerLifecycleOwner, uiState.book?.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && uiState.book != null) {
+                viewModel.saveScrollProgress(latestScrollY)
+                viewModel.flushPagedRatio(chapterProgressRatio)
+            }
+        }
+        readerLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { readerLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(pullCommitting) {
         if (pullCommitting) {
             kotlinx.coroutines.delay(280)
@@ -413,8 +436,50 @@ fun ReaderScreen(
         }
     }
 
+    // Entering Continuous Flow with a ratio in hand means Paged mode left off partway
+    // through the chapter: scroll there. Entering Paged does the same in reverse through
+    // initialProgressRatio, so both directions agree on one number.
+    LaunchedEffect(readerSettings.readingMode, uiState.currentChapterIndex) {
+        if (readerSettings.readingMode == ReaderMode.SCROLL && chapterProgressRatio > 0f) {
+            scrollFractionTrigger = chapterProgressRatio to System.nanoTime()
+        }
+    }
+
+    // The bubble is time-boxed, not event-boxed: whatever sets a title, it goes
+    // away 1.8 s later. Re-setting a title restarts the effect, so a fast pair of
+    // transitions shows the latest chapter for a full hold instead of stacking.
+    // The bubble follows the chapter that is open, not the one requested: it fires when the
+    // payload for the new chapter arrives, so its title can never name a chapter the reader
+    // is not looking at. Forward moves only — going back needs no announcement, and the
+    // first chapter of a session is not a transition.
+    var lastAnnouncedChapter by rememberSaveable { mutableIntStateOf(-1) }
+    LaunchedEffect(uiState.currentChapterIndex, uiState.webChapterPayload) {
+        val payload = uiState.webChapterPayload ?: return@LaunchedEffect
+        val index = uiState.currentChapterIndex
+        if (lastAnnouncedChapter == -1) {
+            lastAnnouncedChapter = index
+            return@LaunchedEffect
+        }
+        if (index == lastAnnouncedChapter + 1 && payload.chapterIndex == index) {
+            seamlessBannerTitle = uiState.chapters.getOrNull(index)
+                ?.title
+                ?.takeIf { it.isNotBlank() }
+                ?: payload.chapterTitle.takeIf { it.isNotBlank() }
+                ?: "Chapter ${index + 1}"
+        }
+        lastAnnouncedChapter = index
+    }
+
+    LaunchedEffect(seamlessBannerTitle) {
+        if (!seamlessBannerTitle.isNullOrBlank()) {
+            kotlinx.coroutines.delay(SeamlessChapterBannerHoldMs)
+            seamlessBannerTitle = null
+        }
+    }
+
     BackHandler {
         viewModel.saveScrollProgress(latestScrollY)
+        viewModel.flushPagedRatio(chapterProgressRatio)
         onBack()
     }
 
@@ -432,6 +497,38 @@ fun ReaderScreen(
     val isTtsPlayingThisBook = ttsState.isActive &&
         ttsState.sourceType == TtsSourceType.BOOK &&
         ttsState.bookId == bookId
+
+    // Word paint is only meaningful on the surface showing the book that is being read,
+    // in the chapter that is being read, while it is actually playing. Everything else —
+    // another book, another chapter, a paused player — keeps the sentence highlight and
+    // nothing more.
+    val liveWordPaint by TtsStateHolder.wordPaint.collectAsStateWithLifecycle()
+    val wordPaintFrame = liveWordPaint?.takeIf {
+        isTtsPlayingThisBook &&
+            ttsState.isPlaying &&
+            ttsState.chapterIndex == uiState.currentChapterIndex
+    }
+
+    // The follow/stop rule (Phase 15.2): following is on while TTS reads this chapter in
+    // the reader, off when playback stops, and re-armed by a chapter change. A manual
+    // scroll turns it off until one of those happens.
+    // Phase 15.6 — a chapter change starts the ratio again at the top; write that straight
+    // away so a TOC jump cannot leave the previous chapter's ratio attached to the new index.
+    LaunchedEffect(uiState.currentChapterIndex) {
+        if (readerSettings.readingMode == ReaderMode.PAGED) {
+            viewModel.flushPagedRatio(chapterProgressRatio)
+        }
+    }
+    LaunchedEffect(isTtsPlayingThisBook, ttsState.chapterIndex, uiState.currentChapterIndex) {
+        followEnabled = isTtsPlayingThisBook && ttsState.chapterIndex == uiState.currentChapterIndex
+    }
+    // Debounced: a fast sentence advance collapses into one scroll instead of a stack.
+    LaunchedEffect(ttsState.sentenceIndex, followEnabled, uiState.currentChapterIndex) {
+        if (followEnabled && isTtsPlayingThisBook && ttsState.chapterIndex == uiState.currentChapterIndex) {
+            kotlinx.coroutines.delay(120)
+            followTrigger = ttsState.sentenceIndex to System.nanoTime()
+        }
+    }
 
     // Coming back into a book that is already being read aloud should show the
     // player bar straight away instead of making the user hunt for the headphones
@@ -596,94 +693,219 @@ fun ReaderScreen(
                             uiState.jumpHighlightSentenceIndex
                         }
 
-                        EpubWebView(
-                            fileKey = book.fileKey,
-                            isDirectPath = book.isDirectPath,
-                            chapterPayload = payload,
-                            readerSettings = readerSettings,
-                            activeSentenceIndex = activeGlobalIdx,
-                            hasPrevChapter = uiState.currentChapterIndex > 0,
-                            hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
-                            chapterHighlights = chapterHighlights,
-                            enableSentenceTap = false,
-                            onSentenceTapped = { _ -> },
-                            onPullPrevChapter = {
-                                if (uiState.currentChapterIndex > 0) {
-                                    // Pulling back has to land at the END of the previous
-                                    // chapter. This used to depend on paged mode, which is
-                                    // retired, so it always opened at the chapter's start.
-                                    viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
+                        if (readerSettings.readingMode == ReaderMode.PAGED) {
+                            // Paged mode is its own surface with its own engine. The scroll
+                            // reader is not mounted at all while this is up, so its physics
+                            // and its follow behaviour cannot be disturbed by pagination.
+                            PagedReader(
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                chapterPayload = payload,
+                                prevChapterPayload = prevChapterNeighbor,
+                                nextChapterPayload = nextChapterNeighbor,
+                                readerSettings = readerSettings,
+                                activeSentenceIndex = activeGlobalIdx,
+                                hasPrevChapter = uiState.currentChapterIndex > 0,
+                                hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
+                                chapterHighlights = chapterHighlights,
+                                anchoredTerms = editedTerms,
+                                wordPaint = wordPaintFrame,
+                                enableSentenceTap = false,
+                                onSentenceTapped = { _ -> },
+                                onPrevChapterRequested = {
+                                    if (uiState.currentChapterIndex > 0) {
+                                        viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
+                                    }
+                                },
+                                onNextChapterRequested = {
+                                    if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
+                                        viewModel.selectChapter(uiState.currentChapterIndex + 1)
+                                    } else if (!book.isFinished) {
+                                        showFinishBookDialog = true
+                                    }
+                                },
+                                onEndOfBookReached = {
+                                    if (uiState.currentChapterIndex >= uiState.chapters.lastIndex && !book.isFinished) {
+                                        showFinishBookDialog = true
+                                    }
+                                },
+                                onTextSelectedWithSentence = { selected, sentIdx ->
+                                    selectedWordForRule = selected.trim()
+                                    selectedSentenceForAction = sentIdx
+                                },
+                                onHighlightTapped = { id -> noteTargetId = id },
+                                onTextSelectedWithRect = { rectInfo ->
+                                    selectionRectInfo = rectInfo
+                                    if (rectInfo.text.isNotBlank()) {
+                                        selectedWordForRule = rectInfo.text.trim()
+                                    } else {
+                                        selectedWordForRule = ""
+                                        selectedSentenceForAction = -1
+                                    }
+                                },
+                                initialPageOnLoad = uiState.initialPageOnLoad,
+                                // Only when arriving from the other mode partway through the
+                                // chapter; a fresh open restores from its own saved position.
+                                initialProgressRatio = chapterProgressRatio
+                                    .takeIf { it > 0f && uiState.initialPageOnLoad == 0 },
+                                initialAnchorOnLoad = uiState.initialAnchorOnLoad,
+                                targetPageTrigger = targetPageTrigger,
+                                pageFlipTrigger = pageFlipTrigger,
+                                ratioJumpTrigger = scrollFractionTrigger,
+                                webActionTrigger = webActionTrigger,
+                                targetAnchorTrigger = targetAnchorTrigger,
+                                onPageStateChanged = { cur, tot ->
+                                    currentPage = cur
+                                    totalPages = tot
+                                },
+                                onProgressRatioChanged = { ratio ->
+                                    chapterProgressRatio = ratio
+                                    viewModel.savePagedRatio(ratio)
+                                },
+                                onCenterTapped = {
+                                    if (selectedWordForRule.isNotBlank()) {
+                                        clearTextSelection()
+                                    } else {
+                                        val hiding = showReaderChrome
+                                        if (!hiding && showAudioPlayerBar) {
+                                            showAudioPlayerBar = false
+                                        } else {
+                                            showReaderChrome = !showReaderChrome
+                                            if (hiding) showAudioPlayerBar = false
+                                        }
+                                    }
+                                },
+                                onExternalLinkClicked = { url -> pendingExternalUrl = url },
+                                onInternalLinkClicked = { rawHref ->
+                                    viewModel.navigateToInternalLink(rawHref) { anchor ->
+                                        targetAnchorTrigger = anchor to System.nanoTime()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            EpubWebView(
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                chapterPayload = payload,
+                                readerSettings = readerSettings,
+                                activeSentenceIndex = activeGlobalIdx,
+                                hasPrevChapter = uiState.currentChapterIndex > 0,
+                                hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
+                                chapterHighlights = chapterHighlights,
+                                wordPaint = wordPaintFrame,
+                                enableSentenceTap = false,
+                                onSentenceTapped = { _ -> },
+                                onPullPrevChapter = {
+                                    followEnabled = false
+                                    if (uiState.currentChapterIndex > 0) {
+                                        // Pulling back has to land at the END of the previous
+                                        // chapter. This used to depend on paged mode, which is
+                                        // retired, so it always opened at the chapter's start.
+                                        viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
+                                    }
+                                },
+                                onPullNextChapter = {
+                                    followEnabled = false
+                                    if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
+                                        // The bubble is raised by the effect below, once the
+                                        // chapter is actually open, so it cannot name a chapter
+                                        // that has not loaded yet.
+                                        viewModel.selectChapter(uiState.currentChapterIndex + 1)
+                                    } else if (!book.isFinished) {
+                                        showFinishBookDialog = true
+                                    }
+                                },
+                                onEndOfBookReached = {
+                                    if (uiState.currentChapterIndex >= uiState.chapters.lastIndex && !book.isFinished) {
+                                        showFinishBookDialog = true
+                                    }
+                                },
+                                // Handed back to the WebView once, on the first page load after a
+                                // configuration change; the WebView ignores it for later loads.
+                                initialScrollY = latestScrollY,
+                                scrollFractionTrigger = scrollFractionTrigger,
+                                onScrollFractionChanged = { fraction ->
+                                    chapterProgressRatio = fraction
+                                },
+                                followTrigger = followTrigger,
+                                followAnchorFraction = 0.4f,
+                                focusMode = followEnabled && isTtsPlayingThisBook,
+                                onUserScrollStarted = { followEnabled = false },
+                                onScrollChanged = { y ->
+                                    latestScrollY = y
+                                    // Written as the reader scrolls, not only on the way out:
+                                    // a swipe-away can kill the process before an exit-time
+                                    // save runs, which is why scroll mode reopened at the top.
+                                    viewModel.saveScrollProgressDebounced(y)
+                                },
+                                onTextSelectedWithSentence = { selected, sentIdx ->
+                                    selectedWordForRule = selected.trim()
+                                    selectedSentenceForAction = sentIdx
+                                },
+                                onHighlightTapped = { id -> noteTargetId = id },
+                                onTextSelectedWithRect = { rectInfo ->
+                                    selectionRectInfo = rectInfo
+                                    if (rectInfo.text.isNotBlank()) {
+                                        selectedWordForRule = rectInfo.text.trim()
+                                    } else {
+                                        selectedWordForRule = ""
+                                        selectedSentenceForAction = -1
+                                    }
+                                },
+                                initialPageOnLoad = uiState.initialPageOnLoad,
+                                initialAnchorOnLoad = uiState.initialAnchorOnLoad,
+                                targetPageTrigger = targetPageTrigger,
+                                pageFlipTrigger = pageFlipTrigger,
+                                webActionTrigger = webActionTrigger,
+                                targetAnchorTrigger = targetAnchorTrigger,
+                                onPageStateChanged = { cur, tot ->
+                                    currentPage = cur
+                                    totalPages = tot
+                                },
+                                onCenterTapped = {
+                                    if (selectedWordForRule.isNotBlank()) {
+                                        clearTextSelection()
+                                    } else {
+                                        // A centre tap always leaves the page clear: with the
+                                        // chrome hidden it dismisses the docked player, and
+                                        // with the chrome showing it hides the chrome and the
+                                        // player together.
+                                        val hiding = showReaderChrome
+                                        if (!hiding && showAudioPlayerBar) {
+                                            showAudioPlayerBar = false
+                                        } else {
+                                            showReaderChrome = !showReaderChrome
+                                            if (hiding) showAudioPlayerBar = false
+                                        }
+                                    }
+                                },
+                                onExternalLinkClicked = { url ->
+                                    pendingExternalUrl = url
+                                },
+                                onInternalLinkClicked = { rawHref ->
+                                    viewModel.navigateToInternalLink(rawHref) { anchor ->
+                                        targetAnchorTrigger = anchor to System.nanoTime()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                anchoredTerms = editedTerms,
+                                onPullProgress = { dir, progress ->
+                                    pullDirection = when (dir) {
+                                        ChapterPullDirection.NEXT -> 1
+                                        ChapterPullDirection.PREV -> -1
+                                        ChapterPullDirection.NONE -> 0
+                                    }
+                                    pullProgress = progress
+                                    if (progress >= 1f) pullCommitting = true
                                 }
-                            },
-                            onPullNextChapter = {
-                                if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
-                                    viewModel.selectChapter(uiState.currentChapterIndex + 1)
-                                } else if (!book.isFinished) {
-                                    showFinishBookDialog = true
-                                }
-                            },
-                            onEndOfBookReached = {
-                                if (uiState.currentChapterIndex >= uiState.chapters.lastIndex && !book.isFinished) {
-                                    showFinishBookDialog = true
-                                }
-                            },
-                            onScrollChanged = { y -> latestScrollY = y },
-                            onTextSelectedWithSentence = { selected, sentIdx ->
-                                selectedWordForRule = selected.trim()
-                                selectedSentenceForAction = sentIdx
-                            },
-                            onHighlightTapped = { id -> noteTargetId = id },
-                            onTextSelectedWithRect = { rectInfo ->
-                                selectionRectInfo = rectInfo
-                                if (rectInfo.text.isNotBlank()) {
-                                    selectedWordForRule = rectInfo.text.trim()
-                                } else {
-                                    selectedWordForRule = ""
-                                    selectedSentenceForAction = -1
-                                }
-                            },
-                            initialPageOnLoad = uiState.initialPageOnLoad,
-                            initialAnchorOnLoad = uiState.initialAnchorOnLoad,
-                            targetPageTrigger = targetPageTrigger,
-                            pageFlipTrigger = pageFlipTrigger,
-                            webActionTrigger = webActionTrigger,
-                            targetAnchorTrigger = targetAnchorTrigger,
-                            onPageStateChanged = { cur, tot ->
-                                currentPage = cur
-                                totalPages = tot
-                            },
-                            onCenterTapped = {
-                                if (selectedWordForRule.isNotBlank()) {
-                                    clearTextSelection()
-                                } else {
-                                    // The bottom bar shows when chrome is on OR the audio
-                                    // player is up, so hiding the chrome alone left the
-                                    // player visible and a centre tap looked dead while
-                                    // TTS was running. Collapse the player too.
-                                    val hiding = showReaderChrome
-                                    showReaderChrome = !showReaderChrome
-                                    if (hiding) showAudioPlayerBar = false
-                                }
-                            },
-                            onExternalLinkClicked = { url ->
-                                pendingExternalUrl = url
-                            },
-                            onInternalLinkClicked = { rawHref ->
-                                viewModel.navigateToInternalLink(rawHref) { anchor ->
-                                    targetAnchorTrigger = anchor to System.nanoTime()
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            anchoredTerms = editedTerms,
-                            onPullProgress = { dir, progress ->
-                                pullDirection = when (dir) {
-                                    ChapterPullDirection.NEXT -> 1
-                                    ChapterPullDirection.PREV -> -1
-                                    ChapterPullDirection.NONE -> 0
-                                }
-                                pullProgress = progress
-                                if (progress >= 1f) pullCommitting = true
-                            }
+                            )
+                        }
+                        SeamlessChapterTransitionBanner(
+                            chapterTitle = seamlessBannerTitle,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
                         )
                         ReaderPullRing(
                             direction = pullDirection,
@@ -835,13 +1057,8 @@ fun ReaderScreen(
                 val chapterTitle = uiState.webChapterPayload?.chapterTitle
                     ?.ifBlank { uiState.chapters.getOrNull(uiState.currentChapterIndex)?.title.orEmpty() }
                     .orEmpty()
-                val bookPercent = (((uiState.currentChapterIndex + 1).toFloat() / uiState.chapters.size.coerceAtLeast(1)) * 100f)
-                    .roundToInt().coerceIn(0, 100)
-                val rightLabel = if (readerSettings.readingMode == ReaderMode.PAGED) {
-                    "Page ${currentPage + 1} / ${totalPages.coerceAtLeast(1)}  •  $bookPercent%"
-                } else {
-                    "Ch ${uiState.currentChapterIndex + 1} / ${uiState.chapters.size}  •  $bookPercent%"
-                }
+                // The top bar carries the position and the bottom bar carries the
+                // percentage, so the footer shows the chapter title and nothing else.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -858,13 +1075,7 @@ fun ReaderScreen(
                         color = effectiveSecondaryText.copy(alpha = 0.65f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 12.dp)
-                    )
-                    Text(
-                        text = rightLabel,
-                        fontSize = 11.sp,
-                        color = effectiveSecondaryText.copy(alpha = 0.65f),
-                        maxLines = 1
+                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -894,6 +1105,7 @@ fun ReaderScreen(
                         IconButton(
                             onClick = {
                                 viewModel.saveScrollProgress(latestScrollY)
+                                viewModel.flushPagedRatio(chapterProgressRatio)
                                 onBack()
                             },
                             modifier = Modifier.testTag("reader_back_button")
@@ -909,13 +1121,27 @@ fun ReaderScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val chNum = if (uiState.chapters.isNotEmpty()) {
-                                val pagePart = if (readerSettings.readingMode == ReaderMode.PAGED) {
-                                    " • Pg ${currentPage + 1}/${totalPages.coerceAtLeast(1)}"
-                                } else ""
-                                "Ch ${uiState.currentChapterIndex + 1}/${uiState.chapters.size}$pagePart • ${uiState.webChapterPayload?.chapterTitle.orEmpty()}"
-                            } else {
-                                uiState.webChapterPayload?.chapterTitle.orEmpty()
+                            // Chapter position only: the chapter name belongs in the
+                            // footer, and the same figure must not appear twice (8.5.1).
+                            // Front matter is in the list but is not a chapter, so the raw index
+                            // is not a chapter number: cover, information and synopsis used to
+                            // make chapter 1 read "Chapter 4 of 692". A split chapter is one
+                            // entry now, so its fragments no longer consume a number either.
+                            val chaptersNow = uiState.chapters
+                            val currentChapter = chaptersNow.getOrNull(uiState.currentChapterIndex)
+                            val numberedTotal = chaptersNow.count { !it.isFrontMatter }
+                            val chNum = when {
+                                chaptersNow.isEmpty() -> ""
+                                currentChapter == null -> ""
+                                currentChapter.isFrontMatter -> currentChapter.title
+                                numberedTotal == 0 ->
+                                    "Chapter ${uiState.currentChapterIndex + 1} of ${chaptersNow.size}"
+                                else -> {
+                                    val position = chaptersNow
+                                        .take(uiState.currentChapterIndex + 1)
+                                        .count { !it.isFrontMatter }
+                                    "Chapter $position of $numberedTotal"
+                                }
                             }
                             Text(
                                 text = chNum,
@@ -927,208 +1153,37 @@ fun ReaderScreen(
                         }
                     },
                     actions = {
-                        IconButton(
-                            onClick = { showSearchSheet = true },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_search_button")
-                        ) {
-                            Icon(Icons.Default.Search, contentDescription = "Search in Book")
+                        Box(modifier = Modifier.testTag("reader_top_search")) {
+                            IconButton(
+                                onClick = { showSearchSheet = true },
+                                modifier = Modifier
+                                    .size(width = 38.dp, height = 48.dp)
+                                    .testTag("reader_search_button")
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = "Search in book")
+                            }
                         }
-                        IconButton(
-                            onClick = {
-                                val sentIdx = if (isTtsPlayingThisBook) ttsState.sentenceIndex else 0
-                                viewModel.toggleBookmarkAtCurrentPosition(sentIdx)
-                            },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_bookmark_button")
-                        ) {
-                            Icon(
-                                imageVector = if (chapterHasBookmark) Icons.Default.Bookmark else Icons.Default.BookmarkAdd,
-                                contentDescription = "Bookmark This Page",
-                                tint = if (chapterHasBookmark) MaterialTheme.colorScheme.primary else effectiveText
-                            )
+                        Box(modifier = Modifier.testTag("reader_top_contents")) {
+                            IconButton(
+                                onClick = { showTocSheet = true },
+                                modifier = Modifier
+                                    .size(width = 38.dp, height = 48.dp)
+                                    .testTag("reader_toc_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                    contentDescription = "Contents"
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = { showBookmarksSheet = true },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_bookmarks_button")
-                        ) {
-                            Icon(Icons.Default.Bookmarks, contentDescription = "Bookmarks & Highlights")
-                        }
-                        IconButton(
-                            onClick = { showTocSheet = true },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_toc_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Table of Contents")
-                        }
-                        IconButton(
-                            onClick = {
-                                FloatingOverlayController.setVisible(context, !overlayState.isVisible)
-                            },
-                            modifier = Modifier
-                                .size(width = 38.dp, height = 48.dp)
-                                .testTag("reader_floating_popup_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PictureInPictureAlt,
-                                contentDescription = "Toggle Floating Playback Popup",
-                                tint = if (overlayState.isVisible) MaterialTheme.colorScheme.primary else effectiveText
-                            )
-                        }
-                        Box {
+                        Box(modifier = Modifier.testTag("reader_top_more")) {
                             IconButton(
                                 onClick = { showMoreMenu = true },
                                 modifier = Modifier
                                     .size(width = 38.dp, height = 48.dp)
                                     .testTag("reader_more_menu_button")
                             ) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "More Reader Options")
-                            }
-                            DropdownMenu(
-                                expanded = showMoreMenu,
-                                onDismissRequest = { showMoreMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Reader Settings") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Tune, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showReaderSettingsHub = true
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_settings")
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(if (isTtsPlayingThisBook && ttsState.isPlaying) "Pause Read Aloud" else "Read Aloud")
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = if (isTtsPlayingThisBook && ttsState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = null
-                                        )
-                                    },
-                                    enabled = uiState.book != null && uiState.webChapterPayload != null,
-                                    onClick = {
-                                        showMoreMenu = false
-                                        triggerReadAloudAction()
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_read_aloud")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Edited Terms (${editedTerms.size})") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Edit, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showEditedTermsSheet = true
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_edited_terms")
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        val highlightCount = allBookmarksAndHighlights.count { it.type == "HIGHLIGHT" }
-                                        Text("Highlights ($highlightCount)")
-                                    },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Highlight, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showHighlightsSheet = true
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_highlights")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Bookmarks & Highlights (${allBookmarksAndHighlights.size})") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.Bookmarks, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showBookmarksSheet = true
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_bookmarks")
-                                )
-                                if (primaryAudiobook != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("Open Synced Audiobook") },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Headphones, contentDescription = null)
-                                        },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            viewModel.syncCurrentProgressToAudiobook(primaryAudiobook) { aid ->
-                                                onOpenAudiobook(aid)
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("reader_menu_open_audiobook")
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Pronunciation Rules") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.RecordVoiceOver, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        onOpenPronunciationRules(bookId)
-                                    },
-                                    modifier = Modifier.testTag("reader_menu_pronunciation_rules")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export Audio (MP3 / M4B)") },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.AudioFile, contentDescription = null)
-                                    },
-                                    enabled = uiState.book != null,
-                                    onClick = {
-                                        showMoreMenu = false
-                                        val book = uiState.book ?: return@DropdownMenuItem
-                                        ExportChaptersActivity.launchForBook(
-                                            context = context,
-                                            title = book.title,
-                                            author = book.author,
-                                            fileKey = book.fileKey,
-                                            isDirectPath = book.isDirectPath,
-                                            coverPath = book.coverPath
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("reader_export_audio_button")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Export Edited EPUB") },
-                                    leadingIcon = {
-                                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
-                                    },
-                                    enabled = uiState.book != null,
-                                    onClick = {
-                                        showMoreMenu = false
-                                        if (uiState.book == null) return@DropdownMenuItem
-                                        // Metadata first: the dialog feeds the export, and
-                                        // cancelling it leaves the original untouched.
-                                        pendingExportMetadata = null
-                                        val openBook = uiState.book
-                                        if (openBook != null) {
-                                            metadataDraft = ReaderMetadataDraft(
-                                                title = openBook.title,
-                                                author = openBook.author,
-                                                language = openBook.language
-                                            )
-                                        }
-                                        pickedCoverBytes = null
-                                        pickedCoverMime = null
-                                        showReaderMetadataDialog = true
-                                    },
-                                    modifier = Modifier.testTag("reader_export_edited_epub_button")
-                                )
+                                Icon(Icons.Default.MoreVert, contentDescription = "More")
                             }
                         }
                     }
@@ -1138,6 +1193,10 @@ fun ReaderScreen(
 
         // Floating Bottom Appearance Capsule or Docked TTS Bar
         AnimatedVisibility(
+            // The docked player appears when the reader asks for it (play, or the
+            // audio control) and goes away when it is collapsed or the chrome is
+            // hidden. It must never be pinned by the playback state alone: doing that
+            // left the appearance bar unreachable while TTS kept running.
             visible = showReaderChrome || showAudioPlayerBar,
             enter = fadeIn(),
             exit = fadeOut(),
@@ -1146,18 +1205,55 @@ fun ReaderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp)
         ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End
+            ) {
+            if (showAudioPlayerBar && isTtsPlayingThisBook && !followEnabled) {
+                // Follow yields to the user and offers itself back (Phase 15.2).
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = "Follow",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .testTag("reader_follow_chip")
+                            .clickable {
+                                followEnabled = true
+                                followTrigger = ttsState.sentenceIndex to System.nanoTime()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             if (showAudioPlayerBar) {
                 ReaderAudioPlayerDockedBar(
                     ttsState = ttsState,
                     onOpenControlsSheet = { showTtsSheet = true },
                     onPlayClick = triggerReadAloudAction,
-                    onCollapseToAppearance = { showAudioPlayerBar = false }
+                    onStopAndClose = {
+                        viewModel.stopTtsPlayback()
+                        followEnabled = false
+                        showAudioPlayerBar = false
+                    }
                 )
             } else {
+                val barChapters = uiState.chapters
+                val barCurrent = barChapters.getOrNull(uiState.currentChapterIndex)
+                val barNumberedTotal = barChapters.count { !it.isFrontMatter }
+                val barPosition = barChapters.take(uiState.currentChapterIndex + 1)
+                    .count { !it.isFrontMatter }
                 ReaderAppearanceBottomBar(
                     readerSettings = readerSettings,
                     currentChapterIndex = uiState.currentChapterIndex,
                     totalChapters = uiState.chapters.size,
+                    chapterNumberOverride = barPosition.takeIf { barNumberedTotal > 0 },
+                    chapterTotalOverride = barNumberedTotal.takeIf { it > 0 },
+                    isFrontMatterChapter = barCurrent?.isFrontMatter == true,
                     currentPage = currentPage,
                     totalPages = totalPages,
                     isTtsActive = isTtsPlayingThisBook,
@@ -1165,10 +1261,10 @@ fun ReaderScreen(
                     onJumpToPage = { pg -> targetPageTrigger = pg to System.nanoTime() },
                     onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
                     onOpenTypographySheet = { showAppearanceSheet = true },
-                    onOpenCustomThemeDialog = { showCustomThemeDialog = true },
-                    onSwitchToAudioBar = { showAudioPlayerBar = true },
-                    onOpenReaderSettings = { showReaderSettingsHub = true }
+                    onReadAloudClick = { triggerReadAloudAction() },
+                    onOpenMore = { showMoreMenu = true }
                 )
+            }
             }
         }
 
@@ -1179,6 +1275,177 @@ fun ReaderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 86.dp)
         )
+    }
+
+    // More: seven unique destinations, no duplicates (8.5.5).
+    if (showMoreMenu) {
+        ModalBottomSheet(
+            onDismissRequest = { showMoreMenu = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
+                    .testTag("reader_more_menu")
+            ) {
+                Text(
+                    text = "More",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+
+                // Character voices: the way into the cast without going through the player.
+                ListItem(
+                    headlineContent = { Text("Character voices (${bookCharacters.size})") },
+                    leadingContent = {
+                        Icon(
+                            Icons.Default.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        showMoreMenu = false
+                        showCharacterCastSheet = true
+                    }
+                )
+
+                // The top bar is down to three icons, so saving a bookmark lives
+                // here (8.5.1: "bookmark becomes a long-press or a row in More").
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            if (chapterHasBookmark) "Remove bookmark on this page"
+                            else "Bookmark this page"
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = if (chapterHasBookmark) {
+                                Icons.Default.Bookmark
+                            } else {
+                                Icons.Default.BookmarkAdd
+                            },
+                            contentDescription = null,
+                            tint = if (chapterHasBookmark) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            val sentIdx = if (isTtsPlayingThisBook) ttsState.sentenceIndex else 0
+                            viewModel.toggleBookmarkAtCurrentPosition(sentIdx)
+                        }
+                        .testTag("reader_bookmark_button")
+                )
+
+                val highlightCount = allBookmarksAndHighlights.count { it.type == "HIGHLIGHT" }
+                val bookmarkCount = allBookmarksAndHighlights.size - highlightCount
+                ListItem(
+                    headlineContent = { Text("Bookmarks & highlights (${allBookmarksAndHighlights.size})") },
+                    supportingContent = { Text("$bookmarkCount bookmarks · $highlightCount highlights") },
+                    leadingContent = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            showBookmarksSheet = true
+                        }
+                        .testTag("reader_menu_bookmarks")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Text & pronunciation rules (${editedTerms.size})") },
+                    supportingContent = { Text("Change how words are shown and spoken in this book") },
+                    leadingContent = { Icon(Icons.Default.RecordVoiceOver, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            onOpenPronunciationRules(bookId)
+                        }
+                        .testTag("reader_menu_pronunciation_rules")
+                )
+
+                if (primaryAudiobook != null) {
+                    ListItem(
+                        headlineContent = { Text("Read-along audiobook") },
+                        supportingContent = { Text("Open the synced audiobook at this sentence") },
+                        leadingContent = { Icon(Icons.Default.Headphones, contentDescription = null) },
+                        modifier = Modifier
+                            .clickable {
+                                showMoreMenu = false
+                                viewModel.syncCurrentProgressToAudiobook(primaryAudiobook) { aid ->
+                                    onOpenAudiobook(aid)
+                                }
+                            }
+                            .testTag("reader_menu_open_audiobook")
+                    )
+                }
+
+                ListItem(
+                    headlineContent = { Text("Export edited book") },
+                    supportingContent = { Text("Save a copy with your rules applied; the original stays as it is") },
+                    leadingContent = {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            onExportEditedBook(bookId)
+                        }
+                        .testTag("reader_export_edited_epub_button")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Create audiobook") },
+                    supportingContent = { Text("Turn this book into MP3 chapters or one M4B file") },
+                    leadingContent = { Icon(Icons.Default.AudioFile, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            val book = uiState.book ?: return@clickable
+                            ExportChaptersActivity.launchForBook(
+                                context = context,
+                                title = book.title,
+                                author = book.author,
+                                fileKey = book.fileKey,
+                                isDirectPath = book.isDirectPath,
+                                coverPath = book.coverPath
+                            )
+                        }
+                        .testTag("reader_export_audio_button")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Display settings") },
+                    supportingContent = { Text("Layout, text size, theme and advanced reader options") },
+                    leadingContent = { Icon(Icons.Default.Tune, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            showReaderSettingsHub = true
+                        }
+                        .testTag("reader_menu_settings")
+                )
+
+                ListItem(
+                    headlineContent = { Text("Book details") },
+                    supportingContent = { Text("Cover, progress, rules and book actions") },
+                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable {
+                            showMoreMenu = false
+                            onOpenBookDetails(bookId)
+                        }
+                        .testTag("reader_menu_book_details")
+                )
+            }
+        }
     }
 
     // Auto-scrolling Table of Contents Sheet
@@ -1223,13 +1490,13 @@ fun ReaderScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${ch.index + 1}.",
+                                text = "${ch.index + 1}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(36.dp)
+                                modifier = Modifier.width(40.dp)
                             )
                             Text(
-                                text = ch.title,
+                                text = stripLeadingChapterNumber(ch.title, ch.index),
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
@@ -1285,19 +1552,8 @@ fun ReaderScreen(
         )
     }
 
-    if (showHighlightsSheet) {
-        BookmarksAndHighlightsSheet(
-            items = allBookmarksAndHighlights.filter { it.type == "HIGHLIGHT" },
-            title = "Highlights",
-            onJumpToItem = { entry ->
-                showHighlightsSheet = false
-                viewModel.requestJumpToLocation(bookId, entry.chapterIndex, entry.sentenceIndex)
-            },
-            onDeleteItem = { id -> viewModel.deleteBookmarkOrHighlight(id) },
-            onDismiss = { showHighlightsSheet = false }
-        )
-    }
-
+    // One sheet, two tabs (8.7). Highlights used to be a second sheet with the
+    // same rows filtered differently.
     if (showBookmarksSheet) {
         BookmarksAndHighlightsSheet(
             items = allBookmarksAndHighlights,
@@ -1310,11 +1566,81 @@ fun ReaderScreen(
         )
     }
 
+    if (showCharacterCastSheet) {
+        CharacterCastSheet(
+            bookTitle = uiState.book?.title.orEmpty(),
+            characters = bookCharacters,
+            availableVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices },
+            catalogs = ttsState.multiEngineCatalogs,
+            // The chapter's own review list plus the whole-book one, newest evidence first.
+            candidates = (castCandidates + wholeBookScan.candidates)
+                .distinctBy { it.canonicalName.lowercase(java.util.Locale.ROOT) },
+            isScanningWholeBook = wholeBookScan.isRunning,
+            wholeBookProgressLabel = listOf(wholeBookScan.phaseLabel, wholeBookScan.progressLabel)
+                .filter { it.isNotBlank() }
+                .joinToString(" · "),
+            wholeBookMessage = wholeBookScan.message,
+            wholeBookError = wholeBookScan.errorMessage,
+            multiVoiceEnabled = ttsState.multiVoiceEnabled,
+            narrativeConfig = narrativeConfig,
+            onSaveNarrativeConfig = { viewModel.saveNarrativeConfig(it) },
+            activeSpeakerName = ttsState.activeSpeakerName,
+            isAnalyzing = isAnalyzingCast,
+            errorMessage = castingError.orEmpty().ifBlank { ttsState.multiVoiceErrorMessage },
+            onToggleMultiVoice = { enabled ->
+                TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_MULTI_VOICE) {
+                    putExtra(TtsPlaybackService.EXTRA_BOOL, enabled)
+                }
+            },
+            onAnalyzeChapter = { viewModel.analyzeCurrentChapterCast(forceReanalyze = true) },
+            onAnalyzeWholeBook = { viewModel.startWholeBookScan(forceReanalyze = false) },
+            onReanalyzeWholeBook = { viewModel.startWholeBookScan(forceReanalyze = true) },
+            onCancelWholeBookScan = { viewModel.cancelWholeBookScan() },
+            onAutoReassignVoices = { viewModel.autoReassignVoices() },
+            onUpdateCharacter = { viewModel.updateCharacter(it) },
+            onAddCharacter = { name, gender, archetype ->
+                viewModel.addManualCharacter(name, gender, archetype)
+            },
+            onDeleteCharacter = { viewModel.deleteCharacter(it) },
+            onPromoteCandidate = { viewModel.promoteCastCandidate(it) },
+            onIgnoreCandidate = { viewModel.ignoreCastCandidate(it) },
+            onCleanupCast = { viewModel.pruneWeakCast() },
+            onExportCast = {
+                val file = CharacterCastJsonStore.snapshotFile(context.filesDir, bookId)
+                if (!file.exists()) {
+                    Toast.makeText(
+                        context,
+                        "No cast snapshot saved yet. Run the whole-book scan first.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file
+                    )
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "Lexi cast snapshot")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share cast JSON"))
+                }
+            },
+            onImportCast = { castImportLauncher.launch(arrayOf("*/*")) },
+            onClearCast = { viewModel.clearCast() },
+            onTestVoice = { viewModel.testVoice(it) },
+            onDismiss = { showCharacterCastSheet = false }
+        )
+    }
+
     if (showAppearanceSheet) {
         ReaderTypographySheet(
             readerSettings = readerSettings,
             onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
             onOpenCustomCssDialog = { showCustomCssDialog = true },
+            onOpenCustomThemeDialog = { showCustomThemeDialog = true },
             onPickCustomFont = { fontPickerLauncher.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/font-sfnt", "*/*")) },
             importedFonts = importedCustomFonts,
             onSelectImportedFont = { name -> viewModel.selectCustomFont(name) },
@@ -1362,7 +1688,10 @@ fun ReaderScreen(
                 when (panel) {
                     ReaderSettingsPanel.VISUAL -> showAppearanceSheet = true
                     ReaderSettingsPanel.CONTROL -> showReaderControlSheet = true
-                    ReaderSettingsPanel.METADATA -> showReaderMetadataDialog = true
+                    // One export path: the metadata, cover and EPUBCheck choices now
+                    // live in S13, so this opens the wizard instead of the old dialog.
+                    // The dialog below is unreachable and is removed in the next patch.
+                    ReaderSettingsPanel.METADATA -> onExportEditedBook(bookId)
                     ReaderSettingsPanel.MISCELLANEOUS -> showReaderMiscSheet = true
                 }
             }
@@ -1382,104 +1711,6 @@ fun ReaderScreen(
             readerSettings = readerSettings,
             onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
             onDismiss = { showReaderMiscSheet = false }
-        )
-    }
-
-    if (showReaderMetadataDialog && uiState.book != null) {
-        val currentBook = uiState.book!!
-        ReaderMetadataDialog(
-            initial = metadataDraft,
-            coverPreviewModel = pickedCoverBytes ?: currentBook.coverPath,
-            hasPickedCover = pickedCoverBytes != null,
-            onPickCover = { coverPickerLauncher.launch("image/*") },
-            onClearCover = {
-                pickedCoverBytes = null
-                pickedCoverMime = null
-            },
-            onDismiss = { showReaderMetadataDialog = false },
-            onConfirm = { draft ->
-                showReaderMetadataDialog = false
-                metadataDraft = draft
-                pendingExportMetadata = com.example.export.EpubMetadataOverride(
-                    title = draft.title.trim().ifBlank { null },
-                    subtitle = draft.subtitle.trim().ifBlank { null },
-                    author = draft.author.trim().ifBlank { null },
-                    publisher = draft.publisher.trim().ifBlank { null },
-                    language = draft.language.trim().ifBlank { null },
-                    date = draft.date.trim().ifBlank { null },
-                    identifier = draft.identifier.trim().ifBlank { null },
-                    rights = draft.rights.trim().ifBlank { null },
-                    series = draft.series.trim().ifBlank { null },
-                    seriesIndex = draft.seriesIndex.trim().ifBlank { null },
-                    subjects = draft.subjects.split(',')
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() },
-                    synopsis = draft.synopsis.trim().ifBlank { null },
-                    coverBytes = pickedCoverBytes,
-                    coverFileName = when (pickedCoverMime) {
-                        "image/png" -> "lexi-cover.png"
-                        "image/webp" -> "lexi-cover.webp"
-                        "image/gif" -> "lexi-cover.gif"
-                        else -> "lexi-cover.jpg"
-                    },
-                    coverMimeType = pickedCoverMime
-                )
-                val baseName = draft.title.trim().ifBlank { currentBook.title }
-                exportEditedEpubLauncher.launch("$baseName (Edited).epub")
-            }
-        )
-    }
-
-    if (epubCheckPrompt) {
-        ReaderEpubCheckPromptDialog(
-            sizeLabel = com.example.export.EpubCheckRunner.downloadSizeLabel(),
-            busy = epubCheckBusy,
-            progressText = epubCheckProgress,
-            onDownloadAndCheck = {
-                val uri = pendingValidationUri
-                if (uri == null) {
-                    epubCheckPrompt = false
-                } else {
-                    epubCheckBusy = true
-                    epubCheckProgress = "Starting download…"
-                    scope.launch {
-                        val installed = com.example.export.EpubCheckRunner.download(context) { fraction ->
-                            scope.launch {
-                                epubCheckProgress = if (fraction >= 1f) {
-                                    "Installed. Validating…"
-                                } else {
-                                    "Downloading EPUBCheck… " + (fraction * 100).toInt() + "%"
-                                }
-                            }
-                        }
-                        epubCheckBusy = false
-                        epubCheckPrompt = false
-                        epubCheckProgress = ""
-                        validationReport = if (installed) {
-                            com.example.export.EpubCheckRunner.validate(context, uri)?.asReport()
-                                ?: com.example.export.EpubValidator.validate(context, uri)
-                        } else {
-                            // The download is optional; a failure must not block the export.
-                            com.example.export.EpubValidator.validate(context, uri)
-                        }
-                        pendingValidationUri = null
-                    }
-                }
-            },
-            onUseBuiltIn = {
-                val uri = pendingValidationUri
-                epubCheckPrompt = false
-                if (uri != null) {
-                    scope.launch {
-                        validationReport = com.example.export.EpubValidator.validate(context, uri)
-                        pendingValidationUri = null
-                    }
-                }
-            },
-            onSkip = {
-                epubCheckPrompt = false
-                pendingValidationUri = null
-            }
         )
     }
 
@@ -1543,13 +1774,6 @@ fun ReaderScreen(
                 noteTargetId = null
                 noteImageBase64 = ""
             }
-        )
-    }
-
-    validationReport?.let { report ->
-        com.example.ui.components.ReaderValidationDialog(
-            report = report,
-            onDismiss = { validationReport = null }
         )
     }
 
@@ -1724,4 +1948,19 @@ fun ReaderScreen(
             }
         )
     }
+}
+
+/**
+ * TOC rows used to render "144." in a leading column and then the book's own title,
+ * which often already begins with its number, giving "144. 140. Title" (8.7).
+ * The number is stripped only when it matches this chapter's position, so a title
+ * that legitimately starts with a number keeps it.
+ */
+private fun stripLeadingChapterNumber(title: String, index: Int): String {
+    val trimmed = title.trim()
+    val match = Regex("^(\\d{1,4})\\s*[.):\\u2013\\u2014-]?\\s+").find(trimmed) ?: return trimmed
+    val number = match.groupValues[1].toIntOrNull() ?: return trimmed
+    if (number != index + 1) return trimmed
+    val rest = trimmed.substring(match.range.last + 1).trim()
+    return rest.ifBlank { trimmed }
 }

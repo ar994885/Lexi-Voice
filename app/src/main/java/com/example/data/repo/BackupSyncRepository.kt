@@ -119,6 +119,10 @@ class BackupSyncRepository(
                         put("chapterIndex", book.currentChapterIndex)
                         put("sentenceIndex", book.currentSentenceIndex)
                         put("scrollOffset", book.scrollOffset)
+                        // Paged mode keeps its place in its own field, so a backup taken
+                        // there has to carry it or the restore lands on the right chapter
+                        // and the wrong page.
+                        put("pagedRatio", book.pagedRatio.toDouble())
                         put("progressPercent", book.progressPercent.toDouble())
                         put("lastOpenedAt", book.lastOpenedAt)
                         put("isFinished", book.isFinished)
@@ -332,6 +336,12 @@ class BackupSyncRepository(
                 progressPercent = backupPercent,
                 lastOpenedAt = obj.optLong("lastOpenedAt", local.lastOpenedAt)
             )
+            // Backups written before this field existed carry no value; -1f leaves the
+            // local position alone rather than resetting it.
+            val backupRatio = obj.optDouble("pagedRatio", -1.0).toFloat()
+            if (backupRatio in 0f..1f) {
+                database.bookDao().updatePagedRatio(bookId, backupRatio)
+            }
             restoredReadingPositions++
         }
 

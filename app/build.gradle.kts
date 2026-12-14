@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
   alias(libs.plugins.android.application)
@@ -102,6 +103,18 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
     }
+    // Test builds: release signing, but no R8 and no resource shrinking.
+    // R8 is the most expensive step of a release build, and an APK you are only
+    // going to install and poke at does not need it. Use `assembleStandardFast`
+    // when you want a testable APK in a hurry; keep `assembleStandardRelease`
+    // for anything that ships.
+    create("fast") {
+      initWith(getByName("release"))
+      isMinifyEnabled = false
+      isShrinkResources = false
+      matchingFallbacks += listOf("release")
+      signingConfig = signingConfigs.getByName("release")
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -114,10 +127,28 @@ android {
     // resValue for the feature_all_files_scan flag.
     resValues = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // android.util.Log and the rest of the stubbed android.jar throw "not mocked" by
+      // default. These are plain JVM tests over pure Kotlin; they log, they do not touch
+      // the framework, so returning zero values is the right trade.
+      isReturnDefaultValues = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+// The bytecode target is pinned, not inherited from whichever JDK runs Gradle. AGP normally
+// derives jvmTarget from targetCompatibility, but saying it out loud means a CI move to
+// JDK 21 (or a contributor on 21) cannot silently change what the APK is compiled to —
+// and the sources keep building on JDK 17, which F-Droid's builders use.
+kotlin {
+  compilerOptions {
+    jvmTarget.set(JvmTarget.JVM_11)
   }
 }
 
@@ -187,6 +218,10 @@ dependencies {
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
+  // The android.jar shipped to unit tests stubs org.json, so every JSONObject/JSONArray call
+  // throws "not mocked". The sync-map and cast-persistence tests exercise real JSON, so give
+  // them the real implementation on the test classpath.
+  testImplementation(libs.org.json)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
   androidTestImplementation(platform(libs.androidx.compose.bom))

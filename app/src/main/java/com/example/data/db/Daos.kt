@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
+import androidx.room.Update
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
@@ -146,6 +147,42 @@ interface BookDao {
         lastOpenedAt: Long
     )
 
+    @Query("UPDATE books SET pagedRatio = :ratio WHERE id = :bookId")
+    suspend fun updatePagedRatio(bookId: Long, ratio: Float)
+
+    /**
+     * The merged chapter count, written once the reader has actually parsed the book.
+     *
+     * `books.chapterCount` comes from the package document's spine, so a 407-chapter novel
+     * whose chapters are split over 692 documents is stored as 692 until someone parses it.
+     */
+    @Query("UPDATE books SET chapterCount = :chapterCount WHERE id = :bookId")
+    suspend fun updateChapterCount(bookId: Long, chapterCount: Int)
+
+    /**
+     * Moves a book's saved place onto the merged chapter list, once.
+     *
+     * Written by ChapterIndexMigrator only, and deliberately does not touch progressPercent:
+     * the migrator runs at start-up, before the reader knows anything else about the book.
+     */
+    @Query(
+        """
+        UPDATE books SET
+            currentChapterIndex = :chapterIndex,
+            currentSentenceIndex = :sentenceIndex,
+            scrollOffset = :scrollOffset,
+            pagedRatio = :pagedRatio
+        WHERE id = :bookId
+        """
+    )
+    suspend fun migrateChapterPosition(
+        bookId: Long,
+        chapterIndex: Int,
+        sentenceIndex: Int,
+        scrollOffset: Int,
+        pagedRatio: Float
+    )
+
     @Query("UPDATE books SET shelfId = :shelfId WHERE id = :bookId")
     suspend fun updateBookShelf(bookId: Long, shelfId: Long)
 
@@ -262,6 +299,13 @@ interface BookmarkDao {
 
     @Query("SELECT * FROM bookmarks WHERE id = :id LIMIT 1")
     suspend fun getBookmarkById(id: Long): BookmarkEntity?
+
+    /**
+     * A bookmark's chapter and sentence after the chapter list was merged. Written by
+     * ChapterIndexMigrator; the selected text, note and offsets are left exactly as they were.
+     */
+    @Query("UPDATE bookmarks SET chapterIndex = :chapterIndex, sentenceIndex = :sentenceIndex WHERE id = :id")
+    suspend fun migrateBookmarkPosition(id: Long, chapterIndex: Int, sentenceIndex: Int)
 
     @Query("DELETE FROM bookmarks WHERE id = :id")
     suspend fun deleteBookmark(id: Long)
@@ -388,6 +432,15 @@ interface AudiobookDao {
     @Query("UPDATE audiobooks SET lastPositionMs = :positionMs, lastPlayedAt = :playedAt WHERE id = :id")
     suspend fun updatePlaybackProgress(id: Long, positionMs: Long, playedAt: Long)
 
+    /**
+     * Drops a link whose sync map could not be remapped onto the merged chapter list.
+     *
+     * The audio files and the map stay where they are; clearing the link is what makes the
+     * player say "sync needs re-linking" instead of jumping to a chapter that moved.
+     */
+    @Query("UPDATE audiobooks SET sourceEpubKey = NULL, sourceEpubIsDirect = 0 WHERE id = :id")
+    suspend fun clearSourceEpubLink(id: Long)
+
     @Query("DELETE FROM audiobooks WHERE id = :id")
     suspend fun deleteAudiobook(id: Long)
 }
@@ -444,4 +497,63 @@ interface PronunciationRuleDao {
 
     @Query("DELETE FROM pronunciation_rules WHERE id = :id")
     suspend fun deleteRule(id: Long)
+}
+
+/**
+ * Cast and per-chapter script storage. Deliberately small: the repository owns the
+ * decisions, this owns the SQL.
+ */
+@Dao
+interface CharacterVoiceDao {
+    @Query(
+        """
+        SELECT * FROM book_characters
+        WHERE bookId = :bookId
+        ORDER BY CASE WHEN canonicalName = 'Narrator' THEN 0 ELSE 1 END, firstSeenChapter ASC, canonicalName COLLATE NOCASE ASC
+        """
+    )
+    fun observeCharactersForBook(bookId: Long): Flow<List<BookCharacterEntity>>
+
+    @Query(
+        """
+        SELECT * FROM book_characters
+        WHERE bookId = :bookId
+        ORDER BY CASE WHEN canonicalName = 'Narrator' THEN 0 ELSE 1 END, firstSeenChapter ASC, canonicalName COLLATE NOCASE ASC
+        """
+    )
+    suspend fun getCharactersForBook(bookId: Long): List<BookCharacterEntity>
+
+    @Query("SELECT * FROM book_characters WHERE bookId = :bookId AND canonicalName = :name COLLATE NOCASE LIMIT 1")
+    suspend fun getCharacterByName(bookId: Long, name: String): BookCharacterEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCharacter(character: BookCharacterEntity): Long
+
+    @Update
+    suspend fun updateCharacter(character: BookCharacterEntity)
+
+    @Query("DELETE FROM book_characters WHERE id = :id")
+    suspend fun deleteCharacter(id: Long)
+
+    @Query("DELETE FROM book_characters WHERE bookId = :bookId")
+    suspend fun clearCharactersForBook(bookId: Long)
+
+    @Query("SELECT * FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex LIMIT 1")
+    suspend fun getChapterScript(bookId: Long, chapterIndex: Int): ChapterSpeakerScriptEntity?
+
+    /** Every analyzed chapter of a book, used to tell a character who speaks from one who never did. */
+    @Query("SELECT * FROM chapter_speaker_scripts WHERE bookId = :bookId")
+    suspend fun getAllChapterScripts(bookId: Long): List<ChapterSpeakerScriptEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex)")
+    fun observeHasChapterScript(bookId: Long, chapterIndex: Int): Flow<Boolean>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertChapterScript(script: ChapterSpeakerScriptEntity): Long
+
+    @Query("DELETE FROM chapter_speaker_scripts WHERE bookId = :bookId AND chapterIndex = :chapterIndex")
+    suspend fun deleteChapterScript(bookId: Long, chapterIndex: Int)
+
+    @Query("DELETE FROM chapter_speaker_scripts WHERE bookId = :bookId")
+    suspend fun clearScriptsForBook(bookId: Long)
 }

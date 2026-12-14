@@ -144,6 +144,11 @@ private class LexiBookWebView(context: Context) : WebView(context) {
     var onPullStateChanged: ((ChapterPullDirection, Float) -> Unit)? = null
     var onPullTriggered: ((ChapterPullDirection) -> Unit)? = null
     var onScrollPositionChanged: ((Int) -> Unit)? = null
+    /** The same position as a 0..1 fraction of the chapter, for the mode switch. */
+    var onScrollFractionChanged: ((Float) -> Unit)? = null
+    /** Fired once per gesture when the reader drags the page, so follow can yield (15.2). */
+    var onUserScrollStarted: (() -> Unit)? = null
+    private var userScrollReported = false
     var onFlipPageRequested: ((Int) -> Unit)? = null
     var onCenterTapped: (() -> Unit)? = null
 
@@ -213,7 +218,62 @@ private class LexiBookWebView(context: Context) : WebView(context) {
         super.onScrollChanged(l, t, oldl, oldt)
         if (!isPagedMode && abs(t - oldt) > 24) {
             onScrollPositionChanged?.invoke(t)
+            // Same position, expressed as a share of what can actually scroll. Read from the
+            // view rather than from the page, so it needs no JS round trip.
+            val scrollable = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(0)
+            onScrollFractionChanged?.invoke(
+                if (scrollable > 0) (t.toFloat() / scrollable).coerceIn(0f, 1f) else 0f
+            )
         }
+    }
+
+    /**
+     * Bring [sentenceIndex] to [anchorFraction] of the viewport, 0.4 = 40% from the top.
+     * Additive (§11.1 named change, Phase 15.2): it reads the span's rect and scrolls. It
+     * does not touch pagination, the highlight spans or the chapter bookkeeping, and it is
+     * a no-op when the span is missing — which is what happens between a load and its paint.
+     */
+    fun scrollToSentence(sentenceIndex: Int, anchorFraction: Float = 0.4f) {
+        if (sentenceIndex < 0 || isDestroyedOrDead) return
+        val fraction = anchorFraction.coerceIn(0f, 1f)
+        evaluateJavascript(
+            "(function(){" +
+                "var el=document.querySelector('.lexi-s[data-idx=\"$sentenceIndex\"]');" +
+                "if(!el)return;" +
+                "var r=el.getBoundingClientRect();" +
+                "var t=window.pageYOffset+r.top-(window.innerHeight*$fraction)+(r.height/2);" +
+                "if(t<0)t=0;" +
+                "window.scrollTo({top:t,behavior:'smooth'});" +
+                "})();",
+            null
+        )
+    }
+
+    /**
+     * Focus mode (Phase 15.2): the spoken sentence's paragraph stays at full opacity and
+     * everything else dims to 0.45. The dimming is applied to the `.lexi-s` spans, not to
+     * block elements — nested blocks would compound the opacity — and no font size or line
+     * height is touched, because that reflows the page and is what makes a reader jump.
+     */
+    fun setSentenceFocus(enabled: Boolean, sentenceIndex: Int) {
+        if (isDestroyedOrDead) return
+        evaluateJavascript(
+            "(function(){" +
+                "var st=document.getElementById('lexi-focus-style');" +
+                "if(!st){st=document.createElement('style');st.id='lexi-focus-style';" +
+                "st.textContent='body.lexi-focus-on .lexi-s{opacity:.45;transition:opacity .18s ease}'+" +
+                "'body.lexi-focus-on .lexi-focus-block .lexi-s{opacity:1}';" +
+                "(document.head||document.documentElement).appendChild(st);}" +
+                "var prev=document.querySelectorAll('.lexi-focus-block');" +
+                "for(var i=0;i<prev.length;i++){prev[i].classList.remove('lexi-focus-block');}" +
+                "if(!$enabled){document.body.classList.remove('lexi-focus-on');return;}" +
+                "var el=document.querySelector('.lexi-s[data-idx=\"$sentenceIndex\"]');" +
+                "if(el){var b=el.closest('p,h1,h2,h3,h4,h5,h6,li,blockquote,div');" +
+                "if(b){b.classList.add('lexi-focus-block');}}" +
+                "document.body.classList.add('lexi-focus-on');" +
+                "})();",
+            null
+        )
     }
 
     private fun pullProgressFor(pullPx: Float): Float {
@@ -293,12 +353,25 @@ private class LexiBookWebView(context: Context) : WebView(context) {
                 touchStartY = event.y
                 activePull = ChapterPullDirection.NONE
                 currentProgress = 0f
+                userScrollReported = false
             }
             MotionEvent.ACTION_MOVE -> {
                 val dy = event.y - touchStartY
+                // A drag, not a tap: the reader is taking the page, so follow yields once
+                // per gesture (Phase 15.2).
+                if (!userScrollReported && abs(dy) > touchSlop) {
+                    userScrollReported = true
+                    onUserScrollStarted?.invoke()
+                }
                 val maxScrollY = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(0)
+                // A view that reports no scrollable range made atBottom true at the top of every
+                // chapter, so the first upward drag armed a chapter pull instead of scrolling.
+                val canScroll = maxScrollY > 8
                 val atTop = scrollY <= 3
-                val atBottom = scrollY >= (maxScrollY - 4).coerceAtLeast(0)
+                // A page shorter than the screen has nothing below it: it *is* at its bottom, so a
+                // pull there must turn the chapter. Only a page that can scroll has to reach the
+                // end first. (Requiring canScroll here left short pages with no way to advance.)
+                val atBottom = !canScroll || scrollY >= (maxScrollY - 4).coerceAtLeast(0)
 
                 if (activePull == ChapterPullDirection.NONE) {
                     if (atBottom && dy < -24f) {
@@ -364,6 +437,7 @@ private fun destroyWebViewSafely(wv: LexiBookWebView) {
     wv.onPullStateChanged = null
     wv.onPullTriggered = null
     wv.onScrollPositionChanged = null
+    wv.onScrollFractionChanged = null
     wv.onFlipPageRequested = null
     wv.onCenterTapped = null
     if (wv.isDestroyedOrDead) {
@@ -508,6 +582,18 @@ private class LexiWebJsBridge(
         onInternalLinkClickedCallback(url)
     }
 }
+/**
+ * This WebView is a scroll renderer, and only that.
+ *
+ * Paged mode is a separate surface (PagedReader and paged-engine.js), so the legacy
+ * pagination that used to hang off `readingMode == PAGED` inside this file — horizontal
+ * page stepping in the touch handler, a recalc on size change, and the CSS block — is
+ * unreachable. It used to be unreachable because the preference layer forced every
+ * install to scroll; now it is unreachable by construction, so a caller that passes
+ * Paged settings here cannot wake it up and fight the real engine.
+ */
+private const val IN_WEBVIEW_PAGING_ENABLED = false
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun EpubWebView(
@@ -527,10 +613,27 @@ fun EpubWebView(
     onPullProgress: (ChapterPullDirection, Float) -> Unit = { _, _ -> },
     anchoredTerms: List<com.example.data.db.PronunciationRuleEntity> = emptyList(),
     onScrollChanged: (Int) -> Unit = {},
+    /** Reports the same position as a 0..1 fraction of the chapter, for the mode switch. */
+    onScrollFractionChanged: (Float) -> Unit = {},
+    /** Scroll to a 0..1 fraction of the chapter; the timestamp restarts the effect. */
+    scrollFractionTrigger: Pair<Float, Long>? = null,
     onTextSelectedWithSentence: (String, Int) -> Unit = { _, _ -> },
     onTextSelectedWithRect: (TextSelectionRectInfo) -> Unit = {},
     initialPageOnLoad: Int = 0,
     initialAnchorOnLoad: String? = null,
+    /**
+     * Scroll offset to restore once, after the first page of this composition has finished
+     * loading. Used across a configuration change, where the reader's saved offset is known
+     * before the WebView exists (9.3, bug 5). Additive and defaulted: no caller has to pass
+     * it, and nothing about parsing or scroll bookkeeping changes.
+     */
+    initialScrollY: Int = 0,
+    /** Phase 15.2: (sentenceIndex, nonce). A new nonce re-scrolls even to the same index. */
+    followTrigger: Pair<Int, Long>? = null,
+    followAnchorFraction: Float = 0.4f,
+    /** Phase 15.2: dim everything but the spoken sentence's paragraph. */
+    focusMode: Boolean = false,
+    onUserScrollStarted: () -> Unit = {},
     targetPageTrigger: Pair<Int, Long>? = null,
     pageFlipTrigger: Pair<Int, Long>? = null,
     webActionTrigger: Pair<String, Long>? = null,
@@ -541,6 +644,12 @@ fun EpubWebView(
     onExternalLinkClicked: (String) -> Unit = {},
     onInternalLinkClicked: (String) -> Unit = {},
     onHighlightTapped: (Long) -> Unit = {},
+    /**
+     * The word being spoken, painted on top of the sentence highlight. Null or a clear
+     * frame removes it. Additive and defaulted: a caller that knows nothing about TTS
+     * word paint behaves exactly as before.
+     */
+    wordPaint: com.example.tts.WordPaintFrame? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -557,7 +666,7 @@ fun EpubWebView(
     var consecutiveRendererFailures by remember { mutableIntStateOf(0) }
     var pullDir by remember { mutableStateOf(ChapterPullDirection.NONE) }
     var pullProgress by remember { mutableFloatStateOf(0f) }
-    val effectivePagedMode = !forceScrollMode && readerSettings.readingMode == ReaderMode.PAGED
+    val effectivePagedMode = IN_WEBVIEW_PAGING_ENABLED
     val latestEnableSentenceTap by rememberUpdatedState(enableSentenceTap)
     val latestOnSentenceTapped by rememberUpdatedState(onSentenceTapped)
     val latestOnPullPrev by rememberUpdatedState(onPullPrevChapter)
@@ -566,6 +675,7 @@ fun EpubWebView(
     val latestOnPullNext by rememberUpdatedState(onPullNextChapter)
     val latestOnEndOfBook by rememberUpdatedState(onEndOfBookReached)
     val latestOnScroll by rememberUpdatedState(onScrollChanged)
+    val latestOnScrollFraction by rememberUpdatedState(onScrollFractionChanged)
     val latestOnTextSelected by rememberUpdatedState(onTextSelectedWithSentence)
     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
@@ -578,6 +688,11 @@ fun EpubWebView(
     val latestActiveSentence by rememberUpdatedState(activeSentenceIndex)
     val latestInitialPage by rememberUpdatedState(initialPageOnLoad)
     val latestInitialAnchor by rememberUpdatedState(initialAnchorOnLoad)
+    val latestInitialScrollY by rememberUpdatedState(initialScrollY)
+    val latestOnUserScrollStarted by rememberUpdatedState(onUserScrollStarted)
+    // One application per composition: a pull-to-turn, a chapter change or a reload must
+    // not re-apply an offset that belongs to the chapter the user has already left.
+    val initialScrollApplied = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val latestHasPrevChapter by rememberUpdatedState(hasPrevChapter)
     val latestHasNextChapter by rememberUpdatedState(hasNextChapter)
     val latestZipHolder by rememberUpdatedState(zipHolder)
@@ -659,7 +774,7 @@ runCatching {
 wv.evaluateJavascript(buildFontFaceInjectionScript(readerSettings.customFontName), null)
 wv.evaluateJavascript(buildThemeInjectionScript(readerSettings, forceScrollMode), null)
 wv.evaluateJavascript(buildUserCustomCssScript(readerSettings.customCss), null)
-val pagedFlag = if (!forceScrollMode && readerSettings.readingMode == ReaderMode.PAGED) "true" else "false"
+val pagedFlag = if (IN_WEBVIEW_PAGING_ENABLED) "true" else "false"
 wv.evaluateJavascript("window.__lexiPagedMode = $pagedFlag; window.lexiRecalcPagination && window.lexiRecalcPagination();", null)
 }
 }
@@ -678,10 +793,32 @@ if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) 
 val isActive = if (activeSentenceIndex >= 0) "true" else "false"
 runCatching {
 wv.evaluateJavascript(
-"window.__lexiTtsActive = $isActive; window.lexiHighlightSentence && window.lexiHighlightSentence($activeSentenceIndex, true);",
+// shouldScroll = false: painting the highlight and moving the page are two jobs
+// now. Follow moves the page (Phase 15.2); if this scrolled too, one sentence
+// advance would issue two competing scrolls.
+"window.__lexiTtsActive = $isActive; window.lexiHighlightSentence && window.lexiHighlightSentence($activeSentenceIndex, false);",
 null
 )
 }
+}
+}
+LaunchedEffect(wordPaint, pageLoadedKey, isLifecycleResumed) {
+    val wv = webViewRef ?: return@LaunchedEffect
+    if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+        runCatching { wv.evaluateJavascript(buildWordPaintScript(wordPaint), null) }
+    }
+}
+LaunchedEffect(followTrigger, pageLoadedKey, isLifecycleResumed) {
+val trigger = followTrigger ?: return@LaunchedEffect
+val wv = webViewRef ?: return@LaunchedEffect
+if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+wv.scrollToSentence(trigger.first, followAnchorFraction)
+}
+}
+LaunchedEffect(focusMode, activeSentenceIndex, pageLoadedKey, isLifecycleResumed) {
+val wv = webViewRef ?: return@LaunchedEffect
+if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+wv.setSentenceFocus(focusMode, activeSentenceIndex)
 }
 }
 LaunchedEffect(targetPageTrigger, pageLoadedKey, isLifecycleResumed) {
@@ -722,6 +859,22 @@ wv.evaluateJavascript("window.lexiGoToPage && window.lexiGoToPage(${trigger.firs
             }
         }
     }
+    var lastHandledFractionTs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(scrollFractionTrigger, pageLoadedKey, isLifecycleResumed) {
+        val trigger = scrollFractionTrigger ?: return@LaunchedEffect
+        if (trigger.second == lastHandledFractionTs) return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+            lastHandledFractionTs = trigger.second
+            runCatching {
+                wv.evaluateJavascript(
+                    "window.lexiScrollToFraction && window.lexiScrollToFraction(${String.format(java.util.Locale.US, "%.4f", trigger.first.coerceIn(0f, 1f))});",
+                    null
+                )
+            }
+        }
+    }
+
     var lastHandledAnchorTs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(targetAnchorTrigger, pageLoadedKey, isLifecycleResumed) {
         val trigger = targetAnchorTrigger ?: return@LaunchedEffect
@@ -870,6 +1023,12 @@ ChapterPullDirection.NONE -> Unit
 onScrollPositionChanged = { y ->
 latestOnScroll(y)
 }
+// `this.` because the composable above takes a parameter of the same name: an
+// unqualified assignment binds to that parameter (a val) and the compiler rejects it.
+// onCenterTapped below is qualified for the same reason (Phase 15.7).
+this.onScrollFractionChanged = { fraction ->
+latestOnScrollFraction(fraction)
+}
 onFlipPageRequested = { delta ->
 if (!isDestroyedOrDead) {
 evaluateJavascript("window.lexiFlipPage && window.lexiFlipPage($delta);", null)
@@ -994,7 +1153,7 @@ val anchoredJson = JSONArray().apply {
     }
 }
 val settingsNow = latestSettings
-val isPagedNow = !latestForceScroll && settingsNow.readingMode == ReaderMode.PAGED
+val isPagedNow = IN_WEBVIEW_PAGING_ENABLED
 view?.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName), null)
 view?.evaluateJavascript(buildThemeInjectionScript(settingsNow, latestForceScroll), null)
 view?.evaluateJavascript(buildUserCustomCssScript(settingsNow.customCss), null)
@@ -1020,6 +1179,21 @@ ${if (activeIdx >= 0) "setTimeout(function(){ window.lexiHighlightSentence && wi
 """.trimIndent(),
 null
 )
+// Restore the offset only for the first page this composition loads, and only after the
+// content exists: applying it before layout would land at 0.
+if (initialScrollApplied.compareAndSet(false, true)) {
+    val restoreY = latestInitialScrollY
+    if (restoreY > 0) {
+        view?.evaluateJavascript(
+            // $restoreY is a View offset in device pixels (it comes from onScrollChanged);
+            // window.scrollTo() takes CSS pixels. Restoring one as the other multiplied the
+            // position by the density (2.8125 on the test device) and then clamped at the
+            // chapter end, so every re-entry landed further down (Phase 14C).
+            "setTimeout(function(){ window.scrollTo(0, $restoreY / (window.devicePixelRatio || 1)); }, 80);",
+            null
+        )
+    }
+}
 }
 override fun onRenderProcessGone(
 view: WebView?,
@@ -1061,6 +1235,7 @@ wv.hasPrevChapter = hasPrevChapter
 wv.hasNextChapter = hasNextChapter
 wv.isPagedMode = effectivePagedMode
 wv.setBackgroundColor(effectiveBgColor.toArgb())
+wv.onUserScrollStarted = { latestOnUserScrollStarted() }
 if (zipOpenCompleted && lastLoadedKey != contentKey && !wv.isDestroyedOrDead) {
 lastLoadedKey = contentKey
 pageLoadedKey = ""
@@ -1181,6 +1356,21 @@ internal fun buildThemeInjectionScript(
     val textHex = textColorObj.toCssHex()
     val hiBgHex = theme.highlightBg.toCssHex()
     val hiTextHex = theme.highlightText.toCssHex()
+    // The live word is painted by a CSS Custom Highlight, not by a class, so it needs its
+    // own `::highlight()` rule. The tint is a wash of the theme's highlight TEXT colour
+    // laid over the sentence fill at low alpha: on a light theme that darkens the fill,
+    // on a dark theme it lightens it. Nothing is inverted, nothing is opaque, and the
+    // sentence keeps the stronger base highlight underneath.
+    val hiTextArgb = theme.highlightText.toArgb()
+    val hiTextRgb = String.format(
+        Locale.US,
+        "%d, %d, %d",
+        (hiTextArgb shr 16) and 0xFF,
+        (hiTextArgb shr 8) and 0xFF,
+        hiTextArgb and 0xFF
+    )
+    val wordTintCss = "rgba($hiTextRgb, 0.16)"
+    val wordGlowCss = "rgba($hiTextRgb, 0.55)"
     val linkHex = if (isCustom && settings.customThemeLinkHex.isNotBlank()) {
         runCatching { Color(android.graphics.Color.parseColor(settings.customThemeLinkHex)).toCssHex() }
             .getOrDefault(if (isDarkEffective) "#8CC4FF" else "#1D60A6")
@@ -1191,7 +1381,7 @@ internal fun buildThemeInjectionScript(
     val lineHeight = String.format(Locale.US, "%.2f", settings.lineSpacing.coerceIn(1.0f, 2.2f))
     val paraSpacing = String.format(Locale.US, "%.2fem", settings.paragraphSpacingEm.coerceIn(0f, 2.0f))
     val marginPx = settings.horizontalMarginDp.coerceIn(8, 48)
-    val isPaged = !forceScrollMode && settings.readingMode == ReaderMode.PAGED
+    val isPaged = IN_WEBVIEW_PAGING_ENABLED
 
     val explicitFontStack: String? = when (settings.fontFamily) {
         ReaderFontFamily.ORIGINAL -> if (settings.usePublisherStyling) null else "LexiLiterata, Georgia, serif"
@@ -1217,7 +1407,7 @@ internal fun buildThemeInjectionScript(
             width: 100vw !important;
             margin: 0 !important;
             padding: 0 !important;
-            overflow-x: auto !important;
+            overflow-x: ${if (forceScrollMode) "hidden" else "auto"} !important;
             overflow-y: hidden !important;
             scrollbar-width: none !important;
             box-sizing: border-box !important;
@@ -1270,6 +1460,17 @@ internal fun buildThemeInjectionScript(
             overflow-x: hidden !important;
             word-wrap: break-word !important;
             overflow-wrap: break-word !important;
+            /*
+             * Publishers that pin the document to the viewport leave the WebView with no
+             * scrollable range: the content overflows the 100%-tall body, the view reports
+             * range == extent, the reader arms pull-to-next at the top of the chapter, and a
+             * long chapter can never be scrolled. Continuous Flow always sizes the document
+             * by its content, whatever the book's stylesheet asks for.
+             */
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow-y: auto !important;
         }
         img, svg, figure {
             max-width: 100% !important;
@@ -1371,6 +1572,14 @@ internal fun buildThemeInjectionScript(
             background-color: $hiBgHex !important;
             color: $hiTextHex !important;
         }
+        /* The word being spoken, on top of the active sentence. Softer than the
+           sentence fill and never opaque, so the glyph shapes stay visible; the
+           hairline shadow thickens them slightly without touching font metrics,
+           line breaks or text geometry. */
+        ::highlight(lexi-tts-word) {
+            background-color: $wordTintCss;
+            text-shadow: 0 0 0.6px $wordGlowCss;
+        }
     """.trimIndent()
 
     val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$typographyOverrideCss\n$commonCss")
@@ -1417,6 +1626,21 @@ internal fun buildThemeInjectionScript(
           // A negative initial page means "the end of this chapter". Paged mode
           // understood that; scroll mode ignored it, so going back a chapter always
           // opened at its first line.
+          // Scroll to a 0..1 position inside the chapter. Used by the mode switch, which
+          // carries a reading position across in percentages because a page index and a
+          // pixel offset mean nothing to each other.
+          window.lexiScrollToFraction = function (fraction) {
+            try {
+              var f = Math.max(0, Math.min(1, Number(fraction) || 0));
+              var maxScroll = Math.max(
+                0,
+                (document.documentElement.scrollHeight || document.body.scrollHeight || 0)
+                  - (window.innerHeight || 0)
+              );
+              window.scrollTo(0, Math.round(maxScroll * f));
+            } catch (e) {}
+          };
+
           window.lexiScrollToEnd = function () {
             try {
               window.scrollTo(0, document.body.scrollHeight);
