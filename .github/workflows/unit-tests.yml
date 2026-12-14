@@ -1,0 +1,104 @@
+name: Unit tests
+
+# Runs the JVM unit tests on a GitHub runner, so a branch whose tests do not compile — or
+# whose tests fail — is visible without a local checkout and without touching the release
+# workflow.
+#
+#   Actions -> "Unit tests" -> Run workflow -> type the branch (default: Major-UI-redesign)
+#
+# JDK 21 is used HERE ONLY. Robolectric cannot start on JDK 17 when it fakes targetSdk 36, and
+# two test classes need it. build-apk.yml keeps JDK 17, so the toolchain that signs a release
+# is left exactly as it is.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit SHA to test'
+        required: true
+        default: 'Major-UI-redesign'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      # The committed gradle.properties is sized for a 2 GB laptop; runners have more.
+      - name: Apply CI Gradle profile
+        run: |
+          if [ -f gradle/profiles/ci.properties ]; then
+            mkdir -p "$HOME/.gradle"
+            cp gradle/profiles/ci.properties "$HOME/.gradle/gradle.properties"
+          else
+            echo "No gradle/profiles/ci.properties; using the committed settings."
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-home-cache-cleanup: true
+
+      # --continue so one failing class does not hide the rest. The step is allowed to fail:
+      # the point of this workflow is the report, not a red X. Set continue-on-error to false
+      # if you later want it to gate a merge.
+      - name: Run unit tests
+        continue-on-error: true
+        run: ./gradlew testStandardDebugUnitTest --continue --build-cache --parallel
+
+      # Prints the failures into the job log, so they can be copied without downloading
+      # anything. Reads the JUnit XML Gradle wrote, not the console output.
+      - name: Summarise failures
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+
+          files = sorted(glob.glob('app/build/test-results/testStandardDebugUnitTest/*.xml'))
+          if not files:
+              print('No test-results XML. The test sources probably did not compile;')
+              print('read the build log above for the "e:" lines.')
+              raise SystemExit(0)
+
+          total = 0
+          failed = 0
+          for path in files:
+              root = ET.parse(path).getroot()
+              cases = root.findall('testcase')
+              total += len(cases)
+              for case in cases:
+                  problems = case.findall('failure') + case.findall('error')
+                  if not problems:
+                      continue
+                  failed += 1
+                  print('FAIL {}.{}'.format(case.get('classname'), case.get('name')))
+                  message = (problems[0].get('message') or '').strip().splitlines()
+                  if message:
+                      print('     ' + message[0][:300])
+          print('')
+          print('{} tests, {} failed'.format(total, failed))
+          PY
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: |
+            app/build/reports/tests/testStandardDebugUnitTest
+            app/build/test-results/testStandardDebugUnitTest
+          if-no-files-found: warn
