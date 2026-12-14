@@ -11,6 +11,13 @@ name: Unit tests
 # is left exactly as it is.
 
 on:
+  # The two branches that matter: the one you work on and the one that ships. A workflow that
+  # only runs when someone remembers to press the button is the blind spot that let four broken
+  # tests through twice.
+  push:
+    branches:
+      - main
+      - Major-UI-redesign
   workflow_dispatch:
     inputs:
       ref:
@@ -29,7 +36,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.ref }}
+          # A push event has no inputs.ref, so fall back to the ref that triggered the run.
+          ref: ${{ inputs.ref || github.ref }}
 
       # The committed gradle.properties is sized for a 2 GB laptop; runners have more.
       - name: Apply CI Gradle profile
@@ -52,11 +60,11 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
-      # --continue so one failing class does not hide the rest. The step is allowed to fail:
-      # the point of this workflow is the report, not a red X. Set continue-on-error to false
-      # if you later want it to gate a merge.
+      # --continue so one failing class does not hide the rest.
+      # continue-on-error is FALSE: a test step that cannot fail is the same blind spot that
+      # let four broken tests through before. Flip it to true if you only want the report.
       - name: Run unit tests
-        continue-on-error: true
+        continue-on-error: false
         run: ./gradlew testStandardDebugUnitTest --continue --build-cache --parallel
 
       # Prints the failures into the job log, so they can be copied without downloading
