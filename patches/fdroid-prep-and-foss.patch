@@ -343,6 +343,16 @@ index 35db649..772b66b 100644
          }
      }
  
+diff --git a/build.gradle.kts b/build.gradle.kts
+index a0be215..785e624 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -4,5 +4,4 @@ plugins {
+   alias(libs.plugins.kotlin.compose) apply false
+   alias(libs.plugins.google.devtools.ksp) apply false
+   alias(libs.plugins.secrets) apply false
+-  alias(libs.plugins.google.services) apply false
+ }
 diff --git a/fastlane/metadata/android/en-US/changelogs/269.txt b/fastlane/metadata/android/en-US/changelogs/269.txt
 new file mode 100644
 index 0000000..24e03b3
@@ -390,6 +400,16 @@ index 0000000..520474d
 +++ b/fastlane/metadata/android/en-US/short_description.txt
 @@ -0,0 +1 @@
 +Offline EPUB reader with text-to-speech and audiobook export
+diff --git a/gradle.properties b/gradle.properties
+index 08755d3..f35b753 100644
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -25,5 +25,3 @@ kotlin.code.style=official
+ # resources declared in the library itself and none from the library's dependencies,
+ # thereby reducing the size of the R class for that library
+ android.nonTransitiveRClass=true
+-# Allow the google-services plugin to work even if the google-services.json is not present.
+-googleServices.missing.passthrough=true
 diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
 index f85f5cc..d663dd8 100644
 --- a/gradle/libs.versions.toml
