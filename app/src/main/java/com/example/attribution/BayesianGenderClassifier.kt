@@ -16,6 +16,12 @@ import kotlin.math.ln
  * Pronouns inside quotation marks are ignored throughout: a character can say "she" about somebody
  * else, and that must never colour their own gender.
  */
+/**
+ * Confidence carried by a review-only suggestion. Low on purpose: it is a phrase the engine has
+ * already decided is not a person, and the review list shows it so the reader can say otherwise.
+ */
+private const val REVIEW_ONLY_CONFIDENCE = 0.2f
+
 internal class CharacterEvidenceCollector {
 
     private val evidence = linkedMapOf<String, CharacterEvidence>()
@@ -23,13 +29,31 @@ internal class CharacterEvidenceCollector {
     /** Names the reader has told this book to forget; they are never registered again. */
     private val ignored = linkedSetOf<String>()
 
+    /**
+     * Name-shaped phrases that are not people — "Chaos Gate", "Zhou Family".
+     *
+     * Kept out of [evidence] on purpose: nothing here can be given a line, a gender or a voice.
+     * They exist only to be offered to the reader for review, so a place name the book keeps
+     * repeating can be dismissed once instead of vanishing without a trace.
+     */
+    private val reviewOnly = linkedMapOf<String, CastCandidate>()
+
     fun evidenceMap(): Map<String, CharacterEvidence> = evidence
+
+    /** Phrases offered for review and never voiced, one entry per name. */
+    fun reviewOnlyCandidates(): List<CastCandidate> = reviewOnly.values.toList()
 
     /** Drops [names] and refuses to re-register them for the rest of the analysis. */
     fun ignoreNames(names: Collection<String>) {
-        names.mapNotNull { NameLexicon.normalizeCandidateName(it) }.forEach { clean ->
+        names.forEach { raw ->
+            // A review-only name ("Chaos Gate") is not a candidate name, so it has to be read the
+            // second way as well, or "ignore this" would leave it in the review list for ever.
+            val clean = NameLexicon.normalizeCandidateName(raw)
+                ?: NameLexicon.reviewOnlyCandidateName(raw)
+                ?: return@forEach
             ignored.add(NameLexicon.key(clean))
             evidence.remove(NameLexicon.key(clean))
+            reviewOnly.remove(NameLexicon.key(clean))
         }
     }
 
@@ -138,12 +162,63 @@ internal class CharacterEvidenceCollector {
         val strong = mutableListOf<Pair<String, Int>>()
         val weak = mutableListOf<Pair<String, Int>>()
         for (m in SpeakerLexicon.CANDIDATE_PROPER_NAME_REGEX.findAll(narrative)) {
-            val clean = NameLexicon.normalizeCandidateName(m.groupValues[1]) ?: continue
+            val clean = NameLexicon.normalizeCandidateName(m.groupValues[1])
+            if (clean == null) {
+                // Name-shaped but a thing rather than a person: offered for review, never voiced.
+                NameLexicon.reviewOnlyCandidateName(m.groupValues[1])
+                    ?.let { offerForReview(it, narrative) }
+                continue
+            }
             val opensSentence = NameLexicon.startsSentence(narrative, m.range.first) ||
                 NameLexicon.followsDialogueMark(narrative, m.range.first)
-            if (opensSentence) weak.add(clean to m.range.first) else strong.add(clean to m.range.first)
+            // A capital at the start of a sentence is weak evidence on its own — "The road was
+            // long" — but a capitalised word that is the *subject* of the sentence is a name:
+            // "Marcus grabbed her arm", "Elena stepped forward". Those names appear nowhere else,
+            // so calling them weak dropped them from the cast entirely and left the decoder with
+            // one speaker to choose from, which is why every untagged line went to the wrong
+            // person. Weak now means "sentence-initial and not followed by a predicate".
+            val subjectOfSentence = opensSentence &&
+                followedByLowercaseWord(narrative, m.range.last + 1)
+            if (opensSentence && !subjectOfSentence) {
+                weak.add(clean to m.range.first)
+            } else {
+                strong.add(clean to m.range.first)
+            }
         }
         return strong to weak
+    }
+
+    /**
+     * Records one sighting of a phrase that is a thing, not a person.
+     *
+     * Deliberately separate from [evidence]: the review list is a list of suggestions, and a
+     * suggestion must not be able to earn a line of dialogue, a gender or a voice.
+     */
+    private fun offerForReview(name: String, triggerLine: String) {
+        if (isIgnored(name)) return
+        val key = NameLexicon.key(name)
+        val existing = reviewOnly[key]
+        reviewOnly[key] = if (existing == null) {
+            CastCandidate(
+                canonicalName = name,
+                confidence = REVIEW_ONLY_CONFIDENCE,
+                mentionCount = 1,
+                triggerLine = triggerLine.trim()
+            )
+        } else {
+            existing.copy(mentionCount = existing.mentionCount + 1)
+        }
+    }
+
+    /**
+     * True when the next word after [from] is lowercase, i.e. the phrase before it is the subject
+     * of a predicate rather than a capitalised phrase continuing in capitals ("The White Talent")
+     * or ending in punctuation.
+     */
+    private fun followedByLowercaseWord(text: String, from: Int): Boolean {
+        var i = from
+        while (i < text.length && text[i] == ' ') i++
+        return i < text.length && text[i].isLowerCase()
     }
 
     fun extractCandidateNamesFromNarrative(narrativeText: String): List<String> =

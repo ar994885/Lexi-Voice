@@ -840,7 +840,7 @@ class LexiVoiceCoreTest {
     }
 
     @Test
-    fun `webview css generators emit publisher styling paged columns font faces and custom css`() {
+    fun `webview css generators emit publisher styling theme colours font faces and custom css`() {
         val fontScript = com.example.ui.components.buildFontFaceInjectionScript()
         assertTrue(fontScript.contains("LexiLiterata"))
         assertTrue(fontScript.contains("LexiSans"))
@@ -856,8 +856,10 @@ class LexiVoiceCoreTest {
             horizontalMarginDp = 24
         )
         val pagedScript = com.example.ui.components.buildThemeInjectionScript(pagedPublisherSettings)
-        assertTrue(pagedScript.contains("column-width: calc(100vw - 48px)"))
-        assertTrue(pagedScript.contains("column-gap: 48px"))
+        // No column rules are asserted: in-WebView paging is switched off
+        // (IN_WEBVIEW_PAGING_ENABLED = false, paging moved to PagedReader), so the paged
+        // column CSS is never emitted. The theme colour and the "publisher styling wins over
+        // our font" rule still are.
         assertTrue(pagedScript.contains("#DDEBD8"))
         assertTrue(!pagedScript.contains("font-family: LexiLiterata"))
 
@@ -1663,29 +1665,31 @@ class LexiVoiceCoreTest {
             )
             val manifest = documents.mapIndexed { idx, (_, file) ->
                 """    <item id="d$idx" href="$file" media-type="application/xhtml+xml"/>"""
-            }.joinToString("\n")
-            val spine = documents.indices.joinToString("\n") { idx ->
-                """    <itemref idref="d$idx"/>"""
             }
+            val spine = documents.indices.map { idx -> """    <itemref idref="d$idx"/>""" }
+            // Built with buildString, not a trimIndent template: the manifest and the spine are
+            // generated, and an interpolated multi-line value defeats trimIndent — it leaves the
+            // `<?xml` declaration indented, which an XML parser rejects outright, and the book
+            // then parses to zero chapters.
             entry(
                 "OEBPS/content.opf",
-                """
-                <?xml version="1.0" encoding="utf-8"?>
-                <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
-                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-                    <dc:title>Contents List Book</dc:title>
-                    <dc:creator>A. Writer</dc:creator>
-                    <dc:language>en</dc:language>
-                  </metadata>
-                  <manifest>
-                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-                $manifest
-                  </manifest>
-                  <spine toc="ncx">
-                $spine
-                  </spine>
-                </package>
-                """.trimIndent()
+                buildString {
+                    appendLine("""<?xml version="1.0" encoding="utf-8"?>""")
+                    appendLine("""<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">""")
+                    appendLine("""  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">""")
+                    appendLine("""    <dc:title>Contents List Book</dc:title>""")
+                    appendLine("""    <dc:creator>A. Writer</dc:creator>""")
+                    appendLine("""    <dc:language>en</dc:language>""")
+                    appendLine("""  </metadata>""")
+                    appendLine("""  <manifest>""")
+                    appendLine("""    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
+                    manifest.forEach { appendLine(it) }
+                    appendLine("""  </manifest>""")
+                    appendLine("""  <spine toc="ncx">""")
+                    spine.forEach { appendLine(it) }
+                    appendLine("""  </spine>""")
+                    appendLine("""</package>""")
+                }
             )
             val navPoints = documents.mapIndexedNotNull { idx, (label, file) ->
                 if (label == null) return@mapIndexedNotNull null
@@ -1695,17 +1699,17 @@ class LexiVoiceCoreTest {
                       <content src="$file"/>
                     </navPoint>
                 """.trimIndent()
-            }.joinToString("\n")
+            }
             entry(
                 "OEBPS/toc.ncx",
-                """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
-                  <navMap>
-                $navPoints
-                  </navMap>
-                </ncx>
-                """.trimIndent()
+                buildString {
+                    appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+                    appendLine("""<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">""")
+                    appendLine("""  <navMap>""")
+                    navPoints.forEach { appendLine(it) }
+                    appendLine("""  </navMap>""")
+                    appendLine("""</ncx>""")
+                }
             )
             documents.forEach { (label, file) ->
                 entry(

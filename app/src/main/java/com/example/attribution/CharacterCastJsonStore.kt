@@ -205,7 +205,13 @@ class CharacterCastJsonStore(private val baseDir: File) {
                 }
                 put("characters", charsArr)
             }
-            fileForBook(cast.bookId).writeText(root.toString(2), Charsets.UTF_8)
+            // The first save of a book can be the first thing that ever touches this directory: a
+            // fresh install, or a cast imported before any scan record was written. writeText does
+            // not create the directory, and the failure was swallowed by save(), so the cast was
+            // silently never stored.
+            val target = fileForBook(cast.bookId)
+            target.parentFile?.mkdirs()
+            target.writeText(root.toString(2), Charsets.UTF_8)
         }
     }
 

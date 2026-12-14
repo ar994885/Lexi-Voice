@@ -268,6 +268,9 @@ internal object SpeakerLexicon {
         "demons", "spirit", "spirits", "sword", "blade", "weapon", "armor", "shield",
         "cultivator", "cultivators", "disciple", "disciples", "master", "masters",
         "elder", "elders", "senior", "junior", "sects", "clans",
+        // A rank, not a person: "the White Talent" is a classification a cultivator holds. It
+        // reaches the review list through reviewOnlyCandidateName instead of the cast.
+        "talent", "talents", "rank", "ranks",
         "family", "families", "guard", "guards", "soldier", "soldiers", "captain",
         "king", "kings", "queen", "prince", "princess", "lord", "lady", "sir", "madam",
         "father", "mother", "brother", "sister", "son", "daughter", "child", "children",
@@ -319,6 +322,10 @@ internal object SpeakerLexicon {
      * separate them. Animal words are deliberately absent: "Hoen Crow" is a name.
      */
     val THING_HEAD_NOUNS: Set<String> = setOf(
+        // A rank, not a person: "the White Talent" is a classification a cultivator holds. The
+        // head-word test is what reads this set, which is why these have to live here as well as
+        // in NON_NAME_WORDS.
+        "talent", "talents", "rank", "ranks",
         "family", "families", "sect", "sects", "clan", "clans", "faction", "factions",
         "realm", "realms", "world", "worlds", "domain", "domains", "heaven", "heavens",
         "dao", "soul", "souls", "spirit", "spirits", "celestial", "celestials",
@@ -478,7 +485,25 @@ internal object NameLexicon {
      * name at all. Strips wrapping punctuation, leading conjunctions/pronouns and trailing
      * particles and verbs, then refuses anything that is a known non-name word.
      */
-    fun normalizeCandidateName(raw: String?): String? {
+    fun normalizeCandidateName(raw: String?): String? =
+        cleanCandidate(raw)?.takeIf { !it.namesAThing }?.candidate
+
+    /**
+     * The phrase when it is name-shaped but names a thing rather than a person — "Chaos Gate",
+     * "Zhou Family", "Qi Cultivator".
+     *
+     * These are offered to the reader for review and never voiced: the reader decides whether a
+     * place or a family is a character, and one tap to dismiss is cheaper than a name that
+     * vanishes from the book without a trace. Null for everything else, so a contraction, a
+     * pronoun or a lowercase word still never reaches the list.
+     */
+    fun reviewOnlyCandidateName(raw: String?): String? =
+        cleanCandidate(raw)?.takeIf { it.namesAThing }?.candidate
+
+    /** A phrase that survived cleaning, and whether it names a thing instead of a person. */
+    private data class CleanedCandidate(val candidate: String, val namesAThing: Boolean)
+
+    private fun cleanCandidate(raw: String?): CleanedCandidate? {
         if (raw.isNullOrBlank()) return null
         val collapsed = raw.replace(WHITESPACE, " ").trim().trim(*TRIM_CHARS)
         if (collapsed.length < 2) return null
@@ -505,15 +530,17 @@ internal object NameLexicon {
         if (trimmedTokens.first().lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.NARRATIVE_GERUNDS) {
             return null
         }
-        // A phrase whose head word is a thing is a thing: "Zhou Family", "Nascent Soul", "Qiyun
-        // Realm". These outrank most of the cast by mention count, so frequency cannot catch them.
-        if (trimmedTokens.last().lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.THING_HEAD_NOUNS) {
-            return null
-        }
-
         val candidate = trimmedTokens.joinToString(" ")
         val lower = candidate.lowercase(Locale.ROOT)
-        if (lower in SpeakerLexicon.NON_NAME_WORDS) return null
+
+        // A phrase whose head word is a thing is a thing: "Zhou Family", "Nascent Soul", "Qiyun
+        // Realm". These outrank most of the cast by mention count, so frequency cannot catch them.
+        // Refused as a character, still offered for review.
+        if (trimmedTokens.last().lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.THING_HEAD_NOUNS) {
+            return CleanedCandidate(candidate, namesAThing = true)
+        }
+
+        if (lower in SpeakerLexicon.NON_NAME_WORDS) return CleanedCandidate(candidate, namesAThing = true)
         if (lower in SpeakerLexicon.PRONOUN_SET) return null
         if (lower in SpeakerLexicon.SPEECH_VERB_SET) return null
 
@@ -525,7 +552,9 @@ internal object NameLexicon {
             .firstOrNull()
             ?.lowercase(Locale.ROOT)
             .orEmpty()
-        if (coreFirstToken in SpeakerLexicon.NON_NAME_WORDS) return null
+        if (coreFirstToken in SpeakerLexicon.NON_NAME_WORDS) {
+            return CleanedCandidate(candidate, namesAThing = true)
+        }
         if (coreFirstToken in SpeakerLexicon.LEADING_STOPWORDS) return null
 
         // Plurals of common nouns ("gates", "awakeners", "heroes"): collapse first so a single
@@ -536,12 +565,15 @@ internal object NameLexicon {
                 lower.endsWith("es") -> lower.dropLast(2)
                 else -> lower.dropLast(1)
             }
-            if (singular in SpeakerLexicon.NON_NAME_WORDS) return null
-            if (lower.dropLast(1) in SpeakerLexicon.NON_NAME_WORDS) return null
+            if (singular in SpeakerLexicon.NON_NAME_WORDS ||
+                lower.dropLast(1) in SpeakerLexicon.NON_NAME_WORDS
+            ) {
+                return CleanedCandidate(candidate, namesAThing = true)
+            }
         }
         if (trimmedTokens.size == 1 && lower in SpeakerLexicon.HONORIFIC_ONLY_WORDS) return null
         if (!trimmedTokens.first()[0].isUpperCase()) return null
-        return candidate
+        return CleanedCandidate(candidate, namesAThing = false)
     }
 
     /**

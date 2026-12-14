@@ -116,7 +116,16 @@ class SpeakerAttributionEngine {
         for (i in paragraphs.indices) {
             val evidence = paragraphEvidence[i] ?: continue
             val p = paragraphs[i]
-            val mentions = (evidence.first + evidence.second.filter { NameLexicon.key(it.first) in strongNames })
+            // A sentence opening on a capital is weak evidence — "The road was long" — so a weak
+            // mention is normally kept only when the same name also appears mid-sentence. That
+            // rule is wrong for a phrase of two or more capitalised words: "Lin Feng" and
+            // "Senior Sister Mei" open sentences constantly and are never just capitalisation.
+            // Dropping them cost the alias merge its longest form and lost the honorific name
+            // altogether.
+            val mentions = (evidence.first + evidence.second.filter { mention ->
+                NameLexicon.key(mention.first) in strongNames ||
+                    mention.first.trim().split(' ').size >= 2
+            })
                 .sortedBy { it.second }
                 .filterNot { mention ->
                     NameLexicon.key(mention.first) !in protectedKeys &&
@@ -222,8 +231,24 @@ class SpeakerAttributionEngine {
             segments = segments,
             sentenceSpeakers = sentenceAssignments,
             characters = finalProfiles,
-            candidates = cast.candidates
+            candidates = withReviewOnlyCandidates(cast.candidates, collector.reviewOnlyCandidates())
         )
+    }
+
+    /**
+     * Adds the phrases the collector offered for review to the reconciler's own candidate list.
+     *
+     * They are appended, never merged into the cast: a review-only name has no evidence behind it,
+     * so it cannot be given a line, a gender or a voice. One entry per name, and a name that made
+     * the cast is left out.
+     */
+    private fun withReviewOnlyCandidates(
+        reconciled: List<CastCandidate>,
+        reviewOnly: List<CastCandidate>
+    ): List<CastCandidate> {
+        if (reviewOnly.isEmpty()) return reconciled
+        val seen = reconciled.mapTo(HashSet()) { NameLexicon.key(it.canonicalName) }
+        return reconciled + reviewOnly.filter { seen.add(NameLexicon.key(it.canonicalName)) }
     }
 
     private fun rebuildAliasLookup(

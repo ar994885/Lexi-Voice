@@ -93,8 +93,9 @@ class SyncParagraphIndexTest {
         assertEquals(listOf(0, 0, 1), chapter0.map { it.paragraphIndex })
         assertEquals(listOf(0, 1), chapter1.map { it.paragraphIndex })
         // Distinct chapters keep distinct identities even with equal paragraph ids.
-        assertEquals(listOf(0, 1), chapter0.map { it.chapterIndex }.distinct())
-        assertEquals(listOf(0, 1), chapter1.map { it.chapterIndex }.distinct())
+        // The two chapters must stay apart in the flattened list, so assert over every
+        // segment: filtering to one chapter first can only ever yield that one id.
+        assertEquals(listOf(0, 1), timeline.segments.map { it.chapterIndex }.distinct())
     }
 
     @Test

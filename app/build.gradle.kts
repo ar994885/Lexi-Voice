@@ -126,7 +126,15 @@ android {
     // resValue for the feature_all_files_scan flag.
     resValues = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // android.util.Log and the rest of the stubbed android.jar throw "not mocked" by
+      // default. These are plain JVM tests over pure Kotlin; they log, they do not touch
+      // the framework, so returning zero values is the right trade.
+      isReturnDefaultValues = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -199,6 +207,10 @@ dependencies {
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
+  // The android.jar shipped to unit tests stubs org.json, so every JSONObject/JSONArray call
+  // throws "not mocked". The sync-map and cast-persistence tests exercise real JSON, so give
+  // them the real implementation on the test classpath.
+  testImplementation(libs.org.json)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
   androidTestImplementation(platform(libs.androidx.compose.bom))

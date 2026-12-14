@@ -52,6 +52,13 @@ object CastReconciler {
         /** False when a chapter could not be read, which makes absence of evidence meaningless. */
         trustChapterCoverage: Boolean = true
     ): CastReconciliation {
+        // The thresholds are absolute on purpose — one speaking chapter in a 400-chapter book is
+        // noise — but they cannot exceed what the book can offer: a two-chapter novella has no
+        // character who speaks in two chapters and carries two speech tags, so applying the floor
+        // unchanged kept nobody and the whole-book cast came back empty.
+        val requiredSpeakingChapters = MIN_SPEAKING_CHAPTERS.coerceAtMost((chapters.size / 2).coerceAtLeast(1))
+        val requiredSpeechTags = MIN_SPEECH_TAGS.coerceAtMost((chapters.size / 2).coerceAtLeast(1))
+
         val ignoredKeys = ignoredNames.map { NameLexicon.key(it) }.toSet()
         val speakingKeys = chapters
             .flatMap { it.speakingNames }
@@ -173,14 +180,14 @@ object CastReconciler {
             val userOwned = key in userKeys
             val keepBecauseUnreadable = !trustChapterCoverage
             val chaptersSpoken = speakingChapterCount[key] ?: 0
-            val proven = chaptersSpoken >= MIN_SPEAKING_CHAPTERS
+            val proven = chaptersSpoken >= requiredSpeakingChapters
             // An organisation or a place is never a character, however long it has been in the
             // cast: "Zhou Family" is a faction whether or not a bad attribution gave it a line.
             val kind = NameLexicon.classifyKind(saved.canonicalName, chaptersSpoken)
             val notACharacter = kind == NameKind.FACTION || kind == NameKind.PLACE
             // Grammar, not vocabulary: a person is named in speech tags, a thing is not. A title
             // ("Elder Xu") is accepted in place of the tag count, because titles are reliable.
-            val behavesLikeASpeaker = (speechTagHits[key] ?: 0) >= MIN_SPEECH_TAGS ||
+            val behavesLikeASpeaker = (speechTagHits[key] ?: 0) >= requiredSpeechTags ||
                 NameLexicon.hasTitleToken(saved.canonicalName)
             if (userOwned || keepBecauseUnreadable || (proven && !notACharacter && behavesLikeASpeaker)) {
                 keep(key, saved.canonicalName)
@@ -191,10 +198,10 @@ object CastReconciler {
             if (key in keptKeys) continue
             if (key !in speakingKeys) continue
             val chaptersSpoken = speakingChapterCount[key] ?: 0
-            if (chaptersSpoken < MIN_SPEAKING_CHAPTERS) continue
+            if (chaptersSpoken < requiredSpeakingChapters) continue
             val kind = NameLexicon.classifyKind(aggregate.name, chaptersSpoken)
             if (kind == NameKind.FACTION || kind == NameKind.PLACE) continue
-            val behavesLikeASpeaker = (speechTagHits[key] ?: 0) >= MIN_SPEECH_TAGS ||
+            val behavesLikeASpeaker = (speechTagHits[key] ?: 0) >= requiredSpeechTags ||
                 NameLexicon.hasTitleToken(aggregate.name)
             if (!behavesLikeASpeaker) continue
             keep(key, aggregate.name)

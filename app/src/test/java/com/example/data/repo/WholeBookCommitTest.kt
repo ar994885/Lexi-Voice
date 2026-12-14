@@ -134,9 +134,16 @@ class WholeBookCommitTest {
     )
 
     private fun oldCast() = mutableListOf(
-        BookCharacterEntity(id = 1L, canonicalName = "Chaos", mentionCount = 4, isUserCustomized = false),
+        BookCharacterEntity(
+            id = 1L,
+            bookId = 1L,
+            canonicalName = "Chaos",
+            mentionCount = 4,
+            isUserCustomized = false
+        ),
         BookCharacterEntity(
             id = 2L,
+            bookId = 1L,
             canonicalName = "Chen Yuan",
             gender = "FEMALE",
             localVoiceName = "voice-7",
@@ -148,8 +155,20 @@ class WholeBookCommitTest {
     )
 
     private fun oldScripts() = mutableMapOf(
-        0 to ChapterSpeakerScriptEntity(id = 11L, chapterIndex = 0, contentHash = "old", assignmentsJson = "[]"),
-        1 to ChapterSpeakerScriptEntity(id = 12L, chapterIndex = 1, contentHash = "old", assignmentsJson = "[]")
+        0 to ChapterSpeakerScriptEntity(
+            id = 11L,
+            bookId = 1L,
+            chapterIndex = 0,
+            contentHash = "old",
+            assignmentsJson = "[]"
+        ),
+        1 to ChapterSpeakerScriptEntity(
+            id = 12L,
+            bookId = 1L,
+            chapterIndex = 1,
+            contentHash = "old",
+            assignmentsJson = "[]"
+        )
     )
 
     // -----------------------------------------------------------------------------------
