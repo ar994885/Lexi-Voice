@@ -183,7 +183,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew assembleStandardFast assembleProFast \
+          ./gradlew assembleStandardFast assembleProFast assembleFossRelease \
             --build-cache --configuration-cache --parallel \
             -Plexivoice.versionCode=${{ steps.ver.outputs.code }} \
             -Plexivoice.versionName=${{ steps.ver.outputs.name }}
