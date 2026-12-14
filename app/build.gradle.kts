@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
   alias(libs.plugins.android.application)
@@ -138,6 +139,16 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+// The bytecode target is pinned, not inherited from whichever JDK runs Gradle. AGP normally
+// derives jvmTarget from targetCompatibility, but saying it out loud means a CI move to
+// JDK 21 (or a contributor on 21) cannot silently change what the APK is compiled to —
+// and the sources keep building on JDK 17, which F-Droid's builders use.
+kotlin {
+  compilerOptions {
+    jvmTarget.set(JvmTarget.JVM_11)
   }
 }
 
