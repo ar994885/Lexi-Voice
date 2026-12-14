@@ -1,0 +1,37 @@
+# fdroiddata recipe for LexiVoice — goes in the fdroiddata repository as
+# metadata/app.lexivoice.reader.yml, in a merge request, not in this repo.
+#
+# Every key below was written against F-Droid's Build Metadata Reference, but check each one
+# against the current version of that page before you open the MR: the schema gains and
+# retires keys, and a reviewer will tell you rather than fix it for you.
+
+Categories:
+  - Reading
+License: GPL-3.0-only
+AuthorName: ar994885
+SourceCode: https://github.com/ar994885/Lexi-Voice
+IssueTracker: https://github.com/ar994885/Lexi-Voice/issues
+Changelog: https://github.com/ar994885/Lexi-Voice/releases
+
+AutoName: LexiVoice
+
+RepoType: git
+Repo: https://github.com/ar994885/Lexi-Voice.git
+
+Builds:
+  - versionName: 0.0.7
+    versionCode: 269
+    commit: v0.0.7
+    subdir: app
+    gradle:
+      - standardRelease
+    # The app reads its version from Gradle properties and falls back to 3 / "0.0.3" when
+    # they are absent, so without this line F-Droid would publish versionCode 3 — a downgrade
+    # from every release you have already shipped. $$VERCODE$$ and $$VERSION$$ are filled in by
+    # the F-Droid build from the fields above.
+    prebuild: echo -e "lexivoice.versionCode=$$VERCODE$$\nlexivoice.versionName=$$VERSION$$" >> gradle.properties
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.0.7
+CurrentVersionCode: 269
