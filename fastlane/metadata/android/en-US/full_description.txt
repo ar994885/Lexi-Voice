@@ -1,0 +1,21 @@
+LexiVoice turns your own EPUB collection into a reading app, a text-to-speech player and a small audiobook studio. Everything runs on the device: no account, no subscription, no cloud, no tracking.
+
+Reading
+- Full publisher typography, or your own font, size, spacing and margins
+- Continuous scroll or paged mode, with light, sepia, dark and custom themes
+- Chapters are merged properly, so a chapter split across several files reads as one chapter
+- Highlights, bookmarks and notes, kept per book
+- In-book search, and a table of contents that jumps to the right place
+
+Listening
+- Read aloud with any text-to-speech engine installed on your phone
+- Pronunciation rules per book or for the whole library
+- A floating bubble that keeps playing while you use other apps
+- Different voices per character, decided by an offline analysis of who is speaking
+
+Exporting
+- Batch export a book to MP3 tracks, or to one M4B audiobook with chapters
+- Cover art and ID3 metadata embedded
+- Read-along sync maps, so an exported audiobook can highlight the matching EPUB text as it plays
+
+Your files stay yours: books are read from wherever you keep them, and nothing is uploaded anywhere.

@@ -941,6 +941,7 @@ fun SettingsScreen(
             }
 
             item {
+                if (com.example.BuildConfig.EPUBCHECK) {
                 SettingsValidatorRow(
                     installed = validatorInstalled,
                     onRemove = {
@@ -948,6 +949,7 @@ fun SettingsScreen(
                         validatorInstalled = EpubCheckRunner.isAvailable(context)
                     }
                 )
+                }
             }
 
             }
@@ -1019,6 +1021,7 @@ fun SettingsScreen(
                 )
             }
 
+            if (com.example.BuildConfig.IN_APP_UPDATER) {
             item {
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -1106,6 +1109,7 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
             }
             }
         }

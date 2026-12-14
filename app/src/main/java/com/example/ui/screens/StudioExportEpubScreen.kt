@@ -502,6 +502,9 @@ fun StudioExportEpubScreen(
                         onClick = { checkMode = "builtin" },
                         testTag = "epub_check_builtin"
                     )
+                    // Not offered in a build without the validator: the option would only lead to
+                    // a 21 MB download the build cannot use.
+                    if (com.example.BuildConfig.EPUBCHECK) {
                     CheckOption(
                         selected = checkMode == "official",
                         title = "Official EPUBCheck",
@@ -513,7 +516,8 @@ fun StudioExportEpubScreen(
                         onClick = { checkMode = "official" },
                         testTag = "epub_check_official"
                     )
-                    if (checkMode == "official") {
+                    }
+                    if (com.example.BuildConfig.EPUBCHECK && checkMode == "official") {
                         if (epubCheckReady) {
                             TextButton(
                                 onClick = {

@@ -189,4 +189,9 @@ LexiVoice operates completely offline and only requests permissions needed for t
 
 - **EPUB & Persistence**: WebKit `WebViewAssetLoader`, Jsoup, Room + KSP, DataStore Preferences, WorkManager, Coil
 
+## Licence
 
+LexiVoice is free software, licensed under the **GNU General Public License, version 3**.
+You may use, study, share and modify it; if you distribute a modified version, it has to stay
+under the same licence and you have to make its source available. See [LICENSE](LICENSE) for the
+full text.
