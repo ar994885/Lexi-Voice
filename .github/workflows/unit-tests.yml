@@ -4,42 +4,65 @@ name: Unit tests
 # whose tests fail — is visible without a local checkout and without touching the release
 # workflow.
 #
-#   Actions -> "Unit tests" -> Run workflow -> type the branch (default: Major-UI-redesign)
+#   Actions -> "Unit tests" -> Run workflow -> type the branch (default: main)
 #
 # JDK 21 is used HERE ONLY. Robolectric cannot start on JDK 17 when it fakes targetSdk 36, and
 # two test classes need it. build-apk.yml keeps JDK 17, so the toolchain that signs a release
 # is left exactly as it is.
 
 on:
-  # The two branches that matter: the one you work on and the one that ships. A workflow that
-  # only runs when someone remembers to press the button is the blind spot that let four broken
-  # tests through twice.
   push:
     branches:
       - main
       - Major-UI-redesign
+      - tts-fixes
+  pull_request:
+    branches: [main, Major-UI-redesign, tts-fixes]
   workflow_dispatch:
     inputs:
       ref:
         description: 'Branch, tag or commit SHA to test'
         required: true
-        default: 'Major-UI-redesign'
+        default: 'main'
         type: string
+      known_bug_probes:
+        description: 'Also test known failure paths (may intentionally report red)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   unit-tests:
+    name: ${{ matrix.edition }} JVM data tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: standard
+            task: testStandardDebugUnitTest
+          - edition: pro
+            task: testProDebugUnitTest
+          - edition: foss
+            task: testFossDebugUnitTest
+    env:
+      TEST_TASK: ${{ matrix.task }}
+      LEXIVOICE_KNOWN_BUG_PROBES: ${{ inputs.known_bug_probes || false }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          # A push event has no inputs.ref, so fall back to the ref that triggered the run.
+          # A push or PR has no inputs.ref, so fall back to the ref that triggered the run.
           ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
 
-      # The committed gradle.properties is sized for a 2 GB laptop; runners have more.
+      - name: Record tested commit
+        run: git log -1 --format="%H %s"
+
+      # Keep CI memory tuning separate from local build settings.
       - name: Apply CI Gradle profile
         run: |
           if [ -f gradle/profiles/ci.properties ]; then
@@ -60,53 +83,63 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
-      # --continue so one failing class does not hide the rest.
-      # continue-on-error is FALSE: a test step that cannot fail is the same blind spot that
-      # let four broken tests through before. Flip it to true if you only want the report.
       - name: Run unit tests
-        continue-on-error: false
-        run: ./gradlew testStandardDebugUnitTest --continue --build-cache --parallel
+        run: ./gradlew ":app:${TEST_TASK}" --continue --stacktrace
 
-      # Prints the failures into the job log, so they can be copied without downloading
-      # anything. Reads the JUnit XML Gradle wrote, not the console output.
-      - name: Summarise failures
-        if: always()
+      - name: Summarise unit tests
+        if: ${{ always() && !cancelled() }}
         run: |
-          python3 - <<'PY'
-          import glob
-          import xml.etree.ElementTree as ET
+          python3 - "app/build/test-results/${TEST_TASK}" <<'PYTHON'
+          """Read Gradle's JUnit XML; fail closed if no actual test ran."""
+          import os
+          from pathlib import Path
+          import sys
+          from xml.etree import ElementTree as ET
 
-          files = sorted(glob.glob('app/build/test-results/testStandardDebugUnitTest/*.xml'))
-          if not files:
-              print('No test-results XML. The test sources probably did not compile;')
-              print('read the build log above for the "e:" lines.')
-              raise SystemExit(0)
+          root = Path(sys.argv[1])
+          counts = dict(passed=0, failed=0, skipped=0)
+          for path in sorted(root.glob("TEST-*.xml")):
+              for case in ET.parse(path).iter("testcase"):
+                  failure = next((node for node in case if node.tag in {"failure", "error"}), None)
+                  if failure is not None:
+                      counts["failed"] += 1
+                      message = (failure.get("message") or "").strip().splitlines()
+                      print(f"FAIL {case.get('classname')}.{case.get('name')}")
+                      if message:
+                          print(f"     {message[0][:300]}")
+                  elif case.find("skipped") is not None:
+                      counts["skipped"] += 1
+                  else:
+                      counts["passed"] += 1
 
-          total = 0
-          failed = 0
-          for path in files:
-              root = ET.parse(path).getroot()
-              cases = root.findall('testcase')
-              total += len(cases)
-              for case in cases:
-                  problems = case.findall('failure') + case.findall('error')
-                  if not problems:
-                      continue
-                  failed += 1
-                  print('FAIL {}.{}'.format(case.get('classname'), case.get('name')))
-                  message = (problems[0].get('message') or '').strip().splitlines()
-                  if message:
-                      print('     ' + message[0][:300])
-          print('')
-          print('{} tests, {} failed'.format(total, failed))
-          PY
+          format_counts = ", ".join(f"{value} {name}" for name, value in counts.items())
+          summary = f"{sum(counts.values())} tests: {format_counts}"
+          if not counts["passed"] + counts["failed"]:
+              summary += ". No tests executed; check the Gradle log for setup or compilation failures."
+          print(summary)
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+                  output.write(f"### JVM unit tests\n\n{summary}\n")
+          sys.exit(1 if counts["failed"] or not counts["passed"] else 0)
+          PYTHON
 
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: unit-test-report
+          name: unit-test-report-${{ matrix.edition }}
           path: |
-            app/build/reports/tests/testStandardDebugUnitTest
-            app/build/test-results/testStandardDebugUnitTest
+            app/build/reports/tests/${{ matrix.task }}
+            app/build/test-results/${{ matrix.task }}
           if-no-files-found: warn
+
+  reader-js:
+    name: Reader JavaScript syntax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - run: node --check app/src/main/assets/paged-engine.js
