@@ -114,10 +114,17 @@ class ChapterIndexMigrator(
         }
         return withContext(Dispatchers.IO) {
             val report = runCatching { migrateAllBooks() }.getOrDefault(ChapterIndexMigrationReport())
-            // Only now, with every book done, is the version safe to record. A crash part-way
-            // leaves the flag at 1 and the per-book snapshot is what stops a re-run from
-            // translating an already-translated book twice.
-            preferencesRepository.setChapterIndexVersion(CURRENT_VERSION)
+            // Record the version only when every book was dealt with. A book whose file is
+            // missing or unreadable is NOT done: its stored indices still mean what they meant,
+            // and the reader may well restore that file tomorrow. Advancing the flag anyway is
+            // what left such a book permanently un-migrated — the next start would return at the
+            // guard above and never look at it again.
+            //
+            // Leaving the flag at 1 is safe to re-run: the per-book snapshot marks the books that
+            // did succeed, so they are skipped instead of being translated twice.
+            if (report.booksUnreadable == 0) {
+                preferencesRepository.setChapterIndexVersion(CURRENT_VERSION)
+            }
             report
         }
     }

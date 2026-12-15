@@ -248,3 +248,9 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+
+// The opt-in regression probe must not reuse a cached run where it was skipped.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+  inputs.property("lexiKnownBugProbes", providers.environmentVariable("LEXIVOICE_KNOWN_BUG_PROBES").orElse("false"))
+}

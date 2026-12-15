@@ -1720,6 +1720,96 @@ class LexiVoiceCoreTest {
         }
     }
 
+    @Test
+    @Config(application = android.app.Application::class)
+    fun splitChapterUpgradePreservesResumeTextAndHighlightsAcrossRestart() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val epub = File(context.cacheDir, "upgrade-split.epub")
+        createSplitChapterEpub(epub)
+        val originalSentence = EpubParser.loadChapterForWebView(
+            context, epub.absolutePath, true, 3, "OEBPS/ch2.xhtml", "Chapter 2 - Next"
+        ).sentences.indexOfFirst { it.text == "Another chapter entirely." }
+        assertTrue("fixture has the original sentence", originalSentence >= 0)
+        val preferences = com.example.data.prefs.PreferencesRepository(context)
+        val originalVersion = preferences.getChapterIndexVersion()
+        val db = Room.inMemoryDatabaseBuilder(context, LexiDatabase::class.java).build()
+        try {
+            preferences.setChapterIndexVersion(1)
+            val bookId = db.bookDao().insertBooksIgnore(listOf(BookEntity(
+                fileKey = epub.absolutePath, folderKey = "upgrade", isDirectPath = true,
+                title = "Split Chapter Book", author = "A. Writer", chapterCount = 4,
+                currentChapterIndex = 3, currentSentenceIndex = originalSentence, scrollOffset = 50, pagedRatio = 0.5f
+            ))).single()
+            val bookmarkId = db.bookmarkDao().insertBookmark(com.example.data.db.BookmarkEntity(
+                bookId = bookId, chapterIndex = 2, sentenceIndex = 1,
+                selectedText = "The second fragment begins here.", note = "Keep my note",
+                startOffset = 0, endOffset = 8
+            ))
+            val repo = com.example.data.repo.AudiobookRepository(context, db.audiobookDao(), db.folderDao())
+            fun migrator() = com.example.epub.ChapterIndexMigrator(context, db, preferences, repo)
+            assertEquals(1, migrator().migrateIfNeeded().booksMigrated)
+            val book = requireNotNull(db.bookDao().getBookById(bookId))
+            val highlight = requireNotNull(db.bookmarkDao().getBookmarkById(bookmarkId))
+            assertEquals(3, book.chapterCount)
+            assertEquals(2, book.currentChapterIndex)
+            assertEquals(0, book.scrollOffset)
+            assertEquals(-1f, book.pagedRatio, 0f)
+            assertEquals(1, highlight.chapterIndex)
+            assertEquals("Keep my note", highlight.note)
+            assertEquals(8, highlight.endOffset)
+            val chapters = EpubParser.parseBookStructure(context, epub.absolutePath, true, book.title).chapters
+            fun textAt(chapterIndex: Int, sentenceIndex: Int): String {
+                val chapter = chapters[chapterIndex]
+                return EpubParser.loadChapterForWebView(
+                    context = context, fileKey = epub.absolutePath, isDirectPath = true,
+                    chapterIndex = chapterIndex, chapterHref = chapter.href, chapterTitle = chapter.title,
+                    continuationHrefs = chapter.continuationHrefs
+                ).sentences[sentenceIndex].text
+            }
+            assertEquals("Another chapter entirely.", textAt(book.currentChapterIndex, book.currentSentenceIndex))
+            assertEquals(highlight.selectedText, textAt(highlight.chapterIndex, highlight.sentenceIndex))
+            assertEquals(0, migrator().migrateIfNeeded().booksMigrated)
+            assertEquals(book, db.bookDao().getBookById(bookId))
+            assertEquals(highlight, db.bookmarkDao().getBookmarkById(bookmarkId))
+        } finally {
+            preferences.setChapterIndexVersion(originalVersion)
+            db.close()
+            epub.delete()
+        }
+    }
+
+    @Test
+    @Config(application = android.app.Application::class)
+    fun chapterUpgradeRetriesAfterAnUnavailableEpubReturns() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val epub = File(context.cacheDir, "upgrade-offline-split.epub")
+        check(!epub.exists() || epub.delete())
+        val preferences = com.example.data.prefs.PreferencesRepository(context)
+        val originalVersion = preferences.getChapterIndexVersion()
+        val db = Room.inMemoryDatabaseBuilder(context, LexiDatabase::class.java).build()
+        try {
+            preferences.setChapterIndexVersion(1)
+            val id = db.bookDao().insertBooksIgnore(listOf(BookEntity(
+                fileKey = epub.absolutePath, folderKey = "upgrade", isDirectPath = true,
+                title = "Split Chapter Book", author = "A. Writer", chapterCount = 4,
+                currentChapterIndex = 3
+            ))).single()
+            val repo = com.example.data.repo.AudiobookRepository(context, db.audiobookDao(), db.folderDao())
+            fun migrator() = com.example.epub.ChapterIndexMigrator(context, db, preferences, repo)
+            assertEquals(1, migrator().migrateIfNeeded().booksUnreadable)
+            assertEquals(3, db.bookDao().getBookById(id)?.currentChapterIndex)
+
+            createSplitChapterEpub(epub)
+            assertEquals("restored storage must be retried", 1, migrator().migrateIfNeeded().booksMigrated)
+            assertEquals(2, db.bookDao().getBookById(id)?.currentChapterIndex)
+            assertEquals(0, migrator().migrateIfNeeded().booksMigrated)
+        } finally {
+            preferences.setChapterIndexVersion(originalVersion)
+            db.close()
+            epub.delete()
+        }
+    }
+
     private fun createSplitChapterEpub(dest: File) {
         ZipOutputStream(FileOutputStream(dest)).use { zip ->
             fun entry(name: String, body: String) {
