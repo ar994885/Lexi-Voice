@@ -1937,6 +1937,29 @@ class TtsPlaybackService : Service() {
         }
         requestAudioFocusAndWakeLock()
         TtsStateHolder.updateState { it.copy(isPlaying = true, isActive = true) }
+        // Opening a chapter — or another book — while paused pushes new text into the session
+        // under a player that is still holding the old position. Everything recorded for the old
+        // text then points at something that is no longer loaded: the sentence RESUME starts on,
+        // and the sleep timer's parked boundary. Reusing either spoke the new chapter from
+        // part-way through, and parked on Chapter 2 would have skipped Chapter 3 altogether.
+        val published = TtsStateHolder.state.value
+        val gapless = TtsFeatureFlags.gaplessQueueEnabled(this)
+        val positionReplaced = published.bookId != session.bookId ||
+            published.chapterIndex != session.currentChapterIndex
+        if (positionReplaced) {
+            pausedAtEndOfChapter = false
+            // Publish the chapter the session holds, so the reader follows the playback it just
+            // started instead of jumping back to the chapter the player paused in.
+            TtsStateHolder.updateState {
+                it.copy(
+                    chapterIndex = session.currentChapterIndex,
+                    chapterTitle = session.chapters.getOrNull(session.currentChapterIndex)?.title
+                        ?: session.bookTitle,
+                    sentenceIndex = 0,
+                    totalSentencesInChapter = session.sentences.size
+                )
+            }
+        }
         // Parked on a chapter boundary by the END_OF_CHAPTER timer: Play continues into the
         // next chapter. Shared by both playback paths, so the single-utterance path gets the
         // same behaviour as the queued one.
@@ -1952,14 +1975,30 @@ class TtsPlaybackService : Service() {
             loadAndPlayChapter(parkedNextChapter, startAtEnd = false)
             return
         }
-        if (TtsFeatureFlags.gaplessQueueEnabled(this)) {
-            // Resume where the audible sentence was. Mid-sentence resume is not
-            // supported and is not being added here.
-            val target = resumeSentenceIndex
-                .takeIf { it >= 0 }
-                ?: TtsStateHolder.state.value.sentenceIndex
-            startQueuedPlaybackFrom(target)
+        // Resume where the audible sentence was, but only in the book and chapter it was recorded
+        // in. Mid-sentence resume is not supported and is not being added here.
+        //
+        // Only the queued path refreshes resumeSentenceIndex on pause, so with gapless off the
+        // published sentence index is the position — the queued index would be stale.
+        val resumeAt = com.example.ui.TtsResumeRules.resumeSentence(
+            pausedBookId = published.bookId,
+            pausedChapterIndex = published.chapterIndex,
+            pausedSentenceIndex = if (gapless) {
+                resumeSentenceIndex.takeIf { it >= 0 } ?: published.sentenceIndex
+            } else {
+                published.sentenceIndex
+            },
+            loadedBookId = session.bookId,
+            loadedChapterIndex = session.currentChapterIndex
+        )
+        if (gapless) {
+            startQueuedPlaybackFrom(resumeAt)
             return
+        }
+        // The single-utterance path speaks the published index, so point it at the sentence
+        // this decision chose.
+        if (resumeAt != TtsStateHolder.state.value.sentenceIndex) {
+            TtsStateHolder.updateState { it.copy(sentenceIndex = resumeAt) }
         }
         speakCurrentSentence()
     }

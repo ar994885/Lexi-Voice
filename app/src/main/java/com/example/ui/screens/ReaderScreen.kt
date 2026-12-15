@@ -586,10 +586,22 @@ fun ReaderScreen(
         }
     }
 
+    // A paused player belongs to the chapter it paused in, so the press only goes to it when that
+    // is the chapter on screen. Handing it over on "same book" alone let it resume Chapter 2's
+    // sentence index inside Chapter 3's text — Chapter 3 read from the middle. Any other Play
+    // starts the open chapter from a position that belongs to the open chapter.
+    val resumesPausedPlayer = isTtsPlayingThisBook &&
+        com.example.ui.TtsResumeRules.resumesPausedPlayer(
+            pausedBookId = ttsState.bookId,
+            pausedChapterIndex = ttsState.chapterIndex,
+            openBookId = bookId,
+            openChapterIndex = uiState.currentChapterIndex
+        )
+
     val triggerReadAloudAction: () -> Unit = {
         val action: () -> Unit = {
             showAudioPlayerBar = true
-            if (isTtsPlayingThisBook) {
+            if (resumesPausedPlayer) {
                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
             } else {
                 // The stored sentence index belongs to the stored chapter. `book` in the UI

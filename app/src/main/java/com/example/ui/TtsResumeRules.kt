@@ -25,6 +25,50 @@ internal object TtsResumeRules {
     }
 
     /**
+     * The sentence the player resumes on when the press reaches it directly — the notification,
+     * the headset button, the mini player — rather than through the reader's Play button.
+     *
+     * [pausedBookId], [pausedChapterIndex] and [pausedSentenceIndex] are what the player recorded
+     * when it paused; [loadedBookId] and [loadedChapterIndex] are what the session holds now. The
+     * reader pushes a chapter into the session as soon as it opens one, even while the player sits
+     * paused, and opening another book does the same, so the two disagree after "pause in Chapter 2,
+     * open Chapter 3". The old index then points part-way into text that was never played, which is
+     * how Chapter 3 started in the middle. The book is checked as well as the chapter: Chapter 3 of
+     * one book must not inherit Chapter 3's position in another.
+     */
+    fun resumeSentence(
+        pausedBookId: Long,
+        pausedChapterIndex: Int,
+        pausedSentenceIndex: Int,
+        loadedBookId: Long,
+        loadedChapterIndex: Int
+    ): Int {
+        if (pausedBookId != loadedBookId) return 0
+        if (pausedChapterIndex != loadedChapterIndex) return 0
+        return pausedSentenceIndex.coerceAtLeast(0)
+    }
+
+    /**
+     * True when Play should hand the press to the paused player instead of starting the open
+     * chapter from its own position.
+     *
+     * The reader used to hand the press over whenever the player was active for the same book,
+     * whatever chapter it had paused in, so opening Chapter 3 after pausing in Chapter 2 resumed
+     * Chapter 2's sentence index inside Chapter 3's text. Only a player paused in the chapter on
+     * screen is resumed; a player paused in another book is not this reader's player at all.
+     */
+    fun resumesPausedPlayer(
+        pausedBookId: Long,
+        pausedChapterIndex: Int,
+        openBookId: Long,
+        openChapterIndex: Int
+    ): Boolean {
+        if (pausedBookId < 0L) return false
+        if (pausedBookId != openBookId) return false
+        return pausedChapterIndex == openChapterIndex
+    }
+
+    /**
      * The chapter Play should open after the sleep timer parked on a chapter boundary, or null to
      * resume normally.
      *

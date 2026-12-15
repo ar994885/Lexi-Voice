@@ -1,7 +1,9 @@
 package com.example.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -41,7 +43,117 @@ class TtsResumeRulesTest {
         assertEquals(0, TtsResumeRules.startSentence(7, 0, onScreenChapter = 7))
     }
 
+    // ---- which player the press goes to ---------------------------------------------------
+
+    @Test
+    fun `a player paused in the open chapter is resumed`() {
+        assertTrue(
+            TtsResumeRules.resumesPausedPlayer(
+                pausedBookId = 7,
+                pausedChapterIndex = 2,
+                openBookId = 7,
+                openChapterIndex = 2
+            )
+        )
+    }
+
+    @Test
+    fun `pause mid-Chapter 2, open Chapter 3, press Play`() {
+        // The reported bug: the press went to the paused player, which resumed on Chapter 2's
+        // sentence index inside Chapter 3's text. It must start Chapter 3 from the top instead.
+        assertFalse(
+            TtsResumeRules.resumesPausedPlayer(
+                pausedBookId = 7,
+                pausedChapterIndex = 2,
+                openBookId = 7,
+                openChapterIndex = 3
+            )
+        )
+        // The same answer when the press reaches the player directly (notification, headset
+        // button, mini player) instead of through the reader's Play button.
+        assertEquals(
+            0,
+            TtsResumeRules.resumeSentence(
+                pausedBookId = 7,
+                pausedChapterIndex = 2,
+                pausedSentenceIndex = 40,
+                loadedBookId = 7,
+                loadedChapterIndex = 3
+            )
+        )
+    }
+
+    @Test
+    fun `the player still resumes the chapter it paused in`() {
+        assertEquals(
+            40,
+            TtsResumeRules.resumeSentence(
+                pausedBookId = 7,
+                pausedChapterIndex = 2,
+                pausedSentenceIndex = 40,
+                loadedBookId = 7,
+                loadedChapterIndex = 2
+            )
+        )
+    }
+
+    @Test
+    fun `Chapter 3 of another book does not inherit the old position`() {
+        // Same chapter number, different book: the position was never in this book's text.
+        assertEquals(
+            0,
+            TtsResumeRules.resumeSentence(
+                pausedBookId = 7,
+                pausedChapterIndex = 2,
+                pausedSentenceIndex = 40,
+                loadedBookId = 8,
+                loadedChapterIndex = 2
+            )
+        )
+    }
+
+    @Test
+    fun `a player paused in another book is not this reader's player`() {
+        assertFalse(
+            TtsResumeRules.resumesPausedPlayer(
+                pausedBookId = 7,
+                pausedChapterIndex = 2,
+                openBookId = 8,
+                openChapterIndex = 2
+            )
+        )
+    }
+
+    @Test
+    fun `no player at all hands nothing over`() {
+        assertFalse(
+            TtsResumeRules.resumesPausedPlayer(
+                pausedBookId = -1L,
+                pausedChapterIndex = 0,
+                openBookId = 7,
+                openChapterIndex = 0
+            )
+        )
+    }
+
     // ---- Play after a sleep-timer chapter boundary ----------------------------------------
+
+    @Test
+    fun `a parked boundary does not survive into a chapter the reader opened`() {
+        // Parked at the end of Chapter 2 by the sleep timer, then Chapter 3 was opened. Play
+        // resumes Chapter 3 at its top — it does not skip on to Chapter 4, and it does not
+        // replay Chapter 2's last line.
+        assertEquals(
+            0,
+            TtsResumeRules.resumeSentence(
+                pausedBookId = 7,
+                pausedChapterIndex = 2,
+                pausedSentenceIndex = 88,
+                loadedBookId = 7,
+                loadedChapterIndex = 3
+            )
+        )
+    }
 
     @Test
     fun `parked at a boundary, Play opens the next chapter`() {
