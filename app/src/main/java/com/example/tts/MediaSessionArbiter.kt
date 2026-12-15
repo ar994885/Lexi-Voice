@@ -110,26 +110,46 @@ object MediaSessionArbiter {
  * same `(keyCode, eventTime)`, so ignoring a repeat inside [windowMs] collapses them to
  * one action without needing to know which route delivered them.
  */
-class MediaKeyDebouncer(private val windowMs: Long = DEFAULT_WINDOW_MS) {
+class MediaKeyDebouncer(
+    private val windowMs: Long = DEFAULT_WINDOW_MS,
+    /**
+     * When a press was seen, in milliseconds. Injected so the tests can drive it; it must
+     * be a monotonic clock the app controls, never the event's own timestamp.
+     */
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+) {
 
     private var lastKeyCode: Int = Int.MIN_VALUE
-    private var lastEventTime: Long = Long.MIN_VALUE
+    private var lastSeenAtMs: Long = Long.MIN_VALUE
 
-    fun shouldIgnore(keyCode: Int, eventTime: Long): Boolean {
+    /**
+     * True when this is the second copy of a press already handled.
+     *
+     * The window is measured on ARRIVAL, not on [KeyEvent.getEventTime]. That field used
+     * to be the key, and it is not trustworthy: a Bluetooth AVRCP or OEM headset can report
+     * `eventTime = 0` for every press. The old test was `eventTime - lastEventTime <=
+     * windowMs`, so the first press recorded 0 and every press after it looked like a
+     * duplicate of the first — one press worked and the button then stayed dead for the
+     * life of the service, because nothing ever calls [reset].
+     *
+     * Arrival time separates the two cases the event timestamp cannot: two deliveries of one
+     * press land within a few milliseconds, two real presses never do.
+     */
+    fun shouldIgnore(keyCode: Int): Boolean {
+        val now = clockMs()
         val repeated = keyCode == lastKeyCode &&
-            lastEventTime != Long.MIN_VALUE &&
-            eventTime >= lastEventTime &&
-            eventTime - lastEventTime <= windowMs
+            lastSeenAtMs != Long.MIN_VALUE &&
+            now - lastSeenAtMs <= windowMs
         if (!repeated) {
             lastKeyCode = keyCode
-            lastEventTime = eventTime
+            lastSeenAtMs = now
         }
         return repeated
     }
 
     fun reset() {
         lastKeyCode = Int.MIN_VALUE
-        lastEventTime = Long.MIN_VALUE
+        lastSeenAtMs = Long.MIN_VALUE
     }
 
     companion object {

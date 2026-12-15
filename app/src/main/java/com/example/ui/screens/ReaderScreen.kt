@@ -592,7 +592,17 @@ fun ReaderScreen(
             if (isTtsPlayingThisBook) {
                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
             } else {
-                val startIdx = (uiState.book?.currentSentenceIndex ?: 0).coerceAtLeast(0)
+                // The stored sentence index belongs to the stored chapter. `book` in the UI
+                // state is a snapshot taken when the reader opened, and updateReadingProgress()
+                // writes the row without refreshing it, so after a manual chapter change the two
+                // disagree: the chapter on screen has moved on, currentSentenceIndex has not.
+                // Using it anyway started reading the new chapter from wherever the previous one
+                // had got to. Only resume a position that belongs to the chapter being shown.
+                val startIdx = com.example.ui.TtsResumeRules.startSentence(
+                    bookChapterIndex = uiState.book?.currentChapterIndex,
+                    bookSentenceIndex = uiState.book?.currentSentenceIndex,
+                    onScreenChapter = uiState.currentChapterIndex
+                )
                 viewModel.playFromSentence(startIdx)
             }
         }

@@ -143,6 +143,13 @@ class TtsPlaybackService : Service() {
     /** Where RESUME starts: the sentence that was speaking when playback paused. */
     private var resumeSentenceIndex: Int = -1
 
+    /**
+     * Set when playback parked on a chapter boundary because the sleep timer is
+     * END_OF_CHAPTER, so the next Play continues into the next chapter instead of
+     * replaying this chapter's last sentence.
+     */
+    private var pausedAtEndOfChapter: Boolean = false
+
     private var queueFillJob: Job? = null
 
     // ---- Live word paint (Feature A) --------------------------------------
@@ -241,13 +248,13 @@ class TtsPlaybackService : Service() {
                     if (event != null) {
                         Log.i(
                             MediaSessionArbiter.LOG_TAG,
-                            "tts: raw key code=${event.keyCode} action=${event.action} repeat=${event.repeatCount}"
+                            "tts: raw key code=${event.keyCode} action=${event.action} repeat=${event.repeatCount} eventTime=${event.eventTime}"
                         )
                     }
                     if (event != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                         // Same debounce as the raw fallback: one physical press runs one
                         // action even when two sources deliver it.
-                        if (mediaKeyDebouncer.shouldIgnore(event.keyCode, event.eventTime)) return true
+                        if (mediaKeyDebouncer.shouldIgnore(event.keyCode)) return true
                         when (event.keyCode) {
                             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
                                 if (TtsStateHolder.state.value.isPlaying) pausePlayback() else resumePlayback()
@@ -347,7 +354,7 @@ class TtsPlaybackService : Service() {
                 event != null &&
                 event.action == KeyEvent.ACTION_DOWN &&
                 event.repeatCount == 0 &&
-                !mediaKeyDebouncer.shouldIgnore(event.keyCode, event.eventTime)
+                !mediaKeyDebouncer.shouldIgnore(event.keyCode)
             ) {
                 dispatchMediaKey(event)
             }
@@ -858,6 +865,8 @@ class TtsPlaybackService : Service() {
     }
 
     private fun playFromSentence(sentenceIndex: Int, sourceType: TtsSourceType) {
+        // An explicit start outranks a parked chapter boundary.
+        pausedAtEndOfChapter = false
         skipDirectionBackward = false
         val session = TtsStateHolder.sessionContent ?: return
         if (session.sentences.isEmpty()) return
@@ -1295,6 +1304,9 @@ class TtsPlaybackService : Service() {
         queueCursor = startIndex.coerceIn(0, session.sentences.lastIndex)
         audibleSentenceIndex = -1
         resumeSentenceIndex = queueCursor
+        // Any run that actually starts clears the boundary marker: the reader has moved
+        // somewhere on purpose, so the next Play must not jump a chapter.
+        pausedAtEndOfChapter = false
         // A new run: the diagnostic starts again from "nothing painted yet".
         loggedPaintSource = ""
         paintSourceLogCount = 0
@@ -1581,6 +1593,14 @@ class TtsPlaybackService : Service() {
         if (st.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
             // Stay armed: resuming carries on into the next chapter, and the end of
             // that chapter stops playback again until the user turns it off.
+            //
+            // Remember that the pause happened at the boundary. Without this flag the
+            // next Play resumed on resumeSentenceIndex, which is the chapter's LAST
+            // sentence, so it replayed the final line and immediately parked again —
+            // the button looked dead. The audiobook player does not have the problem
+            // because ExoPlayer holds the whole book as one playlist and simply carries
+            // on into the next item.
+            pausedAtEndOfChapter = true
             pausePlayback()
             return
         }
@@ -1800,6 +1820,7 @@ class TtsPlaybackService : Service() {
             if (st.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
                 // Stay armed: resuming carries on into the next chapter, and the end
                 // of that chapter stops playback again until the user turns it off.
+                pausedAtEndOfChapter = true
                 pausePlayback()
                 return
             }
@@ -1815,6 +1836,8 @@ class TtsPlaybackService : Service() {
     }
 
     private fun loadAndPlayChapter(targetChapterIdx: Int, startAtEnd: Boolean) {
+        // An explicit chapter change outranks a parked chapter boundary.
+        pausedAtEndOfChapter = false
         // A chapter boundary ends the backward walk, so a run of unreadable chunks
         // can never walk the reader back through the whole book.
         skipDirectionBackward = false
@@ -1914,6 +1937,21 @@ class TtsPlaybackService : Service() {
         }
         requestAudioFocusAndWakeLock()
         TtsStateHolder.updateState { it.copy(isPlaying = true, isActive = true) }
+        // Parked on a chapter boundary by the END_OF_CHAPTER timer: Play continues into the
+        // next chapter. Shared by both playback paths, so the single-utterance path gets the
+        // same behaviour as the queued one.
+        val parkedNextChapter = com.example.ui.TtsResumeRules.nextChapterAfterPark(
+            parkedAtBoundary = pausedAtEndOfChapter,
+            currentChapter = session.currentChapterIndex,
+            chapterCount = session.chapters.size
+        )
+        pausedAtEndOfChapter = false
+        if (parkedNextChapter != null) {
+            // isPlaying is already true above, so loadAndPlayChapter speaks the new chapter
+            // straight away.
+            loadAndPlayChapter(parkedNextChapter, startAtEnd = false)
+            return
+        }
         if (TtsFeatureFlags.gaplessQueueEnabled(this)) {
             // Resume where the audible sentence was. Mid-sentence resume is not
             // supported and is not being added here.
