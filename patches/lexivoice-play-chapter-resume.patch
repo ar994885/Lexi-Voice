@@ -1,0 +1,328 @@
+From b540172d55b432ab5d45fee4a431ae66071732b2 Mon Sep 17 00:00:00 2001
+From: Akhil Raj <akhilraj2122@gmail.com>
+Date: Tue, 15 Dec 2026 15:56:21 +0000
+Subject: [PATCH] Play resumes a paused player only in the book and chapter it
+ paused in
+
+Pausing in Chapter 2, opening Chapter 3 and pressing Play read Chapter 3 from
+the middle. Two places let a position from the old text through:
+
+- The reader's Play handed the press to the paused player whenever the player
+  was active for the same book, whatever chapter it had paused in. The player
+  then resumed Chapter 2's sentence index inside Chapter 3's text.
+- The service's RESUME reused the recorded sentence index, and the sleep
+  timer's parked chapter boundary, without checking that they belonged to what
+  the session now holds. The same wrong start is reachable from the
+  notification, the headset button and the mini player.
+
+TtsResumeRules gains resumesPausedPlayer() (book and chapter must both match)
+and resumeSentence() (the player's own recorded position, checked against the
+loaded book and chapter). The service clears a parked boundary and republishes
+the loaded chapter before it starts, so the reader follows the playback it just
+started.
+
+The queued resume index is only used when gapless queueing is on: pause only
+refreshes it on that path, so with gapless off the published sentence index is
+the position.
+
+Same-chapter resume is unchanged, and Play after a sleep-timer boundary still
+advances to the next chapter when the boundary belongs to the loaded one.
+---
+ .../com/example/tts/TtsPlaybackService.kt     |  53 +++++++--
+ .../java/com/example/ui/TtsResumeRules.kt     |  44 +++++++
+ .../com/example/ui/screens/ReaderScreen.kt    |  14 ++-
+ .../java/com/example/ui/TtsResumeRulesTest.kt | 112 ++++++++++++++++++
+ 4 files changed, 215 insertions(+), 8 deletions(-)
+
+diff --git a/app/src/main/java/com/example/tts/TtsPlaybackService.kt b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+index fcdcfb6..b04c6ba 100644
+--- a/app/src/main/java/com/example/tts/TtsPlaybackService.kt
++++ b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+@@ -1937,6 +1937,29 @@ class TtsPlaybackService : Service() {
+         }
+         requestAudioFocusAndWakeLock()
+         TtsStateHolder.updateState { it.copy(isPlaying = true, isActive = true) }
++        // Opening a chapter — or another book — while paused pushes new text into the session
++        // under a player that is still holding the old position. Everything recorded for the old
++        // text then points at something that is no longer loaded: the sentence RESUME starts on,
++        // and the sleep timer's parked boundary. Reusing either spoke the new chapter from
++        // part-way through, and parked on Chapter 2 would have skipped Chapter 3 altogether.
++        val published = TtsStateHolder.state.value
++        val gapless = TtsFeatureFlags.gaplessQueueEnabled(this)
++        val positionReplaced = published.bookId != session.bookId ||
++            published.chapterIndex != session.currentChapterIndex
++        if (positionReplaced) {
++            pausedAtEndOfChapter = false
++            // Publish the chapter the session holds, so the reader follows the playback it just
++            // started instead of jumping back to the chapter the player paused in.
++            TtsStateHolder.updateState {
++                it.copy(
++                    chapterIndex = session.currentChapterIndex,
++                    chapterTitle = session.chapters.getOrNull(session.currentChapterIndex)?.title
++                        ?: session.bookTitle,
++                    sentenceIndex = 0,
++                    totalSentencesInChapter = session.sentences.size
++                )
++            }
++        }
+         // Parked on a chapter boundary by the END_OF_CHAPTER timer: Play continues into the
+         // next chapter. Shared by both playback paths, so the single-utterance path gets the
+         // same behaviour as the queued one.
+@@ -1952,15 +1975,31 @@ class TtsPlaybackService : Service() {
+             loadAndPlayChapter(parkedNextChapter, startAtEnd = false)
+             return
+         }
+-        if (TtsFeatureFlags.gaplessQueueEnabled(this)) {
+-            // Resume where the audible sentence was. Mid-sentence resume is not
+-            // supported and is not being added here.
+-            val target = resumeSentenceIndex
+-                .takeIf { it >= 0 }
+-                ?: TtsStateHolder.state.value.sentenceIndex
+-            startQueuedPlaybackFrom(target)
++        // Resume where the audible sentence was, but only in the book and chapter it was recorded
++        // in. Mid-sentence resume is not supported and is not being added here.
++        //
++        // Only the queued path refreshes resumeSentenceIndex on pause, so with gapless off the
++        // published sentence index is the position — the queued index would be stale.
++        val resumeAt = com.example.ui.TtsResumeRules.resumeSentence(
++            pausedBookId = published.bookId,
++            pausedChapterIndex = published.chapterIndex,
++            pausedSentenceIndex = if (gapless) {
++                resumeSentenceIndex.takeIf { it >= 0 } ?: published.sentenceIndex
++            } else {
++                published.sentenceIndex
++            },
++            loadedBookId = session.bookId,
++            loadedChapterIndex = session.currentChapterIndex
++        )
++        if (gapless) {
++            startQueuedPlaybackFrom(resumeAt)
+             return
+         }
++        // The single-utterance path speaks the published index, so point it at the sentence
++        // this decision chose.
++        if (resumeAt != TtsStateHolder.state.value.sentenceIndex) {
++            TtsStateHolder.updateState { it.copy(sentenceIndex = resumeAt) }
++        }
+         speakCurrentSentence()
+     }
+ 
+diff --git a/app/src/main/java/com/example/ui/TtsResumeRules.kt b/app/src/main/java/com/example/ui/TtsResumeRules.kt
+index 5570b37..c0ac5d9 100644
+--- a/app/src/main/java/com/example/ui/TtsResumeRules.kt
++++ b/app/src/main/java/com/example/ui/TtsResumeRules.kt
+@@ -24,6 +24,50 @@ internal object TtsResumeRules {
+         return bookSentenceIndex.coerceAtLeast(0)
+     }
+ 
++    /**
++     * The sentence the player resumes on when the press reaches it directly — the notification,
++     * the headset button, the mini player — rather than through the reader's Play button.
++     *
++     * [pausedBookId], [pausedChapterIndex] and [pausedSentenceIndex] are what the player recorded
++     * when it paused; [loadedBookId] and [loadedChapterIndex] are what the session holds now. The
++     * reader pushes a chapter into the session as soon as it opens one, even while the player sits
++     * paused, and opening another book does the same, so the two disagree after "pause in Chapter 2,
++     * open Chapter 3". The old index then points part-way into text that was never played, which is
++     * how Chapter 3 started in the middle. The book is checked as well as the chapter: Chapter 3 of
++     * one book must not inherit Chapter 3's position in another.
++     */
++    fun resumeSentence(
++        pausedBookId: Long,
++        pausedChapterIndex: Int,
++        pausedSentenceIndex: Int,
++        loadedBookId: Long,
++        loadedChapterIndex: Int
++    ): Int {
++        if (pausedBookId != loadedBookId) return 0
++        if (pausedChapterIndex != loadedChapterIndex) return 0
++        return pausedSentenceIndex.coerceAtLeast(0)
++    }
++
++    /**
++     * True when Play should hand the press to the paused player instead of starting the open
++     * chapter from its own position.
++     *
++     * The reader used to hand the press over whenever the player was active for the same book,
++     * whatever chapter it had paused in, so opening Chapter 3 after pausing in Chapter 2 resumed
++     * Chapter 2's sentence index inside Chapter 3's text. Only a player paused in the chapter on
++     * screen is resumed; a player paused in another book is not this reader's player at all.
++     */
++    fun resumesPausedPlayer(
++        pausedBookId: Long,
++        pausedChapterIndex: Int,
++        openBookId: Long,
++        openChapterIndex: Int
++    ): Boolean {
++        if (pausedBookId < 0L) return false
++        if (pausedBookId != openBookId) return false
++        return pausedChapterIndex == openChapterIndex
++    }
++
+     /**
+      * The chapter Play should open after the sleep timer parked on a chapter boundary, or null to
+      * resume normally.
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index df02cf0..bac86be 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -586,10 +586,22 @@ fun ReaderScreen(
+         }
+     }
+ 
++    // A paused player belongs to the chapter it paused in, so the press only goes to it when that
++    // is the chapter on screen. Handing it over on "same book" alone let it resume Chapter 2's
++    // sentence index inside Chapter 3's text — Chapter 3 read from the middle. Any other Play
++    // starts the open chapter from a position that belongs to the open chapter.
++    val resumesPausedPlayer = isTtsPlayingThisBook &&
++        com.example.ui.TtsResumeRules.resumesPausedPlayer(
++            pausedBookId = ttsState.bookId,
++            pausedChapterIndex = ttsState.chapterIndex,
++            openBookId = bookId,
++            openChapterIndex = uiState.currentChapterIndex
++        )
++
+     val triggerReadAloudAction: () -> Unit = {
+         val action: () -> Unit = {
+             showAudioPlayerBar = true
+-            if (isTtsPlayingThisBook) {
++            if (resumesPausedPlayer) {
+                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
+             } else {
+                 // The stored sentence index belongs to the stored chapter. `book` in the UI
+diff --git a/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt b/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt
+index b09d4cc..d5598cc 100644
+--- a/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt
++++ b/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt
+@@ -1,7 +1,9 @@
+ package com.example.ui
+ 
+ import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
+ import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
+ import org.junit.Test
+ 
+ /**
+@@ -41,8 +43,118 @@ class TtsResumeRulesTest {
+         assertEquals(0, TtsResumeRules.startSentence(7, 0, onScreenChapter = 7))
+     }
+ 
++    // ---- which player the press goes to ---------------------------------------------------
++
++    @Test
++    fun `a player paused in the open chapter is resumed`() {
++        assertTrue(
++            TtsResumeRules.resumesPausedPlayer(
++                pausedBookId = 7,
++                pausedChapterIndex = 2,
++                openBookId = 7,
++                openChapterIndex = 2
++            )
++        )
++    }
++
++    @Test
++    fun `pause mid-Chapter 2, open Chapter 3, press Play`() {
++        // The reported bug: the press went to the paused player, which resumed on Chapter 2's
++        // sentence index inside Chapter 3's text. It must start Chapter 3 from the top instead.
++        assertFalse(
++            TtsResumeRules.resumesPausedPlayer(
++                pausedBookId = 7,
++                pausedChapterIndex = 2,
++                openBookId = 7,
++                openChapterIndex = 3
++            )
++        )
++        // The same answer when the press reaches the player directly (notification, headset
++        // button, mini player) instead of through the reader's Play button.
++        assertEquals(
++            0,
++            TtsResumeRules.resumeSentence(
++                pausedBookId = 7,
++                pausedChapterIndex = 2,
++                pausedSentenceIndex = 40,
++                loadedBookId = 7,
++                loadedChapterIndex = 3
++            )
++        )
++    }
++
++    @Test
++    fun `the player still resumes the chapter it paused in`() {
++        assertEquals(
++            40,
++            TtsResumeRules.resumeSentence(
++                pausedBookId = 7,
++                pausedChapterIndex = 2,
++                pausedSentenceIndex = 40,
++                loadedBookId = 7,
++                loadedChapterIndex = 2
++            )
++        )
++    }
++
++    @Test
++    fun `Chapter 3 of another book does not inherit the old position`() {
++        // Same chapter number, different book: the position was never in this book's text.
++        assertEquals(
++            0,
++            TtsResumeRules.resumeSentence(
++                pausedBookId = 7,
++                pausedChapterIndex = 2,
++                pausedSentenceIndex = 40,
++                loadedBookId = 8,
++                loadedChapterIndex = 2
++            )
++        )
++    }
++
++    @Test
++    fun `a player paused in another book is not this reader's player`() {
++        assertFalse(
++            TtsResumeRules.resumesPausedPlayer(
++                pausedBookId = 7,
++                pausedChapterIndex = 2,
++                openBookId = 8,
++                openChapterIndex = 2
++            )
++        )
++    }
++
++    @Test
++    fun `no player at all hands nothing over`() {
++        assertFalse(
++            TtsResumeRules.resumesPausedPlayer(
++                pausedBookId = -1L,
++                pausedChapterIndex = 0,
++                openBookId = 7,
++                openChapterIndex = 0
++            )
++        )
++    }
++
+     // ---- Play after a sleep-timer chapter boundary ----------------------------------------
+ 
++    @Test
++    fun `a parked boundary does not survive into a chapter the reader opened`() {
++        // Parked at the end of Chapter 2 by the sleep timer, then Chapter 3 was opened. Play
++        // resumes Chapter 3 at its top — it does not skip on to Chapter 4, and it does not
++        // replay Chapter 2's last line.
++        assertEquals(
++            0,
++            TtsResumeRules.resumeSentence(
++                pausedBookId = 7,
++                pausedChapterIndex = 2,
++                pausedSentenceIndex = 88,
++                loadedBookId = 7,
++                loadedChapterIndex = 3
++            )
++        )
++    }
++
+     @Test
+     fun `parked at a boundary, Play opens the next chapter`() {
+         assertEquals(
+-- 
+2.39.5
+
