@@ -14,6 +14,7 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
@@ -30,7 +31,11 @@ import com.example.MainActivity
 import com.example.data.db.AudiobookEntity
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
+import com.example.tts.ForwardedCommand
+import com.example.tts.MediaKeyDebouncer
+import com.example.tts.MediaKeyRouting
 import com.example.tts.MediaSessionArbiter
+import com.example.tts.PressRoute
 import com.example.tts.SleepTimerMode
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
@@ -151,6 +156,9 @@ class M4bPlaybackService : Service() {
     private var wasPausedByUser: Boolean = false
     private var loggedSessionActive: Boolean? = null
 
+    /** Collapses the two deliveries of one physical press into one action. */
+    private val mediaKeyDebouncer = MediaKeyDebouncer()
+
     private var loadedBookId: Long = -1L
     private var isPlaylistMode: Boolean = false
     private var playlistChapters: List<AudiobookChapterMeta> = emptyList()
@@ -167,14 +175,42 @@ class M4bPlaybackService : Service() {
             setCallback(object : MediaSessionCompat.Callback() {
                 // The mirror of the TTS log: a press that reaches the audiobook while the
                 // reader is speaking is the bug, and this line says so out loud.
+                // Direct transport commands: Android's system media controls — the lock
+                // screen, the output switcher — name one player on purpose, so these act
+                // here and are never handed to the reader. Hardware keys arrive in
+                // onMediaButtonEvent() below and are routed.
                 override fun onPlay() {
-                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onPlay from a key (ttsPlaying=${TtsStateHolder.state.value.isPlaying})")
+                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onPlay from a transport command (ttsPlaying=${TtsStateHolder.state.value.isPlaying})")
                     resumePlayback()
                 }
 
                 override fun onPause() {
-                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onPause from a key")
+                    Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: onPause from a transport command (ttsPlaying=${TtsStateHolder.state.value.isPlaying})")
                     pausePlayback()
+                }
+
+                /**
+                 * A hardware key, handled here so it can be routed.
+                 *
+                 * Without this, a headset PLAY_PAUSE fell through to Android's default
+                 * implementation, which turns it into onPlay/onPause against the published
+                 * state — so a toggle that landed on the paused audiobook started the MP3
+                 * over the reader that was speaking.
+                 */
+                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                    val event = mediaButtonIntent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                    if (event != null) {
+                        Log.i(
+                            MediaSessionArbiter.LOG_TAG,
+                            "audiobook: raw key code=${event.keyCode} action=${event.action} repeat=${event.repeatCount} eventTime=${event.eventTime}"
+                        )
+                    }
+                    if (event != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        // One physical press runs one action even when two sources deliver it.
+                        if (mediaKeyDebouncer.shouldIgnore(event.keyCode)) return true
+                        if (dispatchMediaKey(event)) return true
+                    }
+                    return super.onMediaButtonEvent(mediaButtonIntent)
                 }
                 override fun onSkipToNext() = jumpRelativeChapterAsync(1)
                 override fun onSkipToPrevious() = jumpRelativeChapterAsync(-1)
@@ -281,8 +317,14 @@ class M4bPlaybackService : Service() {
                 }
             }
             ACTION_TOGGLE_PLAY_PAUSE -> {
-                if (exoPlayer?.isPlaying == true) pausePlayback() else resumePlayback()
+                // This player's own control — the mini player, the notification — not a
+                // headset press, so it stays local and toggles this player only. Read from
+                // the transport, not isPlaying: ExoPlayer reports not-playing while it
+                // buffers, so the button would resume instead of pausing.
+                if (isTransportPlaying()) pausePlayback() else resumePlayback()
             }
+            ACTION_PAUSE -> pausePlayback()
+            ACTION_RESUME -> resumePlayback()
             ACTION_SEEK_TO -> {
                 val pos = intent.getLongExtra(EXTRA_POSITION_MS, 0L)
                 val autoPlay = intent.getBooleanExtra(EXTRA_AUTO_PLAY, true)
@@ -950,9 +992,97 @@ class M4bPlaybackService : Service() {
         stopSelf()
     }
 
+    /**
+     * True while the transport is playing, or is about to: `playWhenReady` survives the
+     * buffering gap in which ExoPlayer's `isPlaying` is still false, so a player that is
+     * starting up is not mistaken for one that is paused.
+     */
+    private fun isTransportPlaying(): Boolean {
+        val player = exoPlayer ?: return false
+        return player.playWhenReady &&
+            player.playbackState != Player.STATE_IDLE &&
+            player.playbackState != Player.STATE_ENDED
+    }
+
+    /**
+     * Runs one hardware media key: the only place a key becomes an action on this player.
+     * Returns false for a key it does not handle.
+     */
+    private fun dispatchMediaKey(event: KeyEvent): Boolean {
+        val selfPlaying = isTransportPlaying()
+        val otherPlaying = TtsStateHolder.state.value.isPlaying
+        val selfIsCurrent = holdsMediaKeys()
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK ->
+                applyRoute(
+                    MediaKeyRouting.onToggle(selfPlaying, otherPlaying, selfIsCurrent),
+                    pauseLocally = selfPlaying
+                ) {
+                    // The resolved command, never a toggle: a toggle is decided from
+                    // ExoPlayer, which reports not-playing while it buffers, so a forwarded
+                    // toggle could come back as Play.
+                    when (MediaKeyRouting.forwardedToggle(otherPlaying)) {
+                        ForwardedCommand.PAUSE ->
+                            TtsPlaybackService.sendAction(this, TtsPlaybackService.ACTION_PAUSE)
+                        ForwardedCommand.RESUME ->
+                            TtsPlaybackService.sendAction(this, TtsPlaybackService.ACTION_RESUME)
+                    }
+                }
+            KeyEvent.KEYCODE_MEDIA_PLAY ->
+                applyRoute(
+                    MediaKeyRouting.onPlay(selfPlaying, otherPlaying, selfIsCurrent),
+                    pauseLocally = false
+                ) { TtsPlaybackService.sendAction(this, TtsPlaybackService.ACTION_RESUME) }
+            KeyEvent.KEYCODE_MEDIA_PAUSE ->
+                applyRoute(
+                    MediaKeyRouting.onPause(selfPlaying, otherPlaying),
+                    pauseLocally = true
+                ) { TtsPlaybackService.sendAction(this, TtsPlaybackService.ACTION_PAUSE) }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> jumpRelativeChapterAsync(1)
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> jumpRelativeChapterAsync(-1)
+            KeyEvent.KEYCODE_MEDIA_STOP -> stopAndDismiss()
+            else -> return false
+        }
+        return true
+    }
+
+    /**
+     * True while this player is the one Android will deliver a press to. Nobody owning the
+     * keys counts as "mine": the press that arrives is as good as any other.
+     */
+    private fun holdsMediaKeys(): Boolean {
+        val owner = MediaSessionArbiter.currentOwner()
+        return owner.isEmpty() || owner == MediaSessionArbiter.OWNER_AUDIOBOOK
+    }
+
+    /**
+     * One routed press. A press that reaches this paused player while the reader is speaking
+     * belongs to the reader: [forward] sends it there as the same explicit command, never as
+     * a key event, so one physical press still runs one action and cannot bounce back.
+     */
+    private fun applyRoute(route: PressRoute, pauseLocally: Boolean, forward: () -> Unit) {
+        when (route) {
+            PressRoute.HANDLE_LOCAL -> if (pauseLocally) pausePlayback() else resumePlayback()
+            PressRoute.FORWARD -> {
+                Log.i(
+                    MediaSessionArbiter.LOG_TAG,
+                    "audiobook: press reached the wrong player — handing it to the reader"
+                )
+                forward()
+            }
+            PressRoute.IGNORE ->
+                Log.i(MediaSessionArbiter.LOG_TAG, "audiobook: press changes nothing")
+        }
+    }
+
     private fun updateMediaSessionAndNotification() {
         val st = M4bPlayerStateHolder.state.value
-        if (st.isPlaying) {
+        // The media keys follow the transport, not the published state. `isPlaying` in the
+        // holder is set when a book is loaded, before ExoPlayer has actually started, so
+        // taking the keys on that alone is how a paused audiobook kept holding the button
+        // stack while the reader was speaking: every later press landed here and died.
+        val playing = isTransportPlaying()
+        if (playing) {
             // Take the keys, then publish PLAYING. Recency and the playing state are both
             // part of how Android ranks the two sessions.
             MediaSessionArbiter.acquire(MediaSessionArbiter.OWNER_AUDIOBOOK)
@@ -967,13 +1097,12 @@ class M4bPlaybackService : Service() {
             // published state is PAUSED, so leaving this one active is how a paused
             // audiobook kept the earphone button after the handoff to TTS: the reader was
             // playing, its session was active, and the key still went elsewhere.
-            //
             // Only while TTS is actually playing: with both players paused, ownership is
             // left exactly where it was, so the audiobook can still be resumed from the
             // earphones in the direction that already worked.
             mediaSession.isActive = false
         }
-        val stateCode = if (st.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+        val stateCode = if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
         val pbState = PlaybackStateCompat.Builder()
             .setActions(
                 PlaybackStateCompat.ACTION_PLAY or
@@ -990,7 +1119,7 @@ class M4bPlaybackService : Service() {
             .build()
         mediaSession.setPlaybackState(pbState)
         // After the state is published, so the line matches what Android ranks on.
-        logSessionActiveOnce(st.isPlaying)
+        logSessionActiveOnce(playing)
 
         val chapterName = st.chapters.getOrNull(st.currentChapterIndex)?.title ?: st.author
         val meta = MediaMetadataCompat.Builder()
@@ -1103,6 +1232,8 @@ class M4bPlaybackService : Service() {
         const val ACTION_LOAD_AND_PLAY = "com.example.m4b.LOAD_AND_PLAY"
         const val ACTION_SYNC_CHAPTERS = "com.example.m4b.SYNC_CHAPTERS"
         const val ACTION_TOGGLE_PLAY_PAUSE = "com.example.m4b.TOGGLE_PLAY_PAUSE"
+        const val ACTION_PAUSE = "com.example.m4b.PAUSE"
+        const val ACTION_RESUME = "com.example.m4b.RESUME"
         const val ACTION_SEEK_TO = "com.example.m4b.SEEK_TO"
         const val ACTION_SKIP_BY = "com.example.m4b.SKIP_BY"
         const val ACTION_NEXT_SENTENCE = "com.example.m4b.NEXT_SENTENCE"
