@@ -268,7 +268,7 @@ jobs:
             echo "| ABI variants | \`${ABI}\` |"
             echo "| Output | $([ "${PUB}" = "release" ] && echo 'GitHub Release' || echo 'workflow artifacts only') |"
             echo ""
-            echo "Editions: standard and pro, each built separately."
+            echo "Editions: foss, standard and pro, each built separately."
           } >> "$GITHUB_STEP_SUMMARY"
 
   build:
