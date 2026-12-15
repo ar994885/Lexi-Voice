@@ -1,0 +1,189 @@
+diff --git a/app/src/main/java/com/example/tts/TtsPlaybackService.kt b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+index 92b1ae5..fcdcfb6 100644
+--- a/app/src/main/java/com/example/tts/TtsPlaybackService.kt
++++ b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+@@ -1940,14 +1940,17 @@ class TtsPlaybackService : Service() {
+         // Parked on a chapter boundary by the END_OF_CHAPTER timer: Play continues into the
+         // next chapter. Shared by both playback paths, so the single-utterance path gets the
+         // same behaviour as the queued one.
+-        if (pausedAtEndOfChapter) {
+-            pausedAtEndOfChapter = false
+-            if (session.currentChapterIndex + 1 < session.chapters.size) {
+-                // isPlaying is already true above, so loadAndPlayChapter speaks the new
+-                // chapter straight away.
+-                loadAndPlayChapter(session.currentChapterIndex + 1, startAtEnd = false)
+-                return
+-            }
++        val parkedNextChapter = com.example.ui.TtsResumeRules.nextChapterAfterPark(
++            parkedAtBoundary = pausedAtEndOfChapter,
++            currentChapter = session.currentChapterIndex,
++            chapterCount = session.chapters.size
++        )
++        pausedAtEndOfChapter = false
++        if (parkedNextChapter != null) {
++            // isPlaying is already true above, so loadAndPlayChapter speaks the new chapter
++            // straight away.
++            loadAndPlayChapter(parkedNextChapter, startAtEnd = false)
++            return
+         }
+         if (TtsFeatureFlags.gaplessQueueEnabled(this)) {
+             // Resume where the audible sentence was. Mid-sentence resume is not
+diff --git a/app/src/main/java/com/example/ui/TtsResumeRules.kt b/app/src/main/java/com/example/ui/TtsResumeRules.kt
+new file mode 100644
+index 0000000..be16145
+--- /dev/null
++++ b/app/src/main/java/com/example/ui/TtsResumeRules.kt
+@@ -0,0 +1,44 @@
++package com.example.ui
++
++/**
++ * The two decisions behind "press Play and it does the right thing", pulled out of the Service and
++ * the reader screen so they can be tested without a device.
++ *
++ * Both shipped wrong once and neither had a test: a Service holds state no unit test can reach, and
++ * a Compose screen is not unit-testable at all. Plain functions over plain arguments are the only
++ * part of that behaviour the suite can hold on to.
++ */
++internal object TtsResumeRules {
++
++    /**
++     * The sentence index to start TTS from.
++     *
++     * [bookChapterIndex] and [bookSentenceIndex] are the stored reading position; [onScreenChapter]
++     * is the chapter actually open. The two disagree whenever the reader changed chapter after the
++     * UI's copy of the book row was taken, and resuming on the stored index then started the new
++     * chapter part-way through. Only a position that belongs to the open chapter is resumed.
++     */
++    fun startSentence(bookChapterIndex: Int?, bookSentenceIndex: Int?, onScreenChapter: Int): Int {
++        if (bookChapterIndex == null || bookSentenceIndex == null) return 0
++        if (bookChapterIndex != onScreenChapter) return 0
++        return bookSentenceIndex.coerceAtLeast(0)
++    }
++
++    /**
++     * The chapter Play should open after the sleep timer parked on a chapter boundary, or null to
++     * resume normally.
++     *
++     * Without this, Play resumed on the chapter's last sentence, replayed it and parked again, so
++     * the button looked dead. At the last chapter there is nowhere to go, so it resumes normally
++     * rather than doing nothing at all.
++     */
++    fun nextChapterAfterPark(
++        parkedAtBoundary: Boolean,
++        currentChapter: Int,
++        chapterCount: Int
++    ): Int? {
++        if (!parkedAtBoundary) return null
++        val next = currentChapter + 1
++        return if (next in 0 until chapterCount) next else null
++    }
++}
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index 311bcee..df02cf0 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -598,11 +598,11 @@ fun ReaderScreen(
+                 // disagree: the chapter on screen has moved on, currentSentenceIndex has not.
+                 // Using it anyway started reading the new chapter from wherever the previous one
+                 // had got to. Only resume a position that belongs to the chapter being shown.
+-                val startIdx = uiState.book
+-                    ?.takeIf { it.currentChapterIndex == uiState.currentChapterIndex }
+-                    ?.currentSentenceIndex
+-                    ?.coerceAtLeast(0)
+-                    ?: 0
++                val startIdx = com.example.ui.TtsResumeRules.startSentence(
++                    bookChapterIndex = uiState.book?.currentChapterIndex,
++                    bookSentenceIndex = uiState.book?.currentSentenceIndex,
++                    onScreenChapter = uiState.currentChapterIndex
++                )
+                 viewModel.playFromSentence(startIdx)
+             }
+         }
+diff --git a/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt b/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt
+new file mode 100644
+index 0000000..b09d4cc
+--- /dev/null
++++ b/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt
+@@ -0,0 +1,82 @@
++package com.example.ui
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++/**
++ * Plain JVM tests, no Android: the two rules behind "press Play" are pure functions on purpose.
++ *
++ * Both of these behaviours shipped broken — Play started the wrong sentence after a chapter change,
++ * and Play after a sleep-timer chapter boundary replayed the last line and parked again — and
++ * neither had a test, because the logic lived inside a Service and a Compose screen.
++ */
++class TtsResumeRulesTest {
++
++    // ---- where Play starts ---------------------------------------------------------------
++
++    @Test
++    fun `a stored position in the open chapter is resumed`() {
++        assertEquals(42, TtsResumeRules.startSentence(3, 42, onScreenChapter = 3))
++    }
++
++    @Test
++    fun `a stored position from another chapter is not used`() {
++        // The reader changed chapter; the stored sentence belongs to the old one.
++        assertEquals(0, TtsResumeRules.startSentence(3, 42, onScreenChapter = 4))
++    }
++
++    @Test
++    fun `no stored book starts at the top`() {
++        assertEquals(0, TtsResumeRules.startSentence(null, null, onScreenChapter = 0))
++    }
++
++    @Test
++    fun `a negative stored sentence starts at the top`() {
++        assertEquals(0, TtsResumeRules.startSentence(0, -1, onScreenChapter = 0))
++    }
++
++    @Test
++    fun `the first sentence of the open chapter is resumed as itself`() {
++        assertEquals(0, TtsResumeRules.startSentence(7, 0, onScreenChapter = 7))
++    }
++
++    // ---- Play after a sleep-timer chapter boundary ----------------------------------------
++
++    @Test
++    fun `parked at a boundary, Play opens the next chapter`() {
++        assertEquals(
++            5,
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = true, currentChapter = 4, chapterCount = 10)
++        )
++    }
++
++    @Test
++    fun `parked at the last chapter, Play resumes normally`() {
++        // Nowhere to go: better to replay than to do nothing.
++        assertNull(
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = true, currentChapter = 9, chapterCount = 10)
++        )
++    }
++
++    @Test
++    fun `not parked, Play resumes normally`() {
++        assertNull(
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = false, currentChapter = 4, chapterCount = 10)
++        )
++    }
++
++    @Test
++    fun `a single-chapter book has no next chapter`() {
++        assertNull(
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = true, currentChapter = 0, chapterCount = 1)
++        )
++    }
++
++    @Test
++    fun `a negative chapter index never yields a next chapter`() {
++        assertNull(
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = true, currentChapter = -1, chapterCount = 3)
++        )
++    }
++}
