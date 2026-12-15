@@ -38,6 +38,9 @@ internal object TtsResumeRules {
         chapterCount: Int
     ): Int? {
         if (!parkedAtBoundary) return null
+        // No current chapter means nothing to continue from. Without this, -1 + 1 lands on 0,
+        // which reads as "jump to the first chapter" — a real jump for nonsense input.
+        if (currentChapter < 0) return null
         val next = currentChapter + 1
         return if (next in 0 until chapterCount) next else null
     }
