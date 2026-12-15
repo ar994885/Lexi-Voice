@@ -1,0 +1,378 @@
+diff --git a/app/src/main/java/com/example/tts/MediaSessionArbiter.kt b/app/src/main/java/com/example/tts/MediaSessionArbiter.kt
+index 0410935..4ba8d72 100644
+--- a/app/src/main/java/com/example/tts/MediaSessionArbiter.kt
++++ b/app/src/main/java/com/example/tts/MediaSessionArbiter.kt
+@@ -110,26 +110,46 @@ object MediaSessionArbiter {
+  * same `(keyCode, eventTime)`, so ignoring a repeat inside [windowMs] collapses them to
+  * one action without needing to know which route delivered them.
+  */
+-class MediaKeyDebouncer(private val windowMs: Long = DEFAULT_WINDOW_MS) {
++class MediaKeyDebouncer(
++    private val windowMs: Long = DEFAULT_WINDOW_MS,
++    /**
++     * When a press was seen, in milliseconds. Injected so the tests can drive it; it must
++     * be a monotonic clock the app controls, never the event's own timestamp.
++     */
++    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
++) {
+ 
+     private var lastKeyCode: Int = Int.MIN_VALUE
+-    private var lastEventTime: Long = Long.MIN_VALUE
++    private var lastSeenAtMs: Long = Long.MIN_VALUE
+ 
+-    fun shouldIgnore(keyCode: Int, eventTime: Long): Boolean {
++    /**
++     * True when this is the second copy of a press already handled.
++     *
++     * The window is measured on ARRIVAL, not on [KeyEvent.getEventTime]. That field used
++     * to be the key, and it is not trustworthy: a Bluetooth AVRCP or OEM headset can report
++     * `eventTime = 0` for every press. The old test was `eventTime - lastEventTime <=
++     * windowMs`, so the first press recorded 0 and every press after it looked like a
++     * duplicate of the first — one press worked and the button then stayed dead for the
++     * life of the service, because nothing ever calls [reset].
++     *
++     * Arrival time separates the two cases the event timestamp cannot: two deliveries of one
++     * press land within a few milliseconds, two real presses never do.
++     */
++    fun shouldIgnore(keyCode: Int): Boolean {
++        val now = clockMs()
+         val repeated = keyCode == lastKeyCode &&
+-            lastEventTime != Long.MIN_VALUE &&
+-            eventTime >= lastEventTime &&
+-            eventTime - lastEventTime <= windowMs
++            lastSeenAtMs != Long.MIN_VALUE &&
++            now - lastSeenAtMs <= windowMs
+         if (!repeated) {
+             lastKeyCode = keyCode
+-            lastEventTime = eventTime
++            lastSeenAtMs = now
+         }
+         return repeated
+     }
+ 
+     fun reset() {
+         lastKeyCode = Int.MIN_VALUE
+-        lastEventTime = Long.MIN_VALUE
++        lastSeenAtMs = Long.MIN_VALUE
+     }
+ 
+     companion object {
+diff --git a/app/src/main/java/com/example/tts/TtsPlaybackService.kt b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+index 867bf0c..fcdcfb6 100644
+--- a/app/src/main/java/com/example/tts/TtsPlaybackService.kt
++++ b/app/src/main/java/com/example/tts/TtsPlaybackService.kt
+@@ -143,6 +143,13 @@ class TtsPlaybackService : Service() {
+     /** Where RESUME starts: the sentence that was speaking when playback paused. */
+     private var resumeSentenceIndex: Int = -1
+ 
++    /**
++     * Set when playback parked on a chapter boundary because the sleep timer is
++     * END_OF_CHAPTER, so the next Play continues into the next chapter instead of
++     * replaying this chapter's last sentence.
++     */
++    private var pausedAtEndOfChapter: Boolean = false
++
+     private var queueFillJob: Job? = null
+ 
+     // ---- Live word paint (Feature A) --------------------------------------
+@@ -241,13 +248,13 @@ class TtsPlaybackService : Service() {
+                     if (event != null) {
+                         Log.i(
+                             MediaSessionArbiter.LOG_TAG,
+-                            "tts: raw key code=${event.keyCode} action=${event.action} repeat=${event.repeatCount}"
++                            "tts: raw key code=${event.keyCode} action=${event.action} repeat=${event.repeatCount} eventTime=${event.eventTime}"
+                         )
+                     }
+                     if (event != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                         // Same debounce as the raw fallback: one physical press runs one
+                         // action even when two sources deliver it.
+-                        if (mediaKeyDebouncer.shouldIgnore(event.keyCode, event.eventTime)) return true
++                        if (mediaKeyDebouncer.shouldIgnore(event.keyCode)) return true
+                         when (event.keyCode) {
+                             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
+                                 if (TtsStateHolder.state.value.isPlaying) pausePlayback() else resumePlayback()
+@@ -347,7 +354,7 @@ class TtsPlaybackService : Service() {
+                 event != null &&
+                 event.action == KeyEvent.ACTION_DOWN &&
+                 event.repeatCount == 0 &&
+-                !mediaKeyDebouncer.shouldIgnore(event.keyCode, event.eventTime)
++                !mediaKeyDebouncer.shouldIgnore(event.keyCode)
+             ) {
+                 dispatchMediaKey(event)
+             }
+@@ -858,6 +865,8 @@ class TtsPlaybackService : Service() {
+     }
+ 
+     private fun playFromSentence(sentenceIndex: Int, sourceType: TtsSourceType) {
++        // An explicit start outranks a parked chapter boundary.
++        pausedAtEndOfChapter = false
+         skipDirectionBackward = false
+         val session = TtsStateHolder.sessionContent ?: return
+         if (session.sentences.isEmpty()) return
+@@ -1295,6 +1304,9 @@ class TtsPlaybackService : Service() {
+         queueCursor = startIndex.coerceIn(0, session.sentences.lastIndex)
+         audibleSentenceIndex = -1
+         resumeSentenceIndex = queueCursor
++        // Any run that actually starts clears the boundary marker: the reader has moved
++        // somewhere on purpose, so the next Play must not jump a chapter.
++        pausedAtEndOfChapter = false
+         // A new run: the diagnostic starts again from "nothing painted yet".
+         loggedPaintSource = ""
+         paintSourceLogCount = 0
+@@ -1581,6 +1593,14 @@ class TtsPlaybackService : Service() {
+         if (st.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
+             // Stay armed: resuming carries on into the next chapter, and the end of
+             // that chapter stops playback again until the user turns it off.
++            //
++            // Remember that the pause happened at the boundary. Without this flag the
++            // next Play resumed on resumeSentenceIndex, which is the chapter's LAST
++            // sentence, so it replayed the final line and immediately parked again —
++            // the button looked dead. The audiobook player does not have the problem
++            // because ExoPlayer holds the whole book as one playlist and simply carries
++            // on into the next item.
++            pausedAtEndOfChapter = true
+             pausePlayback()
+             return
+         }
+@@ -1800,6 +1820,7 @@ class TtsPlaybackService : Service() {
+             if (st.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
+                 // Stay armed: resuming carries on into the next chapter, and the end
+                 // of that chapter stops playback again until the user turns it off.
++                pausedAtEndOfChapter = true
+                 pausePlayback()
+                 return
+             }
+@@ -1815,6 +1836,8 @@ class TtsPlaybackService : Service() {
+     }
+ 
+     private fun loadAndPlayChapter(targetChapterIdx: Int, startAtEnd: Boolean) {
++        // An explicit chapter change outranks a parked chapter boundary.
++        pausedAtEndOfChapter = false
+         // A chapter boundary ends the backward walk, so a run of unreadable chunks
+         // can never walk the reader back through the whole book.
+         skipDirectionBackward = false
+@@ -1914,6 +1937,21 @@ class TtsPlaybackService : Service() {
+         }
+         requestAudioFocusAndWakeLock()
+         TtsStateHolder.updateState { it.copy(isPlaying = true, isActive = true) }
++        // Parked on a chapter boundary by the END_OF_CHAPTER timer: Play continues into the
++        // next chapter. Shared by both playback paths, so the single-utterance path gets the
++        // same behaviour as the queued one.
++        val parkedNextChapter = com.example.ui.TtsResumeRules.nextChapterAfterPark(
++            parkedAtBoundary = pausedAtEndOfChapter,
++            currentChapter = session.currentChapterIndex,
++            chapterCount = session.chapters.size
++        )
++        pausedAtEndOfChapter = false
++        if (parkedNextChapter != null) {
++            // isPlaying is already true above, so loadAndPlayChapter speaks the new chapter
++            // straight away.
++            loadAndPlayChapter(parkedNextChapter, startAtEnd = false)
++            return
++        }
+         if (TtsFeatureFlags.gaplessQueueEnabled(this)) {
+             // Resume where the audible sentence was. Mid-sentence resume is not
+             // supported and is not being added here.
+diff --git a/app/src/main/java/com/example/ui/TtsResumeRules.kt b/app/src/main/java/com/example/ui/TtsResumeRules.kt
+new file mode 100644
+index 0000000..be16145
+--- /dev/null
++++ b/app/src/main/java/com/example/ui/TtsResumeRules.kt
+@@ -0,0 +1,44 @@
++package com.example.ui
++
++/**
++ * The two decisions behind "press Play and it does the right thing", pulled out of the Service and
++ * the reader screen so they can be tested without a device.
++ *
++ * Both shipped wrong once and neither had a test: a Service holds state no unit test can reach, and
++ * a Compose screen is not unit-testable at all. Plain functions over plain arguments are the only
++ * part of that behaviour the suite can hold on to.
++ */
++internal object TtsResumeRules {
++
++    /**
++     * The sentence index to start TTS from.
++     *
++     * [bookChapterIndex] and [bookSentenceIndex] are the stored reading position; [onScreenChapter]
++     * is the chapter actually open. The two disagree whenever the reader changed chapter after the
++     * UI's copy of the book row was taken, and resuming on the stored index then started the new
++     * chapter part-way through. Only a position that belongs to the open chapter is resumed.
++     */
++    fun startSentence(bookChapterIndex: Int?, bookSentenceIndex: Int?, onScreenChapter: Int): Int {
++        if (bookChapterIndex == null || bookSentenceIndex == null) return 0
++        if (bookChapterIndex != onScreenChapter) return 0
++        return bookSentenceIndex.coerceAtLeast(0)
++    }
++
++    /**
++     * The chapter Play should open after the sleep timer parked on a chapter boundary, or null to
++     * resume normally.
++     *
++     * Without this, Play resumed on the chapter's last sentence, replayed it and parked again, so
++     * the button looked dead. At the last chapter there is nowhere to go, so it resumes normally
++     * rather than doing nothing at all.
++     */
++    fun nextChapterAfterPark(
++        parkedAtBoundary: Boolean,
++        currentChapter: Int,
++        chapterCount: Int
++    ): Int? {
++        if (!parkedAtBoundary) return null
++        val next = currentChapter + 1
++        return if (next in 0 until chapterCount) next else null
++    }
++}
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index 0d3dff0..df02cf0 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -592,7 +592,17 @@ fun ReaderScreen(
+             if (isTtsPlayingThisBook) {
+                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
+             } else {
+-                val startIdx = (uiState.book?.currentSentenceIndex ?: 0).coerceAtLeast(0)
++                // The stored sentence index belongs to the stored chapter. `book` in the UI
++                // state is a snapshot taken when the reader opened, and updateReadingProgress()
++                // writes the row without refreshing it, so after a manual chapter change the two
++                // disagree: the chapter on screen has moved on, currentSentenceIndex has not.
++                // Using it anyway started reading the new chapter from wherever the previous one
++                // had got to. Only resume a position that belongs to the chapter being shown.
++                val startIdx = com.example.ui.TtsResumeRules.startSentence(
++                    bookChapterIndex = uiState.book?.currentChapterIndex,
++                    bookSentenceIndex = uiState.book?.currentSentenceIndex,
++                    onScreenChapter = uiState.currentChapterIndex
++                )
+                 viewModel.playFromSentence(startIdx)
+             }
+         }
+diff --git a/app/src/test/java/com/example/tts/MediaSessionHandoffTest.kt b/app/src/test/java/com/example/tts/MediaSessionHandoffTest.kt
+index c09669a..d405041 100644
+--- a/app/src/test/java/com/example/tts/MediaSessionHandoffTest.kt
++++ b/app/src/test/java/com/example/tts/MediaSessionHandoffTest.kt
+@@ -73,13 +73,31 @@ class MediaSessionHandoffTest {
+ 
+     @Test
+     fun `one physical press runs one action even when two routes deliver it`() {
+-        val debouncer = MediaKeyDebouncer()
+-        assertFalse(debouncer.shouldIgnore(87, 1_000L))
+-        // The same press arriving again from the other route.
+-        assertTrue(debouncer.shouldIgnore(87, 1_000L))
++        var now = 1_000L
++        val debouncer = MediaKeyDebouncer(clockMs = { now })
++        assertFalse(debouncer.shouldIgnore(87))
++        // The same press arriving again from the other route, milliseconds later.
++        now += 5L
++        assertTrue(debouncer.shouldIgnore(87))
+         // A second, separate press is a new action.
+-        assertFalse(debouncer.shouldIgnore(87, 1_400L))
++        now = 1_400L
++        assertFalse(debouncer.shouldIgnore(87))
+         // A different key is never collapsed into the previous one.
+-        assertFalse(debouncer.shouldIgnore(88, 1_450L))
++        now = 1_450L
++        assertFalse(debouncer.shouldIgnore(88))
++    }
++
++    @Test
++    fun `a headset that reports a zero event time keeps working after the first press`() {
++        // The event's own timestamp is not consulted any more; presses are separated by
++        // when they arrive. A headset reporting eventTime = 0 for every press used to make
++        // the second and every later press look like a duplicate of the first, which left
++        // the button dead for the life of the service.
++        var now = 0L
++        val debouncer = MediaKeyDebouncer(clockMs = { now })
++        repeat(3) { press ->
++            assertFalse("press ${press + 1} must still act", debouncer.shouldIgnore(85))
++            now += 1_000L
++        }
+     }
+ }
+diff --git a/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt b/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt
+new file mode 100644
+index 0000000..b09d4cc
+--- /dev/null
++++ b/app/src/test/java/com/example/ui/TtsResumeRulesTest.kt
+@@ -0,0 +1,82 @@
++package com.example.ui
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++/**
++ * Plain JVM tests, no Android: the two rules behind "press Play" are pure functions on purpose.
++ *
++ * Both of these behaviours shipped broken — Play started the wrong sentence after a chapter change,
++ * and Play after a sleep-timer chapter boundary replayed the last line and parked again — and
++ * neither had a test, because the logic lived inside a Service and a Compose screen.
++ */
++class TtsResumeRulesTest {
++
++    // ---- where Play starts ---------------------------------------------------------------
++
++    @Test
++    fun `a stored position in the open chapter is resumed`() {
++        assertEquals(42, TtsResumeRules.startSentence(3, 42, onScreenChapter = 3))
++    }
++
++    @Test
++    fun `a stored position from another chapter is not used`() {
++        // The reader changed chapter; the stored sentence belongs to the old one.
++        assertEquals(0, TtsResumeRules.startSentence(3, 42, onScreenChapter = 4))
++    }
++
++    @Test
++    fun `no stored book starts at the top`() {
++        assertEquals(0, TtsResumeRules.startSentence(null, null, onScreenChapter = 0))
++    }
++
++    @Test
++    fun `a negative stored sentence starts at the top`() {
++        assertEquals(0, TtsResumeRules.startSentence(0, -1, onScreenChapter = 0))
++    }
++
++    @Test
++    fun `the first sentence of the open chapter is resumed as itself`() {
++        assertEquals(0, TtsResumeRules.startSentence(7, 0, onScreenChapter = 7))
++    }
++
++    // ---- Play after a sleep-timer chapter boundary ----------------------------------------
++
++    @Test
++    fun `parked at a boundary, Play opens the next chapter`() {
++        assertEquals(
++            5,
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = true, currentChapter = 4, chapterCount = 10)
++        )
++    }
++
++    @Test
++    fun `parked at the last chapter, Play resumes normally`() {
++        // Nowhere to go: better to replay than to do nothing.
++        assertNull(
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = true, currentChapter = 9, chapterCount = 10)
++        )
++    }
++
++    @Test
++    fun `not parked, Play resumes normally`() {
++        assertNull(
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = false, currentChapter = 4, chapterCount = 10)
++        )
++    }
++
++    @Test
++    fun `a single-chapter book has no next chapter`() {
++        assertNull(
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = true, currentChapter = 0, chapterCount = 1)
++        )
++    }
++
++    @Test
++    fun `a negative chapter index never yields a next chapter`() {
++        assertNull(
++            TtsResumeRules.nextChapterAfterPark(parkedAtBoundary = true, currentChapter = -1, chapterCount = 3)
++        )
++    }
++}
