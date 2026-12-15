@@ -194,6 +194,8 @@ jobs:
              "LexiVoice-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
           cp app/build/outputs/apk/pro/fast/app-pro-fast.apk \
              "LexiVoice-Pro-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
+          cp app/build/outputs/apk/foss/release/app-foss-release.apk \
+             "LexiVoice-Foss-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
           ls -lh LexiVoice*.apk
 
       - name: Upload APKs as artifacts
