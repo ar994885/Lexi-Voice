@@ -1,0 +1,55 @@
+From 253a1a774998eaeff50c3130369086b6a6947de5 Mon Sep 17 00:00:00 2001
+From: Lexi-Voice <noreply@example.com>
+Date: Fri, 18 Dec 2026 11:30:45 +0000
+Subject: [PATCH] Fix the three null-returning lambdas in
+ FolderSyncMapImportTest
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The test task failed to compile on test-cast:
+
+  FolderSyncMapImportTest.kt:243:56 Null cannot be a value of a non-null type 'List<String>'
+  FolderSyncMapImportTest.kt:246:56 (same)
+  FolderSyncMapImportTest.kt:256:56 (same)
+
+findByFileName now answers with every match instead of the first one, so the
+three positional calls that still passed `{ null }` no longer type-check. They
+pass `{ emptyList() }`: no file in the folder carries the name, which is the
+case those tests are about (the path in the map exists, so no lookup happens).
+
+Main sources compiled cleanly in that run — :app:compileFossDebugKotlin passed,
+and the failure was only in this test file.
+---
+ .../java/com/example/audiobook/FolderSyncMapImportTest.kt   | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt b/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
+index c632316..e0f96d1 100644
+--- a/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
++++ b/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
+@@ -240,10 +240,10 @@ class FolderSyncMapImportTest {
+         // The row is keyed "folder://<folderUri>", so the same folder must resolve to the
+         // same parent every time or a second import would add a second row.
+         val first = FolderSyncMapImport.resolve(
+-            fiveVolumeMap(), root, { _, _ -> true }, { null }
++            fiveVolumeMap(), root, { _, _ -> true }, { emptyList() }
+         )
+         val second = FolderSyncMapImport.resolve(
+-            fiveVolumeMap(), root, { _, _ -> true }, { null }
++            fiveVolumeMap(), root, { _, _ -> true }, { emptyList() }
+         )
+ 
+         assertEquals(first.folderUri, second.folderUri)
+@@ -253,7 +253,7 @@ class FolderSyncMapImportTest {
+     @Test
+     fun `sentences survive resolution untouched`() {
+         val resolution = FolderSyncMapImport.resolve(
+-            fiveVolumeMap(), root, { _, _ -> true }, { null }
++            fiveVolumeMap(), root, { _, _ -> true }, { emptyList() }
+         )
+ 
+         assertEquals(3, resolution.map.chapters.first().sentences.size)
+-- 
+2.39.5
+
