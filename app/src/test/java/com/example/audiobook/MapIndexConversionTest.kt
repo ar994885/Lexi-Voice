@@ -65,8 +65,10 @@ class MapIndexConversionTest {
 
     @Test
     fun `a sentence offset applies to the first chapter only`() {
-        // Chapter 0 is split across two volumes, so volume 2's map starts part-way through it.
-        assertEquals(40, MapIndexConversion.sentenceToBook(0, 10, 99, 40))
+        // Chapter 0 is split across two volumes, so volume 2's map starts part-way through it:
+        // its sentence 10 is the book's sentence 50 (10 + the 40 the split skipped).
+        assertEquals(50, MapIndexConversion.sentenceToBook(0, 10, 99, 40))
+        assertEquals(40, MapIndexConversion.sentenceToBook(0, 0, 99, 40))
         // Every later chapter starts at its own sentence 0 and must not be shifted.
         assertEquals(10, MapIndexConversion.sentenceToBook(1, 10, 99, 40))
         assertEquals(10, MapIndexConversion.sentenceToBook(2, 10, 99, 40))
