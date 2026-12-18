@@ -50,7 +50,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '0.0.6'
+  VERSION_NAME: '0.0.9'
 
 jobs:
   apply-and-build:
