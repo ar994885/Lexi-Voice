@@ -1,6 +1,7 @@
 package com.example.attribution
 
 import com.example.tts.SentenceSpeakerAssignment
+import kotlin.math.exp
 
 /**
  * Resolved gender of a character. `NEUTRAL` means "the evidence does not point either way"
@@ -192,10 +193,52 @@ internal data class CharacterEvidence(
     val detectedTitles: MutableSet<String> = linkedSetOf(),
     /** How often this name sat directly beside a speech verb: `said Lin`, `Lin said`. */
     var speechTagHits: Int = 0,
+    /** Times this name was the subject or object of a speech verb: `said Japan`, `Japan said`. */
+    var speechSubjectHits: Int = 0,
+    /** Times this name was the object of a preposition: `in Japan`, `to Kyoto`. */
+    var prepositionalMentions: Int = 0,
+    /** Times this name stood on its own: `Japan's ports`, `Japan is large`. */
+    var bareMentions: Int = 0,
+    /** Times a person-verb sat immediately before or after this name. */
+    var verbAdjacentHits: Int = 0,
+    /** Times this name owned something: `Xiao Doubao's mother`. */
+    var possessorHits: Int = 0,
+    /** Times somebody addressed this name: `Stand aside, Elena.` */
+    var addressedHits: Int = 0,
+    /** True when the reader or the book's configuration already says this is a person. */
+    var seededAsPerson: Boolean = false,
     /** The sentence the name first appeared in, shown when a candidate is reviewed. */
     var firstMentionLine: String = "",
     var firstParagraphIndex: Int = -1
 )
+
+/**
+ * How sure the cast is that one entry is right, from the evidence behind it.
+ *
+ * The gender decision alone was the whole score, and it is the wrong question on its own: it
+ * says how sure the engine is of *her* versus *him*, not whether this is a character at all. A
+ * name the text mentions a thousand times can score 0.68 because the pronouns never settled,
+ * and the review list — sorted by confidence — buried a real character behind one-off nouns.
+ *
+ * So the score is the better of two answers: the gender decision, and how much evidence there is
+ * that this name is somebody. The evidence term saturates, because the difference between forty
+ * mentions and four hundred is not the difference between unsure and certain.
+ */
+internal object CastConfidence {
+
+    /** Mentions at which the evidence alone is convincing; the curve is flat after it. */
+    private const val SATURATION = 10.0
+
+    /** A speech tag is worth more than a bare mention: it is the grammatical mark of a speaker. */
+    private const val SPEECH_TAG_WEIGHT = 3
+
+    fun of(genderConfidence: Float, mentions: Int, speechTags: Int): Float {
+        val evidence = mentions.coerceAtLeast(0).toDouble() +
+            SPEECH_TAG_WEIGHT * speechTags.coerceAtLeast(0).toDouble()
+        val support = (1.0 - exp(-evidence / SATURATION)).toFloat()
+        return maxOf(genderConfidence, support).coerceIn(0.5f, 0.99f)
+    }
+}
 
 /**
  * The full log-odds breakdown behind one gender decision. Exposed internally so the score can be
@@ -216,4 +259,26 @@ internal data class GenderDecision(
 ) {
     /** True when narrative pronouns (the primary signal) contributed anything at all. */
     val hasPronounEvidence: Boolean get() = pronounWeightTotal > 0.0
+}
+
+/**
+ * What a saved character row keeps and what a fresh analysis may replace.
+ *
+ * The saved row used to win every count comparison (`maxOf(old, new)`), which meant an inflated
+ * number written by an earlier version could never be repaired: re-analysing the book counted
+ * less, the save kept the larger number, and the cast stayed ranked by a figure the text does not
+ * support. The fresh analysis is the evidence; the saved row is a cache of it. So the count is
+ * replaced, never merged.
+ *
+ * What the reader set by hand is a decision, not a cache, and is never replaced: the voice, the
+ * engine, the locale, the pitch, and — for a row they edited — the confidence and the gender.
+ */
+internal object SavedCastUpgrade {
+
+    /** The mention count a row should carry after an analysis that saw [fresh] mentions. */
+    fun mentionCount(fresh: Int): Int = fresh.coerceAtLeast(1)
+
+    /** The confidence a row should carry: the fresh one, unless the reader owns this row. */
+    fun confidence(saved: Float, fresh: Float, userCustomized: Boolean): Float =
+        if (userCustomized) saved else fresh
 }

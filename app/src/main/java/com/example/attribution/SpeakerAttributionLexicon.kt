@@ -54,6 +54,30 @@ internal object SpeakerLexicon {
 
     val SPEECH_VERB_SET: Set<String> = SPEECH_VERBS.toSet()
 
+    /**
+     * Ordinary narration verbs whose subject is a person: `Xiao Doubao spoke`, `Lin Feng took the
+     * cup`, `Elena set it down`. Not speech, not a gesture — just the plainest way a book says a
+     * name is somebody who does things.
+     *
+     * This exists to answer one question: does the text ever use this word as a person? A place,
+     * an adjective or a common noun is named, described and owned, but it is never the subject of
+     * a verb. `Chinese medicine` and `Buddhist concept` fail here; `Xiao Doubao spoke` passes.
+     */
+    val NARRATION_VERBS: Set<String> = setOf(
+        "spoke", "speak", "speaks", "talk", "talks", "talked", "moved", "moves", "ran", "run",
+        "runs", "stopped", "stops", "waited", "waits", "knew", "knows", "saw", "see", "sees",
+        "heard", "hears", "felt", "feels", "took", "takes", "gave", "gives", "held", "holds",
+        "kept", "keeps", "left", "leaves", "came", "comes", "went", "goes", "got", "gets",
+        "made", "makes", "did", "does", "opened", "opens", "closed", "closes", "entered",
+        "enters", "reached", "reaches", "put", "puts", "let", "lets", "set", "sets", "started",
+        "starts", "arrived", "arrives", "returned", "returns", "stayed", "stays", "decided",
+        "decides", "wanted", "wants", "needed", "needs", "tried", "tries", "watched", "watches",
+        "noticed", "notices", "remembered", "remembers", "understood", "understands", "believed",
+        "believes", "hoped", "hopes", "prayed", "prays", "counted", "counts", "carried",
+        "carries", "wore", "wears", "lay", "lies", "slept", "sits", "rose", "fell", "grew",
+        "became", "seemed", "looked", "turned", "walked", "stood", "nodded", "smiled"
+    )
+
     /** Alternation body for the tag regexes; every entry is a whole word. */
     val SPEECH_VERB_ALT: String = SPEECH_VERBS.sortedByDescending { it.length }.joinToString("|")
 
@@ -96,6 +120,15 @@ internal object SpeakerLexicon {
         "raised", "raises", "rubbed", "rubs", "wiped", "wipes", "looked", "looks",
         "glanced", "glances", "gazed", "gazes", "shook", "shakes"
     )
+
+    /**
+     * Every verb that makes the word before or after it a person doing something.
+     *
+     * Declared after the three lists it joins: a property initialised from a later one reads as
+     * empty, which would silently switch this test off.
+     */
+    val PERSON_VERB_SET: Set<String> = SPEECH_VERB_SET + ACTION_BEAT_VERBS.toSet() +
+        REACTION_BEAT_VERBS + NARRATION_VERBS
 
     /**
      * Optional title prefix for a name phrase. Covers English titles, rank, and the xianxia /
@@ -222,7 +255,59 @@ internal object SpeakerLexicon {
         "however", "therefore", "moreover", "besides", "instead", "otherwise",
         "inside", "outside", "behind", "beside", "beyond", "above", "below",
         "under", "over", "across", "through", "toward", "towards", "upon",
-        "with", "without", "from", "into", "onto", "only", "just"
+        "with", "without", "from", "into", "onto", "only", "just",
+        // Determiners, quantifiers and sentence-initial adverbs. Every English sentence starts
+        // on a capital, so a run of capitalised tokens picks these up and glues them to the name
+        // that follows: `Despite Ji-won` and `Several Pujis` were whole characters, each with
+        // its own voice and half of a real character's lines.
+        "despite", "several", "another", "having", "many", "most", "some", "any",
+        "each", "every", "both", "either", "neither", "once", "twice", "later",
+        "soon", "again", "almost", "likely", "clearly", "obviously", "perhaps",
+        "maybe", "rather", "unlike", "against", "among", "during", "within",
+        "along", "around", "past", "according", "regarding", "considering",
+        "whether", "whereas", "whilst", "via", "plus", "versus", "near",
+        "throughout", "whose",
+        // Gerunds. `Allowing Inanna to speak` put "Allowing Inanna" in the cast of a real book,
+        // beside "Inanna St" and with a third of her lines. A participle is narration, so it is
+        // dropped and the name behind it is kept.
+        "allowing", "letting", "noticing", "watching", "seeing", "hearing", "finding",
+        "leaving", "keeping", "holding", "taking", "making", "giving", "getting", "turning",
+        "looking", "smiling", "sighing", "shaking", "nodding", "pausing", "stopping",
+        "starting", "continuing", "realising", "realizing", "deciding", "thinking", "feeling",
+        "knowing", "wanting", "trying", "asking", "saying", "replying", "answering", "adding",
+        "laughing", "crying", "shouting", "whispering", "muttering", "rising", "standing",
+        "sitting", "walking", "running", "moving", "opening", "closing", "reaching", "pulling",
+        "pushing", "drawing", "glancing", "staring", "frowning", "grinning", "shrugging",
+        "blinking", "leaning", "bowing", "sensing", "ignoring"
+    )
+
+    /**
+     * Counting words. A bare number or an ordinal label is a slot, a rank or a clone number —
+     * `Twelve`, `Number Four` — and never a name. They are offered for review, not voiced.
+     */
+    val NUMBER_WORDS: Set<String> = setOf(
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+        "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty",
+        "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand",
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+        "ninth", "tenth", "eleventh", "twelfth", "dozen", "number", "no"
+    )
+
+    /**
+     * Words that put a name inside a prepositional phrase: `in Japan`, `to Kyoto`, `from Sinuiju`.
+     *
+     * A person is named as the subject of a sentence and beside a speech verb; a place is named
+     * as the object of a preposition. Counting the two is how a place is told from a person
+     * without a gazetteer of every town in every book.
+     */
+    val PREPOSITIONS: Set<String> = setOf(
+        "in", "on", "at", "to", "from", "into", "onto", "of", "for", "with", "by",
+        "near", "across", "around", "through", "throughout", "toward", "towards", "via",
+        "over", "under", "beneath", "beyond", "behind", "between", "among", "against",
+        "inside", "outside", "within", "without", "along", "past", "off", "about",
+        "after", "before", "during", "since", "until", "per", "despite", "upon",
+        "above", "below", "beside", "besides"
     )
 
     val TRAILING_STOPWORDS: Set<String> = setOf(
@@ -254,6 +339,12 @@ internal object SpeakerLexicon {
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
         "january", "february", "march", "april", "may", "june", "july", "august",
         "september", "october", "november", "december",
+        // Interjections. A capitalised one opens a line and reads as a name: `Hmm,` and `Anyway,`
+        // each held a whole speaking role in a real book, with fourteen and twenty-eight lines.
+        "hmm", "hmmm", "huh", "mm", "mmm", "um", "uh", "ah", "ahh", "ahhh", "oh", "ohh", "eh",
+        "hey", "hello", "hi", "yeah", "yep", "nope", "okay", "ok", "alright", "anyway", "anyways",
+        "well", "wow", "whoa", "alas", "ugh", "hmph", "pfft", "ha", "haha", "ahem", "hush",
+        "shh", "tsk", "phew", "oops", "yikes", "hooray",
         "everyone", "everybody", "someone", "somebody", "anyone", "anybody",
         "nobody", "nothing", "everything", "something", "anything",
         "one", "two", "three", "four", "five", "first", "second", "third",
@@ -540,6 +631,12 @@ internal object NameLexicon {
             return CleanedCandidate(candidate, namesAThing = true)
         }
 
+        // A counting word names a slot, a rank or a clone number, never a person: `Twelve`,
+        // `Number Four`. Refused as a character, still offered for review.
+        if (trimmedTokens.all { it.lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.NUMBER_WORDS }) {
+            return CleanedCandidate(candidate, namesAThing = true)
+        }
+
         if (lower in SpeakerLexicon.NON_NAME_WORDS) return CleanedCandidate(candidate, namesAThing = true)
         if (lower in SpeakerLexicon.PRONOUN_SET) return null
         if (lower in SpeakerLexicon.SPEECH_VERB_SET) return null
@@ -746,5 +843,278 @@ internal object NameLexicon {
     }
 
     /** `Elena` and `elena` are the same character; so are `Dr. Chen` and `Dr Chen`. */
-    fun key(name: String): String = name.trim().lowercase(Locale.ROOT).replace(WHITESPACE, " ")
+    fun key(name: String): String = foldForNames(name).trim().lowercase(Locale.ROOT).replace(WHITESPACE, " ")
+
+    // ---------------------------------------------------------------------------------------
+    // Text folding: one name must not become two
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Folds the characters that split one name in two before any name is read.
+     *
+     * Three kinds, all of them present in real books: zero-width characters (U+200B, U+200C,
+     * U+200D, U+2060, U+FEFF, and the soft hyphen) sitting inside a word and breaking the token;
+     * the non-breaking hyphen (U+2011) and its relatives, which are not the ASCII hyphen the name
+     * pattern expects, so `Ji-won` and `Ji‑won` are two different characters; and Cyrillic or
+     * Greek letters that look like Latin ones in a copy that swapped them.
+     *
+     * Homoglyphs are folded only inside a token that already holds a Latin letter, so a genuinely
+     * Cyrillic or Greek name is left exactly as the book wrote it. En and em dashes are left
+     * alone: they mark dialogue, and folding them would change how quotes are read.
+     */
+    fun foldForNames(text: String): String {
+        if (text.isEmpty()) return text
+        var needsFolding = false
+        for (ch in text) {
+            if (ch in FOLD_AWAY || ch in HYPHEN_VARIANTS) {
+                needsFolding = true
+                break
+            }
+        }
+        if (!needsFolding && text.none { it in HOMOGLYPHS }) return text
+
+        val stripped = StringBuilder(text.length)
+        for (ch in text) {
+            when (ch) {
+                in FOLD_AWAY -> Unit
+                in HYPHEN_VARIANTS -> stripped.append('-')
+                else -> stripped.append(ch)
+            }
+        }
+        if (stripped.none { it in HOMOGLYPHS }) return stripped.toString()
+
+        val out = StringBuilder(stripped.length)
+        var i = 0
+        while (i < stripped.length) {
+            val ch = stripped[i]
+            if (ch.isLetter()) {
+                var end = i
+                while (end < stripped.length && stripped[end].isLetter()) end++
+                val token = stripped.substring(i, end)
+                out.append(if (token.any { it.isLatinLetter() }) foldHomoglyphs(token) else token)
+                i = end
+            } else {
+                out.append(ch)
+                i++
+            }
+        }
+        return out.toString()
+    }
+
+    private fun foldHomoglyphs(token: String): String {
+        if (token.none { it in HOMOGLYPHS }) return token
+        val out = StringBuilder(token.length)
+        for (ch in token) out.append(HOMOGLYPHS[ch] ?: ch)
+        return out.toString()
+    }
+
+    private fun Char.isLatinLetter(): Boolean = this in 'a'..'z' || this in 'A'..'Z'
+
+    private val FOLD_AWAY: Set<Char> = setOf(
+        '\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF', '\u00AD'
+    )
+
+    /** Hyphen variants that are a hyphen inside a name. En and em dashes are punctuation here. */
+    private val HYPHEN_VARIANTS: Set<Char> = setOf('\u2010', '\u2011', '\u2012')
+
+    /** Cyrillic and Greek letters that render as Latin ones, and the Latin letter each stands for. */
+    private val HOMOGLYPHS: Map<Char, Char> = mapOf(
+        // Cyrillic capitals
+        '\u0410' to 'A', '\u0412' to 'B', '\u0415' to 'E', '\u041A' to 'K', '\u041C' to 'M',
+        '\u041D' to 'H', '\u041E' to 'O', '\u0420' to 'P', '\u0421' to 'C', '\u0422' to 'T',
+        '\u0423' to 'Y', '\u0425' to 'X', '\u0405' to 'S', '\u0406' to 'I', '\u0408' to 'J',
+        // Cyrillic lowercase
+        '\u0430' to 'a', '\u0435' to 'e', '\u043E' to 'o', '\u0440' to 'p', '\u0441' to 'c',
+        '\u0443' to 'y', '\u0445' to 'x', '\u0456' to 'i', '\u0455' to 's', '\u0501' to 'd',
+        '\u04BB' to 'h', '\u04CF' to 'l', '\u0458' to 'j', '\u051B' to 'q', '\u051D' to 'w',
+        // Greek
+        '\u0391' to 'A', '\u0392' to 'B', '\u0395' to 'E', '\u0396' to 'Z', '\u0397' to 'H',
+        '\u0399' to 'I', '\u039A' to 'K', '\u039C' to 'M', '\u039D' to 'N', '\u039F' to 'O',
+        '\u03A1' to 'P', '\u03A4' to 'T', '\u03A5' to 'Y', '\u03A7' to 'X',
+        '\u03B1' to 'a', '\u03B5' to 'e', '\u03B9' to 'i', '\u03BA' to 'k', '\u03BD' to 'v',
+        '\u03BF' to 'o', '\u03C1' to 'p', '\u03C5' to 'u', '\u03C7' to 'x'
+    )
+
+    // ---------------------------------------------------------------------------------------
+    // How a name is used in its sentence: as a person, or as the object of a preposition
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Counts how [name] is used in [text]: after a preposition (`in Japan`), or standing on its
+     * own (`Japan's ports`, `Japan is large`).
+     *
+     * A place is named almost only as the object of a preposition; a person is not. This is the
+     * noun test the review asked for — a count of uses, not a gazetteer of place names, so it
+     * carries to the next book unchanged.
+     */
+    fun countUses(text: String, name: String): NameUses {
+        if (name.isBlank() || text.isEmpty()) return NameUses()
+        val words = wordSpans(text)
+        var prepositional = 0
+        var bare = 0
+        var verbAdjacent = 0
+        var possessor = 0
+        var addressed = 0
+        var from = 0
+        while (true) {
+            val idx = text.indexOf(name, from, ignoreCase = true)
+            if (idx < 0) break
+            val end = idx + name.length
+            val before = wordEndingBefore(text, words, idx)?.lowercase(Locale.ROOT)
+            val afterSpan = words.firstOrNull { it.first >= end }
+            val after = afterSpan?.let { text.substring(it).lowercase(Locale.ROOT) }
+
+            if (before != null && before in SpeakerLexicon.PREPOSITIONS) prepositional++ else bare++
+            // A person is the subject or object of a verb; `Tiger's Roar` is neither.
+            if ((before != null && before in SpeakerLexicon.PERSON_VERB_SET) ||
+                (after != null && after in SpeakerLexicon.PERSON_VERB_SET)
+            ) {
+                verbAdjacent++
+            }
+            // `Xiao Doubao's mother`: the name owns something, which a name does and a noun
+            // inside a compound (`Tiger's Roar`) does not.
+            if (text.startsWith("'s", end) || text.startsWith("\u2019s", end)) possessor++
+            // `Stand aside, Elena.` Somebody is being spoken to, which only a person is. A lone
+            // `Roar!` is an interjection: it has no comma in front of it and is never addressed.
+            if (isAddressedAt(text, idx, end)) addressed++
+            from = end
+        }
+        return NameUses(
+            prepositional = prepositional,
+            bare = bare,
+            verbAdjacent = verbAdjacent,
+            possessor = possessor,
+            addressed = addressed
+        )
+    }
+
+    /**
+     * True when the text uses [name] as a person at least once: doing a verb, owning something,
+     * or carrying a title.
+     *
+     * The one question a cast cannot answer by counting: `Chinese medicine`, `Buddhist concept`
+     * and `Tiger's Roar` are named constantly and never do anything. A name that fails this is
+     * not voiced on the strength of a decoder guess alone — it is offered for review instead,
+     * where one tap adds it.
+     */
+    fun isUsedAsAPerson(uses: NameUses, name: String): Boolean =
+        uses.verbAdjacent > 0 || uses.possessor > 0 || uses.addressed > 0 || hasTitleToken(name)
+
+    /** True when somebody addresses [name] in [text]: `Stand aside, Elena.` */
+    fun isAddressedIn(text: String, name: String): Boolean {
+        if (name.isBlank() || text.isEmpty()) return false
+        var from = 0
+        while (true) {
+            val idx = text.indexOf(name, from, ignoreCase = true)
+            if (idx < 0) return false
+            if (isAddressedAt(text, idx, idx + name.length)) return true
+            from = idx + name.length
+        }
+    }
+
+    /**
+     * `, Elena.` or `Elena, listen` — the two ways a book addresses somebody.
+     *
+     * A comma on the inside edge and a sentence end (or a lowercase word) on the other. That is
+     * enough to tell `Cripple, you've come again?` from `Japan, Kyoto, and Osaka` (the next word
+     * is a name, not a sentence) and from `Huh?` (no comma at all).
+     */
+    private fun isAddressedAt(text: String, start: Int, end: Int): Boolean {
+        var after = end
+        while (after < text.length && text[after] == ' ') after++
+        val commaAfter = after < text.length && text[after] == ','
+        if (commaAfter) {
+            var k = after + 1
+            while (k < text.length && text[k] == ' ') k++
+            if (k < text.length && (text[k].isLowerCase() || text[k] == '\u201C')) return true
+        }
+        var before = start - 1
+        while (before >= 0 && text[before] == ' ') before--
+        if (before < 0 || text[before] != ',') return false
+        return after < text.length && text[after] in ".!?\u2026\"\u201D"
+    }
+
+    /**
+     * True when [name] is the subject or the object of a speech verb: `Japan said`, `said Japan`.
+     *
+     * Stricter than [isSpeechAdjacent] on purpose. That one reads three words either side, which
+     * is right for deciding whether a name is a speaker and wrong for deciding whether a thing is
+     * one: in `"We leave for Japan tomorrow," Kenji said`, the verb belongs to Kenji, three words
+     * past Japan, and adjacency counted it as Japan speaking.
+     */
+    fun isSpeechSubject(text: String, name: String): Boolean {
+        if (name.isBlank() || text.isEmpty()) return false
+        val words = wordSpans(text)
+        var from = 0
+        while (true) {
+            val idx = text.indexOf(name, from)
+            if (idx < 0) return false
+            val end = (idx + name.length).coerceAtMost(text.length)
+            val before = words.lastOrNull { it.last < idx }
+            val after = words.firstOrNull { it.first >= end }
+            val afterNext = after?.let { first -> words.firstOrNull { it.first >= first.last + 1 } }
+            val beforePrevious = before?.let { last -> words.lastOrNull { it.last < last.first } }
+
+            val verbAfter = after?.let { text.substring(it).lowercase(Locale.ROOT) }
+                ?.let { it in SpeakerLexicon.SPEECH_VERB_SET } == true ||
+                (after != null && afterNext != null &&
+                    text.substring(after).lowercase(Locale.ROOT).endsWith("ly") &&
+                    text.substring(afterNext).lowercase(Locale.ROOT) in SpeakerLexicon.SPEECH_VERB_SET)
+            val verbBefore = before?.let { text.substring(it).lowercase(Locale.ROOT) }
+                ?.let { it in SpeakerLexicon.SPEECH_VERB_SET } == true ||
+                (before != null && beforePrevious != null &&
+                    text.substring(beforePrevious).lowercase(Locale.ROOT) in
+                    SpeakerLexicon.SPEECH_VERB_SET &&
+                    text.substring(before).lowercase(Locale.ROOT).endsWith("ly"))
+            if (verbAfter || verbBefore) return true
+            from = idx + 1
+        }
+    }
+
+    /** The character ranges of every word in [text], in order, for the two counters above. */
+    private fun wordSpans(text: String): List<IntRange> = WORD.findAll(text).map { it.range }.toList()
+
+    /** The word that ends just before [index], if there is one. */
+    private fun wordEndingBefore(text: String, words: List<IntRange>, index: Int): String? {
+        val span = words.lastOrNull { it.last < index } ?: return null
+        return text.substring(span)
+    }
+
+    /**
+     * The singular behind a plural-looking name, or null when [name] is not plural-shaped.
+     *
+     * `Dang Seo-rins` -> `dang seo-rin`, `Tieflings` -> `tiefling`. Used only when the singular is
+     * itself a candidate in the same book, so a name that genuinely ends in `s` is never cut.
+     */
+    fun pluralStem(name: String): String? {
+        val lower = name.trim().lowercase(Locale.ROOT)
+        if (lower.length < 4 || !lower.endsWith("s")) return null
+        if (lower.endsWith("'s")) return lower.dropLast(2).takeIf { it.isNotEmpty() }
+        if (lower.endsWith("ies") && lower.length > 5) return lower.dropLast(3) + "y"
+        if (lower.endsWith("es") && lower.length > 5) return lower.dropLast(2)
+        return lower.dropLast(1)
+    }
+}
+
+/** How a name is used in a span of text: after a preposition, or standing on its own. */
+internal data class NameUses(
+    val prepositional: Int = 0,
+    val bare: Int = 0,
+    /** Times a person-verb sat immediately before or after the name. */
+    val verbAdjacent: Int = 0,
+    /** Times the name owned something: `Xiao Doubao's mother`. */
+    val possessor: Int = 0,
+    /** Times somebody addressed the name: `Stand aside, Elena.` */
+    val addressed: Int = 0
+) {
+    val total: Int get() = prepositional + bare
+
+    /** True when the name is used mostly as the object of a preposition. */
+    val mostlyPrepositional: Boolean
+        get() = prepositional >= MIN_PREPOSITIONAL_USES && prepositional > bare
+
+    private companion object {
+        /** One prepositional use is a coincidence; two is how the book writes this word. */
+        const val MIN_PREPOSITIONAL_USES = 2
+    }
 }

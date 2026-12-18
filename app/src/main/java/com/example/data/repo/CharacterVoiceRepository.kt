@@ -7,6 +7,7 @@ import com.example.attribution.CastCandidate
 import com.example.attribution.CastReconciliation
 import com.example.attribution.CastScanRecord
 import com.example.attribution.ChapterCastEvidence
+import com.example.attribution.SavedCastUpgrade
 import com.example.attribution.WholeBookScanSession
 import com.example.attribution.CharacterCastJsonStore
 import com.example.epub.EpubParser
@@ -333,8 +334,15 @@ class CharacterVoiceRepository(
                     localVoiceName = allocatedLocal?.voiceName ?: existing.localVoiceName,
                     localEnginePackage = allocatedLocal?.enginePackage ?: existing.localEnginePackage,
                     localLocaleTag = allocatedLocal?.localeTag ?: existing.localLocaleTag,
-                    confidence = maxOf(existing.confidence, profile.confidence),
-                    mentionCount = maxOf(existing.mentionCount, profile.mentionCount),
+                    // Re-analysing has to be able to repair an inflated count: the fresh number
+                    // replaces the saved one instead of losing to it. Everything the reader set
+                    // by hand — voice, engine, locale, pitch — is copied through untouched.
+                    confidence = SavedCastUpgrade.confidence(
+                        existing.confidence,
+                        profile.confidence,
+                        existing.isUserCustomized
+                    ),
+                    mentionCount = SavedCastUpgrade.mentionCount(profile.mentionCount),
                     pitchOffset = allocatedLocal?.pitchOffset ?: existing.pitchOffset
                 )
                 dao.updateCharacter(updated)

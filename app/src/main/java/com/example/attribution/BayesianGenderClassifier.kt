@@ -63,7 +63,13 @@ internal class CharacterEvidenceCollector {
 
     /**
      * Seeds the table from the persisted cross-chapter cast so a character keeps the gender the
-     * previous chapter established, and so their mention history survives.
+     * previous chapter established, and so their aliases survive.
+     *
+     * The saved mention count is deliberately **not** carried in. It used to be added here, and
+     * then the chapter's own mentions were added on top and the sum written back, so a character
+     * re-analysed once per chapter grew by one chapter's worth each time: a book with 1,117
+     * occurrences of a name stored 3,639 mentions for it. A count has to mean occurrences, so the
+     * only count this chapter reports is the one it counted.
      */
     fun seedFromExistingCast(profiles: List<CharacterProfile>) {
         for (profile in profiles) {
@@ -72,7 +78,7 @@ internal class CharacterEvidenceCollector {
             val ev = evidence.getOrPut(NameLexicon.key(clean)) {
                 CharacterEvidence(rawName = clean, canonicalName = clean)
             }
-            ev.mentionCount += profile.mentionCount.coerceAtLeast(1)
+            ev.seededAsPerson = true
             profile.aliases.forEach { alias ->
                 NameLexicon.normalizeCandidateName(alias)?.let { ev.aliases.add(it) }
             }
@@ -98,6 +104,7 @@ internal class CharacterEvidenceCollector {
             CharacterEvidence(rawName = clean, canonicalName = clean)
         }
         ev.mentionCount = (ev.mentionCount + 2).coerceAtLeast(2)
+        ev.seededAsPerson = true
         when (gender) {
             Gender.MALE -> {
                 ev.malePronounWeight += 4.0
@@ -128,15 +135,77 @@ internal class CharacterEvidenceCollector {
         if (key in ignored) return clean
         val ev = evidence.getOrPut(key) { CharacterEvidence(rawName = clean, canonicalName = clean) }
         ev.mentionCount++
-        if (NameLexicon.isSpeechAdjacent(contextText, clean)) ev.speechTagHits++
-        NameLexicon.extractLeadingHonorific(clean)?.let { ev.detectedTitles.add(it) }
+        recordUse(ev, clean, contextText, allNamesInParagraph)
+        // How the book uses this word, counted once per mention: `in Japan` or `Japan's ports`.
+        val uses = NameLexicon.countUses(contextText, clean)
+        ev.prepositionalMentions += uses.prepositional
+        ev.bareMentions += uses.bare
+        ev.verbAdjacentHits += uses.verbAdjacent
+        ev.possessorHits += uses.possessor
+        ev.addressedHits += uses.addressed
+        if (NameLexicon.isSpeechSubject(contextText, clean)) ev.speechSubjectHits++
         if (ev.firstMentionLine.isBlank()) {
             ev.firstMentionLine = sentenceContaining(contextText, clean)
             ev.firstParagraphIndex = paragraphIndex
         }
-
-        accumulatePronounEvidence(ev, key, contextText, allNamesInParagraph)
         return ev.canonicalName
+    }
+
+    /**
+     * Records what a name does in [contextText] without counting another mention.
+     *
+     * Pass 1 and Pass 2 call this when they resolve a speaker from a speech tag or an action beat.
+     * The mention itself was already counted when the paragraph was scanned, and the line was
+     * counted again as a speaking line, so counting it here as well made one occurrence into
+     * three — which is what put a 1.44× median inflation on the mention counts the cast is ranked
+     * by. What is genuinely new at this point is the evidence: the speech tag, the title, the
+     * pronouns around it.
+     */
+    fun recordSpeechEvidence(
+        rawName: String,
+        contextText: String,
+        allNamesInParagraph: List<String> = emptyList(),
+        paragraphIndex: Int = -1
+    ): String {
+        val clean = NameLexicon.normalizeCandidateName(rawName) ?: return rawName.trim()
+        val key = NameLexicon.key(clean)
+        if (key in ignored) return clean
+        val ev = evidence.getOrPut(key) { CharacterEvidence(rawName = clean, canonicalName = clean) }
+        recordUse(ev, clean, contextText, allNamesInParagraph)
+        if (ev.firstMentionLine.isBlank()) {
+            ev.firstMentionLine = sentenceContaining(contextText, clean)
+            ev.firstParagraphIndex = paragraphIndex
+        }
+        return ev.canonicalName
+    }
+
+    /** Everything a sighting of [clean] in [contextText] proves, except that it is a mention. */
+    private fun recordUse(
+        ev: CharacterEvidence,
+        clean: String,
+        contextText: String,
+        allNamesInParagraph: List<String>
+    ) {
+        if (NameLexicon.isSpeechAdjacent(contextText, clean)) ev.speechTagHits++
+        NameLexicon.extractLeadingHonorific(clean)?.let { ev.detectedTitles.add(it) }
+        accumulatePronounEvidence(ev, NameLexicon.key(clean), contextText, allNamesInParagraph)
+    }
+
+    /**
+     * Records that a character was addressed inside a line of dialogue: `Stand aside, Elena.`
+     *
+     * Elena may be named nowhere in the narration and still be the person the decoder hands the
+     * next line to. Being spoken to is proof of a person in a way that being mentioned is not —
+     * but only the comma form counts, because `Roar!` is an interjection wearing a capital.
+     */
+    fun recordAddressed(rawName: String, quoteText: String) {
+        val clean = NameLexicon.normalizeCandidateName(rawName) ?: return
+        if (NameLexicon.key(clean) in ignored) return
+        if (!NameLexicon.isAddressedIn(quoteText, clean)) return
+        val ev = evidence.getOrPut(NameLexicon.key(clean)) {
+            CharacterEvidence(rawName = clean, canonicalName = clean)
+        }
+        ev.addressedHits++
     }
 
     /** Names mentioned in a paragraph of narration, in reading order, with their character offsets. */
@@ -363,6 +432,18 @@ internal object CharacterVoiceCatalogNames {
  *     signals 1–3 produced nothing, because a suffix is the weakest thing here and must never
  *     outvote an actual pronoun.
  */
+/**
+ * One name, split into the parts the alias merge compares: the spelling, the spelling without a
+ * leading title, its tokens, and how often the book mentions it.
+ */
+internal data class NameDecomp(
+    val original: String,
+    val stripped: String,
+    val tokens: List<String>,
+    val hasHonorific: Boolean,
+    val mentionCount: Int
+)
+
 internal class BayesianGenderClassifier(
     private val honorificWeight: Double = 3.4,
     private val pronounScale: Double = 2.2,
@@ -506,14 +587,6 @@ internal class BayesianGenderClassifier(
         val entries = evidenceMap.values.toList()
         val aliasToCanon = linkedMapOf<String, String>()
 
-        data class NameDecomp(
-            val original: String,
-            val stripped: String,
-            val tokens: List<String>,
-            val hasHonorific: Boolean,
-            val mentionCount: Int
-        )
-
         val decomps = entries.map { ev ->
             val stripped = NameLexicon.stripLeadingHonorific(ev.canonicalName)
             NameDecomp(
@@ -546,6 +619,29 @@ internal class BayesianGenderClassifier(
         }
 
         val parentMap = linkedMapOf<String, String>()
+
+        // A plural or possessive left on the end, before anything else: `Dang Seo-rins` beside
+        // `Dang Seo-rin`, `Tieflings` beside `Tiefling`, `Veras` beside `Vera`. The apostrophe in
+        // `Vera's` is folded away somewhere in ingestion, leaving the `s` glued to the name, and
+        // the variant then survives as its own character with its own voice and half its lines.
+        //
+        // This cannot go through the ranked matching below, because the longer spelling wins the
+        // tie on length: `Veras` would outrank `Vera` and the merge would run the wrong way. The
+        // singular is the name, so it wins here by definition — and only when the singular is
+        // itself a candidate in this same book, so a name that genuinely ends in `s` (`Reyes`,
+        // `Moss`) is never cut down to a different word.
+        val byStrippedName = decomps.groupBy { it.stripped.lowercase(Locale.ROOT) }
+        for (cand in decomps) {
+            val stem = NameLexicon.pluralStem(cand.stripped) ?: continue
+            if (stem == cand.stripped.lowercase(Locale.ROOT)) continue
+            val target = byStrippedName[stem]
+                ?.firstOrNull { !it.original.equals(cand.original, ignoreCase = true) }
+                ?: continue
+            if (conflicts(cand.original, target.original)) continue
+            if (!isWeakerSpellingOfTheSameName(cand, target, evidenceMap)) continue
+            parentMap[NameLexicon.key(cand.original)] = target.original
+        }
+
         for (cand in decomps) {
             val candKey = NameLexicon.key(cand.original)
             if (candKey in parentMap) continue
@@ -608,6 +704,27 @@ internal class BayesianGenderClassifier(
         return aliasToCanon
     }
 
+    /**
+     * True when [candidate] is a weaker spelling of [target] rather than a second person.
+     *
+     * A trailing `s` is not proof of anything on its own: `Sam` and `Sams` are two people with two
+     * speech tags between them, and merging them gave every one of their lines to `Sam`. What
+     * makes `Dang Seo-rins` a variant of `Dang Seo-rin` is that it never speaks for itself — it
+     * has no speech tag of its own, no title, and fewer mentions than the name it would merge
+     * into. A name that the book attributes a line to is a person, and is left alone.
+     */
+    private fun isWeakerSpellingOfTheSameName(
+        candidate: NameDecomp,
+        target: NameDecomp,
+        evidenceMap: Map<String, CharacterEvidence>
+    ): Boolean {
+        val cand = evidenceMap[NameLexicon.key(candidate.original)] ?: return false
+        val tgt = evidenceMap[NameLexicon.key(target.original)] ?: return false
+        if (cand.speechTagHits > 0 || cand.speechSubjectHits > 0) return false
+        if (NameLexicon.hasTitleToken(candidate.original)) return false
+        return cand.mentionCount <= tgt.mentionCount
+    }
+
     /** What one chapter contributes: the cast it earned, and the names it only suspects. */
     internal data class CastBuild(
         val profiles: List<CharacterProfile>,
@@ -646,27 +763,69 @@ internal class BayesianGenderClassifier(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.equals(primaryName, ignoreCase = true) }
                 .distinctBy { NameLexicon.key(it) }
-            val mentions = group.sumOf { it.mentionCount } + (speakingCounts[canonKey] ?: 0)
+            val mentions = group.sumOf { it.mentionCount }
             val spokeInChapter = (speakingCounts[canonKey] ?: 0) > 0
             val wasInExistingCast = canonKey in existingByName
+
+            // The line count used to be added to the mention count here, and every one of those
+            // lines had already been counted as a mention when the paragraph was scanned. One
+            // occurrence therefore read as two, and a character with a hundred lines looked
+            // twice as central as they were. The speaking count still decides the order of the
+            // cast; it is no longer a second vote on how often the name occurs.
+            val speechTags = group.sumOf { it.speechTagHits }
+
+            // A word the book uses mostly as the object of a preposition — `in Japan`, `to
+            // Kyoto` — is a place, an adjective or a common noun, however many lines a bad
+            // attribution handed it. No word list: the count of uses is what separates the two,
+            // so it carries to the next book unchanged.
+            val prepositional = group.sumOf { it.prepositionalMentions }
+            val bare = group.sumOf { it.bareMentions }
+            val speechSubject = group.sumOf { it.speechSubjectHits }
+            val personUses = NameUses(
+                verbAdjacent = group.sumOf { it.verbAdjacentHits },
+                possessor = group.sumOf { it.possessorHits },
+                addressed = group.sumOf { it.addressedHits }
+            )
+            // A bad attribution hands a place a line — `"We will win," Japan said` — so a
+            // single speech-subject use cannot rescue it. What settles it is which use the book
+            // repeats: four prepositional uses against one speech verb is a place with a mistake
+            // on it, not a person.
+            val usedLikeAPlace = !wasInExistingCast &&
+                !NameLexicon.hasTitleToken(primaryName) &&
+                speechSubject < prepositional &&
+                NameUses(prepositional, bare).mostlyPrepositional
+
+            // Named constantly, never used as a person: `Chinese medicine`, `Buddhist concept`,
+            // `Tiger's Roar`. The decoder will happily hand one of these a line, and being handed
+            // a line is not evidence that anybody is there — so the cast has to ask the text.
+            // A reader's existing entry, or a title, settles it without asking.
+            val usedAsAPerson = wasInExistingCast ||
+                group.any { it.seededAsPerson } ||
+                NameLexicon.isUsedAsAPerson(personUses, primaryName)
 
             // Auto-add only a character the chapter proves speaks. Repeated mentions used
             // to be enough, which is how two chapters produced eighty-three entries —
             // place names, titles and one-off nouns included. A name that never speaks is
             // offered as a candidate instead, with the line that triggered it, and the
             // reader decides.
-            if (!spokeInChapter && !wasInExistingCast) {
+            if (usedLikeAPlace || !usedAsAPerson || (!spokeInChapter && !wasInExistingCast)) {
                 val suspect = decisions[canonKey]
                 candidates.add(
                     CastCandidate(
                         canonicalName = primaryName,
                         aliases = allAliases,
                         gender = suspect?.gender ?: Gender.NEUTRAL,
-                        confidence = suspect?.confidence ?: 0.5f,
+                        confidence = CastConfidence.of(suspect?.confidence ?: 0.5f, mentions, speechTags),
                         mentionCount = mentions.coerceAtLeast(1),
-                        triggerLine = group.firstNotNullOfOrNull {
-                            it.firstMentionLine.takeIf { line -> line.isNotBlank() }
-                        }.orEmpty(),
+                        triggerLine = if (usedLikeAPlace) {
+                            "Named $prepositional times after a preposition, never beside a speech verb"
+                        } else if (!usedAsAPerson) {
+                            "Named ${mentions.coerceAtLeast(1)} times, never as the subject of a verb"
+                        } else {
+                            group.firstNotNullOfOrNull {
+                                it.firstMentionLine.takeIf { line -> line.isNotBlank() }
+                            }.orEmpty()
+                        },
                         firstParagraphIndex = group
                             .map { it.firstParagraphIndex }
                             .filter { it >= 0 }
@@ -678,7 +837,7 @@ internal class BayesianGenderClassifier(
 
             val decision = decisions[canonKey]
             val gender = decision?.gender ?: Gender.NEUTRAL
-            val confidence = decision?.confidence ?: 0.5f
+            val confidence = CastConfidence.of(decision?.confidence ?: 0.5f, mentions, speechTags)
             val existing = existingByName[canonKey]
             val titles = group.flatMap { it.detectedTitles }.distinct()
             val archetype = existing?.archetype?.takeIf { it.isNotBlank() }
@@ -696,7 +855,7 @@ internal class BayesianGenderClassifier(
                     gender = gender,
                     confidence = confidence,
                     mentionCount = mentions.coerceAtLeast(1),
-                    speechTagHits = group.sumOf { it.speechTagHits },
+                    speechTagHits = speechTags,
                     archetype = archetype,
                     assignedVoiceId = existing?.assignedVoiceId.orEmpty(),
                     assignedEnginePackage = existing?.assignedEnginePackage.orEmpty(),

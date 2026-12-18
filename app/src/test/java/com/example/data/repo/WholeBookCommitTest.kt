@@ -249,6 +249,92 @@ class WholeBookCommitTest {
     }
 
     @Test
+    fun `re-analysing repairs an inflated count and leaves the reader's voice alone`() = runBlocking {
+        // The saved row carries the count an earlier version inflated, and a voice the reader
+        // chose by hand. The count is a fact about the text and is replaced; the voice is a
+        // decision and is not.
+        val stale = mutableListOf(
+            BookCharacterEntity(
+                id = 2L,
+                bookId = 1L,
+                canonicalName = "Chen Yuan",
+                gender = "FEMALE",
+                localVoiceName = "voice-7",
+                localEnginePackage = "com.example.tts",
+                localLocaleTag = "en-IN",
+                pitchOffset = 1.2f,
+                rateOffset = 1.1f,
+                isUserCustomized = true,
+                confidence = 0.99f,
+                mentionCount = 3639
+            )
+        )
+        val store = FakeStore(stale, oldScripts())
+        val tx = FakeTransaction(store)
+
+        WholeBookCommit.commit(
+            transactional = { block -> tx.run(block) },
+            store = store,
+            bookId = 1L,
+            results = listOf(WholeBookCommit.ChapterResult(0, "new-hash", "[]")),
+            readableChapters = setOf(0, 1),
+            clearScriptChapters = setOf(1),
+            reconciliation = reconciliation(
+                CharacterProfile("Chen Yuan", gender = Gender.FEMALE, confidence = 0.8f, mentionCount = 5)
+            ),
+            availableLocalVoices = emptyList(),
+            localeTag = "en-IN",
+            record = record()
+        )
+
+        val chen = store.characters.single()
+        assertEquals("the inflated count is repaired, not kept", 5, chen.mentionCount)
+        assertEquals("the reader's voice survives", "voice-7", chen.localVoiceName)
+        assertEquals("the reader's engine survives", "com.example.tts", chen.localEnginePackage)
+        assertEquals("the reader's pitch survives", 1.2f, chen.pitchOffset, 0.0001f)
+        assertEquals("the reader's rate survives", 1.1f, chen.rateOffset, 0.0001f)
+        assertEquals("a hand-edited row keeps its own confidence", 0.99f, chen.confidence, 0.0001f)
+        assertTrue("the row is still the reader's", chen.isUserCustomized)
+    }
+
+    @Test
+    fun `an untouched row takes the fresh confidence and count`() = runBlocking {
+        val store = FakeStore(
+            mutableListOf(
+                BookCharacterEntity(
+                    id = 1L,
+                    bookId = 1L,
+                    canonicalName = "Chaos",
+                    isUserCustomized = false,
+                    confidence = 0.97f,
+                    mentionCount = 900
+                )
+            ),
+            oldScripts()
+        )
+        val tx = FakeTransaction(store)
+
+        WholeBookCommit.commit(
+            transactional = { block -> tx.run(block) },
+            store = store,
+            bookId = 1L,
+            results = listOf(WholeBookCommit.ChapterResult(0, "new-hash", "[]")),
+            readableChapters = setOf(0, 1),
+            clearScriptChapters = setOf(1),
+            reconciliation = reconciliation(
+                CharacterProfile("Chaos", gender = Gender.MALE, confidence = 0.7f, mentionCount = 3)
+            ),
+            availableLocalVoices = emptyList(),
+            localeTag = "en-IN",
+            record = record()
+        )
+
+        val chaos = store.characters.single()
+        assertEquals(3, chaos.mentionCount)
+        assertEquals(0.7f, chaos.confidence, 0.0001f)
+    }
+
+    @Test
     fun `a file write that fails inside the save rolls the rows back too`() = runBlocking {
         val store = FakeStore(oldCast(), oldScripts())
         val tx = FakeTransaction(store)

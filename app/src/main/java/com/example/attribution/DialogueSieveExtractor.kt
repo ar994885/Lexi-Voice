@@ -160,7 +160,10 @@ internal class DialogueSieveExtractor {
                 if (chosen != null) {
                     q.tagAnchorPosition = if (postMatch != null) qEnd else qStart
                     if (chosen.speakerName != null) {
-                        val canon = collector.registerName(chosen.speakerName, text)
+                        // The name is already in the evidence table: it was counted when the
+                        // paragraph was scanned. What the tag adds is proof this name speaks, and
+                        // counting it as another mention made one occurrence read as three.
+                        val canon = collector.recordSpeechEvidence(chosen.speakerName, text)
                         q.speaker = aliasLookupProvider()[NameLexicon.key(canon)] ?: canon
                         q.confidence = 1.0f
                         q.method = chosen.method
@@ -338,7 +341,11 @@ internal class DialogueSieveExtractor {
 
         // ---- Sieve A: vocative exclusion (hard constraint, runs before B and C) ----
         for (q in quotes) {
-            q.excludedSpeakers.addAll(extractVocativeAddressees(q.quoteText, knownNames, aliasLookup))
+            val addressees = extractVocativeAddressees(q.quoteText, knownNames, aliasLookup)
+            // Being addressed is evidence of a person, and it is the only evidence some characters
+            // ever get: named inside someone else's line and given their own line by the decoder.
+            addressees.forEach { collector.recordAddressed(it, q.quoteText) }
+            q.excludedSpeakers.addAll(addressees)
             val currentSpeaker = q.speaker
             if (currentSpeaker != null && q.method != AttributionMethod.EXPLICIT_REGEX &&
                 isSpeakerExcluded(currentSpeaker, q.excludedSpeakers, aliasLookup)
@@ -370,7 +377,8 @@ internal class DialogueSieveExtractor {
             if (isSpeakerExcluded(beat.name, q.excludedSpeakers, aliasLookup)) continue
 
             val canon = aliasLookup[NameLexicon.key(beat.name)] ?: beat.name
-            collector.registerName(canon, q.fullParagraphText)
+            // Evidence, not a mention: the paragraph scan already counted this name.
+            collector.recordSpeechEvidence(canon, q.fullParagraphText)
             if (q.speaker == null || beat.confidence > q.confidence) {
                 q.speaker = canon
                 q.confidence = beat.confidence

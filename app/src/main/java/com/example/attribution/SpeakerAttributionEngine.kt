@@ -212,6 +212,13 @@ class SpeakerAttributionEngine {
         val finalProfiles = cast.profiles
         val profileByName = finalProfiles.associateBy { NameLexicon.key(it.canonicalName) }
 
+        // The cast is the authority on who may speak. Until this ran, the two were built
+        // independently: a name the cast had just refused — a place, an adjective, a word that is
+        // never used as a person — kept every line the decoder had given it, and the exported
+        // audiobook had a voice for somebody the cast list did not contain. Anything outside the
+        // cast is narration, which is what the reader would have heard anyway.
+        silenceSpeakersOutsideTheCast(quotes, aliasLookup, finalProfiles)
+
         val segments = buildSegments(
             paragraphs = paragraphs,
             quotes = quotes,
@@ -233,6 +240,35 @@ class SpeakerAttributionEngine {
             characters = finalProfiles,
             candidates = withReviewOnlyCandidates(cast.candidates, collector.reviewOnlyCandidates())
         )
+    }
+
+    /**
+     * Turns every quote held by somebody outside [cast] back into narration.
+     *
+     * A quote keeps its text and its place in the paragraph; only the voice is withdrawn, so the
+     * sentence map and the read-along offsets are untouched. Confidence is zeroed with it: a line
+     * that is no longer attributed to a character has no attribution to be confident about.
+     */
+    private fun silenceSpeakersOutsideTheCast(
+        quotes: List<QuoteExtraction>,
+        aliasLookup: Map<String, String>,
+        cast: List<CharacterProfile>
+    ) {
+        if (quotes.isEmpty()) return
+        val allowed = HashSet<String>(cast.size * 2)
+        for (profile in cast) {
+            allowed.add(NameLexicon.key(profile.canonicalName))
+            profile.aliases.forEach { allowed.add(NameLexicon.key(it)) }
+        }
+        for (q in quotes) {
+            val speaker = q.speaker ?: continue
+            if (speaker.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) continue
+            val canon = aliasLookup[NameLexicon.key(speaker)] ?: speaker
+            if (NameLexicon.key(canon) in allowed) continue
+            q.speaker = null
+            q.confidence = 0f
+            q.method = AttributionMethod.NARRATOR
+        }
     }
 
     /**

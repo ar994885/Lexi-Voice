@@ -141,10 +141,10 @@ object CastReconciler {
                 saved != null -> saved.gender
                 else -> Gender.NEUTRAL
             }
-            val confidence = maxOf(
-                aggregate?.confidence ?: 0f,
-                saved?.confidence ?: 0f,
-                0.5f
+            val confidence = CastConfidence.of(
+                maxOf(aggregate?.confidence ?: 0f, saved?.confidence ?: 0f, 0.5f),
+                aggregate?.mentionCount ?: saved?.mentionCount ?: 0,
+                speechTagHits[key] ?: 0
             )
             val aliases = buildList {
                 aggregate?.aliases?.forEach { add(it) }
@@ -160,7 +160,11 @@ object CastReconciler {
                     aliases = aliases,
                     gender = gender,
                     confidence = confidence,
-                    mentionCount = maxOf(aggregate?.mentionCount ?: 0, saved?.mentionCount ?: 0)
+                    // The scan's own count when there is one: it is occurrences of the name in
+                    // this book, computed once. A saved count is only the fallback for a
+                    // character the scan could not read a chapter for, because an old number
+                    // may be the inflated one that a previous version wrote.
+                    mentionCount = (aggregate?.mentionCount ?: saved?.mentionCount ?: 0)
                         .coerceAtLeast(1),
                     archetype = saved?.archetype?.takeIf { it.isNotBlank() }
                         ?: aggregate?.archetype.orEmpty(),

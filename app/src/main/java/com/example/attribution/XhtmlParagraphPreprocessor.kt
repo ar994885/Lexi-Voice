@@ -59,7 +59,7 @@ object XhtmlParagraphPreprocessor {
         val nodes = mutableListOf<ParagraphNode>()
         var idx = 0
         for ((_, paraSentences) in grouped) {
-            val joined = paraSentences.joinToString(" ") { it.text }.replace(Regex("\\s+"), " ").trim()
+            val joined = cleanWhitespace(paraSentences.joinToString(" ") { it.text })
             if (joined.isEmpty()) continue
             val isBreak = isSceneBreakText(joined)
             nodes.add(ParagraphNode(index = idx++, rawText = if (isBreak) "" else joined, isSceneBreak = isBreak))
@@ -252,8 +252,17 @@ object XhtmlParagraphPreprocessor {
         return s
     }
 
+    /**
+     * Collapses whitespace and folds the characters that split one name into two.
+     *
+     * This is the single funnel every paragraph passes through, whichever parser produced it, so
+     * it is the one place where the book's text can be normalised before any name is read:
+     * zero-width characters, the non-breaking hyphen and Cyrillic or Greek lookalikes all make
+     * one character look like two, each with its own voice and half its lines. See
+     * [NameLexicon.foldForNames] for what is folded and why en and em dashes are not.
+     */
     private fun cleanWhitespace(text: String): String {
-        return text.replace('\u00A0', ' ')
+        return NameLexicon.foldForNames(text.replace('\u00A0', ' '))
             .replace(Regex("[\\t\\r\\n ]+"), " ")
             .trim()
     }

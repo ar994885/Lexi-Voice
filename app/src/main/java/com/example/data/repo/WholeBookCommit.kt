@@ -3,6 +3,7 @@ package com.example.data.repo
 import com.example.attribution.CastReconciliation
 import com.example.attribution.CastScanRecord
 import com.example.attribution.Gender
+import com.example.attribution.SavedCastUpgrade
 import com.example.data.db.BookCharacterEntity
 import com.example.data.db.ChapterSpeakerScriptEntity
 import com.example.tts.CharacterVoiceCatalog
@@ -221,8 +222,15 @@ object WholeBookCommit {
                     localEnginePackage = allocated?.enginePackage ?: existing.localEnginePackage,
                     localLocaleTag = allocated?.localeTag ?: existing.localLocaleTag,
                     pitchOffset = allocated?.pitchOffset ?: existing.pitchOffset,
-                    confidence = maxOf(existing.confidence, profile.confidence),
-                    mentionCount = maxOf(existing.mentionCount, profile.mentionCount)
+                    // The fresh analysis wins the numbers; the reader keeps the voice. Keeping
+                    // the larger of the two meant a count an earlier version inflated could never
+                    // be corrected by re-analysing the book.
+                    confidence = SavedCastUpgrade.confidence(
+                        existing.confidence,
+                        profile.confidence,
+                        existing.isUserCustomized
+                    ),
+                    mentionCount = SavedCastUpgrade.mentionCount(profile.mentionCount)
                 )
                 store.updateCharacter(updated)
                 byKey[key] = updated
