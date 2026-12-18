@@ -240,10 +240,10 @@ class FolderSyncMapImportTest {
         // The row is keyed "folder://<folderUri>", so the same folder must resolve to the
         // same parent every time or a second import would add a second row.
         val first = FolderSyncMapImport.resolve(
-            fiveVolumeMap(), root, { _, _ -> true }, { null }
+            fiveVolumeMap(), root, { _, _ -> true }, { emptyList() }
         )
         val second = FolderSyncMapImport.resolve(
-            fiveVolumeMap(), root, { _, _ -> true }, { null }
+            fiveVolumeMap(), root, { _, _ -> true }, { emptyList() }
         )
 
         assertEquals(first.folderUri, second.folderUri)
@@ -253,7 +253,7 @@ class FolderSyncMapImportTest {
     @Test
     fun `sentences survive resolution untouched`() {
         val resolution = FolderSyncMapImport.resolve(
-            fiveVolumeMap(), root, { _, _ -> true }, { null }
+            fiveVolumeMap(), root, { _, _ -> true }, { emptyList() }
         )
 
         assertEquals(3, resolution.map.chapters.first().sentences.size)
