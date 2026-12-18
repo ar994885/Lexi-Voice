@@ -12,6 +12,9 @@ import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.example.audiobook.AudiobookChapterMeta
 import com.example.audiobook.BookSyncMap
+import com.example.audiobook.AudioFileIdentity
+import com.example.audiobook.FolderSyncMapImport
+import com.example.audiobook.MapIndexConversion
 import com.example.audiobook.Mp3ChapterFileMeta
 import com.example.audiobook.SyncAlignmentSegment
 import com.example.audiobook.SyncAlignmentSerializer
@@ -156,7 +159,11 @@ class AudiobookRepository(
         isDirectPath: Boolean,
         syncMap: BookSyncMap
     ): Long = withContext(Dispatchers.IO) {
-        val flattened = SyncAlignmentSerializer.flattenToTimeline(syncMap)
+        // Same one conversion, for the maps this path reads: a folder of exported MP3s can
+        // carry a volume-relative map just as a hand-placed one can.
+        val flattened = SyncAlignmentSerializer.flattenToTimeline(
+            MapIndexConversion.toBookSpace(syncMap)
+        )
         val folderKey = "folder://$folderUri"
 
         val syncFile = if (flattened.segments.isNotEmpty()) {
@@ -221,6 +228,384 @@ class AudiobookRepository(
         audiobookDao.upsertAudiobookPreservingProgress(entity)
     }
 
+
+    /** What [importFolderWithSyncMap] did, so the caller reports it instead of guessing. */
+    sealed interface FolderImportResult {
+        data class Imported(
+            val audiobookId: Long,
+            val chapterCount: Int,
+            val chapterFileCount: Int,
+            val repairedPaths: Int,
+            val leftoverRows: Int
+        ) : FolderImportResult
+
+        /** Nothing was written: the map names audio this device does not have. */
+        data class MissingAudio(val missing: List<String>) : FolderImportResult
+
+        /**
+         * More than one file in the folder carries a name the map asks for. Binding to the
+         * first one plays the wrong volume, so the user is asked to make the names unique.
+         */
+        data class AmbiguousAudio(val names: List<String>) : FolderImportResult
+
+        data class Unreadable(val reason: String) : FolderImportResult
+
+        /** Nothing was written: the caller has to ask which library book this belongs to. */
+        data class NeedsEpubChoice(
+            val mapTitle: String,
+            val mapEpubKey: String?,
+            val candidates: List<EpubCandidate>
+        ) : FolderImportResult
+    }
+
+    data class EpubCandidate(
+        val fileKey: String,
+        val isDirectPath: Boolean,
+        val title: String,
+        val author: String
+    )
+
+    /**
+     * Imports a folder that already holds a `sync_map.json` as ONE linked folder audiobook.
+     *
+     * The app could only ever build a linked audiobook from its own exports, so an audiobook
+     * made elsewhere — five `.m4b` plus a map plus the matching EPUB — had no way in: the scan
+     * made one unlinked row per file, and no path read a hand-placed map for playback.
+     *
+     * Nothing is written unless every chapter's audio is on this device. A map whose paths are
+     * dead because the folder moved is repaired by file name where it can be, and reported
+     * where it cannot — a half-linked row that plays silence is the bug this avoids.
+     *
+     * @param mapLocation where the map itself was read from, so the player can open it directly.
+     * @param chosenEpubKey the book the user picked when the map's own key matched nothing here.
+     */
+    suspend fun importFolderWithSyncMap(
+        folderUri: String,
+        isDirectPath: Boolean,
+        mapText: String,
+        mapLocation: String,
+        chosenEpubKey: String? = null,
+        chosenEpubIsDirect: Boolean = false
+    ): FolderImportResult = withContext(Dispatchers.IO) {
+        val map = SyncAlignmentSerializer.decodeBookSyncMap(mapText)
+            ?: return@withContext FolderImportResult.Unreadable("sync_map.json could not be read")
+
+        val resolution = FolderSyncMapImport.resolve(
+            map = map,
+            fallbackFolderUri = folderUri,
+            exists = { uri, direct -> audioFileExists(uri, direct) },
+            findByFileName = { name -> findAudioFileInFolder(folderUri, isDirectPath, name) }
+        )
+        if (resolution.ambiguousNames.isNotEmpty()) {
+            return@withContext FolderImportResult.AmbiguousAudio(resolution.ambiguousNames)
+        }
+        if (!resolution.isImportable) {
+            return@withContext FolderImportResult.MissingAudio(resolution.missingPaths)
+        }
+
+        // Renumber into the book's chapter space here, once. Everything downstream — the
+        // player, the reader, the saved position — then speaks book numbers.
+        val resolvedMap = MapIndexConversion.toBookSpace(resolution.map)
+        val flattened = SyncAlignmentSerializer.flattenToTimeline(resolvedMap)
+        if (flattened.chapters.isEmpty()) {
+            return@withContext FolderImportResult.Unreadable("sync_map.json lists no chapters")
+        }
+
+        // null means "ask the user", "" means "the user said no book", anything else is
+        // the book they picked — so a refusal is never mistaken for an unanswered question.
+        val link: Pair<String, Boolean>? = when {
+            chosenEpubKey == null -> resolveEpubForMap(resolvedMap)
+                ?: return@withContext FolderImportResult.NeedsEpubChoice(
+                    mapTitle = resolvedMap.bookTitle,
+                    mapEpubKey = resolvedMap.sourceEpubKey,
+                    candidates = epubCandidatesFor(resolvedMap)
+                )
+
+            chosenEpubKey.isBlank() -> null
+            else -> chosenEpubKey to chosenEpubIsDirect
+        }
+
+        val folderKey = "folder://${resolution.folderUri}"
+        // One playlist entry per audio FILE, not per chapter: the player seeks with
+        // setMediaItems(...) index == chapter index, so 441 entries pointing at five files
+        // would build 441 media items for the same five. Chapters keep their own indices and
+        // their sentences stay absolute in the timeline, which is what read-along reads.
+        val playlistFiles = FolderSyncMapImport.playlistFilesFor(flattened.chapterFiles)
+            ?: return@withContext FolderImportResult.Unreadable(
+                "This map returns to an audio file it already left (A → B → A). One playlist " +
+                    "entry per file cannot represent that order, so nothing was imported."
+            )
+        val existing = audiobookDao.getAudiobookByUri(folderKey)
+        val entity = AudiobookEntity(
+            id = existing?.id ?: 0L,
+            fileUri = folderKey,
+            isDirectPath = resolution.folderUri.startsWith("/"),
+            title = resolvedMap.bookTitle,
+            author = resolvedMap.author,
+            narrator = resolvedMap.narrator,
+            year = resolvedMap.year,
+            genre = resolvedMap.genre,
+            coverPath = resolvedMap.coverPath?.takeIf { it.startsWith("/") && File(it).isFile }
+                ?: existing?.coverPath,
+            durationMs = flattened.totalDurationMs,
+            chapterCount = flattened.chapters.size.coerceAtLeast(1),
+            chaptersJson = SyncAlignmentSerializer.encodeChapters(flattened.chapters),
+            sourceEpubKey = link?.first,
+            sourceEpubIsDirect = link?.second ?: false,
+            syncJsonPath = syncMapPathFor(folderKey, mapLocation, isDirectPath, flattened.segments)
+                ?: existing?.syncJsonPath,
+            isFolderAudiobook = true,
+            folderUri = resolution.folderUri,
+            chapterFilesJson = SyncAlignmentSerializer.encodeChapterFiles(playlistFiles),
+            lastPositionMs = existing?.lastPositionMs ?: 0L,
+            lastPlayedAt = existing?.lastPlayedAt ?: 0L,
+            addedAt = existing?.addedAt ?: System.currentTimeMillis()
+        )
+        // Keyed by folder, so importing the same folder twice updates the row it made the
+        // first time instead of adding a second one beside it.
+        val id = audiobookDao.upsertAudiobookPreservingProgress(entity)
+        // The shared upsert reads a null as "keep what was there", which is right for every
+        // other caller and wrong for this one: "Import without a book" is an instruction to
+        // unlink, not a blank field. Clearing is done here so nothing else changes behaviour.
+        if (link == null) {
+            audiobookDao.clearSourceEpubLink(id)
+            if (entity.syncJsonPath.isNullOrBlank()) audiobookDao.clearSyncJsonPath(id)
+        }
+        // Standalone rows for the same audio may already exist from the folder scan. They are
+        // NOT deleted: an unlinked entry at 0:00 is indistinguishable from a manual import or
+        // a book played and reset to the start, so the count is reported and the user decides.
+        val leftoverRows = singleFileRowsFor(playlistFiles.map { it.fileUri }, keepId = id)
+        FolderImportResult.Imported(
+            audiobookId = id,
+            chapterCount = flattened.chapters.size,
+            chapterFileCount = playlistFiles.size,
+            repairedPaths = resolution.repairedPaths,
+            leftoverRows = leftoverRows
+        )
+    }
+
+    /**
+     * How many standalone rows describe audio this import now covers.
+     *
+     * Counted, not cleared. The only thing that could justify deleting one is proof that the
+     * scan created it and nobody touched it, and the row carries no such proof: an unlinked
+     * entry sitting at 0:00 is equally what a manual import looks like, and equally what a
+     * book looks like after the user dragged it back to the start. Deleting on that guess
+     * costs a library entry and a place in a book to save a tap.
+     */
+    private suspend fun singleFileRowsFor(fileUris: List<String>, keepId: Long): Int {
+        if (fileUris.isEmpty()) return 0
+        val wanted = fileUris.mapNotNull { resolveAudioIdentity(it) }.toSet()
+        if (wanted.isEmpty()) return 0
+        return runCatching { audiobookDao.getAllAudiobooksOnce() }
+            .getOrDefault(emptyList())
+            .count { row ->
+                row.id != keepId && !row.isFolderAudiobook &&
+                    // A row whose identity cannot be resolved is not counted either way: it
+                    // stays in the library and the dialog does not claim it is a duplicate.
+                    resolveAudioIdentity(row.fileUri)?.let { it in wanted } == true
+            }
+    }
+
+    /**
+     * The audio files an existing folder audiobook already plays.
+     *
+     * Read once per directory — and again after a folder audiobook is registered — rather than
+     * per file: decoding a 441-chapter playlist once per file would make the scan quadratic.
+     */
+    private suspend fun folderAudiobookFileKeys(): Set<String> {
+        val groups = runCatching { audiobookDao.getAllAudiobooksOnce() }
+            .getOrDefault(emptyList())
+            .filter { it.isFolderAudiobook }
+        if (groups.isEmpty()) return emptySet()
+        val keys = HashSet<String>()
+        for (group in groups) {
+            SyncAlignmentSerializer.decodeChapterFiles(group.chapterFilesJson)
+                .forEach { file -> resolveAudioIdentity(file.fileUri)?.let { keys += it } }
+        }
+        return keys
+    }
+
+    /**
+     * The identity of a stored row's audio, asking MediaStore when the uri is only an id.
+     *
+     * A row written by the MediaStore scan stores `content://media/external/audio/media/1234`,
+     * which names no path, so comparing it as a string skipped it and the leftover count came
+     * out short. Reading the row's own metadata is what makes it countable.
+     *
+     * Returns null when the answer cannot be established — before Android 10 the volume and
+     * relative path are not exposed — and a null is never matched against anything.
+     */
+    private fun resolveAudioIdentity(fileUri: String): String? {
+        AudioFileIdentity.of(fileUri)?.let { return it }
+        if (!fileUri.startsWith("content://")) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            val columns = arrayOf(
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.VOLUME_NAME
+            )
+            context.contentResolver.query(Uri.parse(fileUri), columns, null, null, null)
+                ?.use { cursor ->
+                    if (!cursor.moveToFirst()) return@use null
+                    val name = cursor.getString(0)
+                    val relative = cursor.getString(1)
+                    val volume = cursor.getString(2)
+                    AudioFileIdentity.fromMediaStore(volume, relative, name.orEmpty())
+                }
+        }.getOrNull()
+    }
+
+    /**
+     * True when a folder audiobook already plays [fileUri], whichever route named it.
+     *
+     * A file this device cannot identify counts as not covered: a wrong "covered" would leave
+     * audio unreachable, and the fallback is the old behaviour of one row per file.
+     */
+    private fun isCoveredByGroup(fileUri: String, coveredKeys: Set<String>): Boolean {
+        val identity = resolveAudioIdentity(fileUri) ?: return false
+        return identity in coveredKeys
+    }
+
+    /**
+     * The book this map belongs to on THIS device, or null when the answer is not certain.
+     *
+     * Exact key first (the map may have been made here), then the file name, then a single
+     * unambiguous title match. Two books with the same title are left for the user to pick.
+     */
+    private suspend fun resolveEpubForMap(map: BookSyncMap): Pair<String, Boolean>? {
+        val library = libraryRepository ?: return null
+        val key = map.sourceEpubKey?.takeIf { it.isNotBlank() }
+        if (key != null) {
+            // Exact key first: the map may have been made on this device.
+            library.getBookByFileKey(key)?.let { return it.fileKey to it.isDirectPath }
+            // Then the file name, but only when exactly one book carries it. The single-row
+            // lookup this used to call answers "most recently opened", which silently binds
+            // the map to one edition of two.
+            val name = runCatching { Uri.decode(key.substringAfterLast('/')) }.getOrDefault("")
+            if (name.isNotBlank()) {
+                val byName = library.getBooksByFileKeyEndingWith(name)
+                if (byName.size == 1) return byName.first().fileKey to byName.first().isDirectPath
+                if (byName.size > 1) return null
+            }
+        }
+        val wanted = normalisedTitle(map.bookTitle)
+        if (wanted.isBlank()) return null
+        val matches = runCatching {
+            library.observeLibraryBooks("", null, com.example.data.db.LibrarySortOption.RECENT).first()
+        }.getOrDefault(emptyList()).filter { normalisedTitle(it.title) == wanted }
+        return if (matches.size == 1) matches.first().fileKey to matches.first().isDirectPath else null
+    }
+
+    /**
+     * Books the user can pick from when the map cannot be linked on its own: title matches
+     * first, the whole library after that, capped so the dialog stays usable.
+     */
+    private suspend fun epubCandidatesFor(map: BookSyncMap): List<EpubCandidate> {
+        val library = libraryRepository ?: return emptyList()
+        val all = runCatching {
+            library.observeLibraryBooks("", null, com.example.data.db.LibrarySortOption.RECENT).first()
+        }.getOrDefault(emptyList())
+        val wantedTitle = normalisedTitle(map.bookTitle)
+        val wantedName = normalisedTitle(
+            map.sourceEpubKey?.substringAfterLast('/')?.substringBeforeLast('.') ?: ""
+        )
+        val matching = all.filter { book ->
+            (wantedTitle.isNotBlank() && normalisedTitle(book.title) == wantedTitle) ||
+                (wantedName.isNotBlank() && normalisedTitle(book.title) == wantedName)
+        }
+        return (matching.ifEmpty { all }).take(MAX_EPUB_CANDIDATES).map {
+            EpubCandidate(
+                fileKey = it.fileKey,
+                isDirectPath = it.isDirectPath,
+                title = it.title,
+                author = it.author
+            )
+        }
+    }
+
+    private fun normalisedTitle(raw: String): String =
+        raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+
+    private fun audioFileExists(uri: String, isDirectPath: Boolean): Boolean = runCatching {
+        if (isDirectPath || uri.startsWith("/")) {
+            File(uri).isFile
+        } else {
+            DocumentFile.fromSingleUri(context, Uri.parse(uri))?.isFile == true
+        }
+    }.getOrDefault(false)
+
+    /**
+     * Looks for one chapter's audio by name inside the imported folder.
+     *
+     * Depth-capped on purpose: this runs on a user-initiated import, not in a scan loop,
+     * and a whole-card walk would stall the import on a large library.
+     */
+    private fun findAudioFileInFolder(
+        folderUri: String,
+        isDirectPath: Boolean,
+        fileName: String
+    ): List<String> {
+        if (isDirectPath || folderUri.startsWith("/")) {
+            val root = File(folderUri)
+            if (!root.isDirectory) return emptyList()
+            return findFilesByName(root, fileName, 0)
+        }
+        val tree = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) }
+            .getOrNull() ?: return emptyList()
+        return findDocumentsByName(tree, fileName, 0)
+    }
+
+    private fun findFilesByName(dir: File, fileName: String, depth: Int): List<String> {
+        if (depth > MAX_AUDIO_SEARCH_DEPTH) return emptyList()
+        val children = dir.listFiles() ?: return emptyList()
+        val found = mutableListOf<String>()
+        children.filter { it.isFile && it.name.equals(fileName, ignoreCase = true) }
+            .forEach { found += it.absolutePath }
+        for (child in children) {
+            if (child.isDirectory && !child.name.startsWith(".")) {
+                found += findFilesByName(child, fileName, depth + 1)
+            }
+        }
+        return found
+    }
+
+    private fun findDocumentsByName(dir: DocumentFile, fileName: String, depth: Int): List<String> {
+        if (depth > MAX_AUDIO_SEARCH_DEPTH) return emptyList()
+        val found = mutableListOf<String>()
+        runCatching { dir.findFile(fileName) }.getOrNull()?.takeIf { it.isFile }
+            ?.let { found += it.uri.toString() }
+        for (child in runCatching { dir.listFiles() }.getOrDefault(emptyArray())) {
+            if (child.isDirectory) {
+                found += findDocumentsByName(child, fileName, depth + 1)
+            }
+        }
+        return found
+    }
+
+    /**
+     * Where the player should read the sentences from.
+     *
+     * A real map file at a real path is used as it is. A `content://` map cannot be opened
+     * with `File`, so its segments are flattened into the app's own directory instead —
+     * the same thing [registerExportedMp3Folder] does for its exports.
+     */
+    private fun syncMapPathFor(
+        folderKey: String,
+        mapLocation: String,
+        isDirectPath: Boolean,
+        segments: List<SyncAlignmentSegment>
+    ): String? {
+        if (isDirectPath && mapLocation.startsWith("/") && File(mapLocation).isFile) {
+            return mapLocation
+        }
+        if (segments.isEmpty()) return null
+        val dir = File(context.filesDir, "sync").apply { mkdirs() }
+        val target = File(dir, "${sha256(folderKey)}.json")
+        SyncAlignmentSerializer.saveSegments(target, segments)
+        return target.absolutePath
+    }
 
     suspend fun importM4bUri(uri: Uri): AudiobookEntity? = withContext(Dispatchers.IO) {
         val key = uri.toString()
@@ -325,6 +710,12 @@ class AudiobookRepository(
                 if (!item.isFolderAudiobook) continue
                 if (!isUnderMusicDirectory(item.folderUri ?: item.fileUri)) continue
                 if (matchesAny(item.fileUri.removePrefix("folder://"), deliberate)) continue
+                // A group that carries its own map, a book link or a saved position is a
+                // decision, not scan debris — the import button is not a watched folder, so
+                // without this an imported book under Music/ vanished on the next refresh.
+                if (!item.syncJsonPath.isNullOrBlank()) continue
+                if (!item.sourceEpubKey.isNullOrBlank()) continue
+                if (item.lastPositionMs > 0L) continue
                 audiobookDao.deleteAudiobook(item.id)
             }
         }
@@ -366,7 +757,13 @@ class AudiobookRepository(
                 .thenByDescending { it.lastPlayedAt }
                 .thenBy { it.id }
         ).first()
-        forEach { if (it.id != keep.id) audiobookDao.deleteAudiobook(it.id) }
+        forEach { row ->
+            if (row.id == keep.id) return@forEach
+            // An entry that is linked to a book, or that has a saved position, is somebody's
+            // book: it is not a duplicate to be cleaned up, however it got here.
+            if (!row.sourceEpubKey.isNullOrBlank() || row.lastPositionMs > 0L) return@forEach
+            audiobookDao.deleteAudiobook(row.id)
+        }
     }
 
 
@@ -391,7 +788,11 @@ class AudiobookRepository(
         val uri: Uri,
         val displayName: String,
         val sizeBytes: Long,
-        val fromAudioCollection: Boolean
+        val fromAudioCollection: Boolean,
+        /** MediaStore's volume for the file, `external_primary` or the card's id. */
+        val volumeName: String? = null,
+        /** Directory inside that volume, with a trailing slash. */
+        val relativePath: String? = null
     )
 
     private suspend fun scanMediaStoreForAudiobooks(discoveredFolderKeys: MutableSet<String>) {
@@ -408,9 +809,26 @@ class AudiobookRepository(
         // (…/audio/media/<id> and …/file/<id>). Keying on the URI string therefore
         // produced two audiobook rows for every file, so group by name+size and
         // treat each group as a single file.
-        val byFile = candidates.groupBy {
-            "${it.displayName.lowercase(Locale.ROOT)}|${it.sizeBytes}"
+        // Grouped by file identity, not by name and size. Two different `Vol 1.m4b` files of
+        // the same size are two books, and grouping them together let the stray-row cleanup
+        // below delete one file's library entry as the other file's duplicate. An unknown
+        // identity falls back to the uri, so it never groups with anything.
+        val byFile = candidates.groupBy { candidate ->
+            AudioFileIdentity.groupingKey(
+                identity = AudioFileIdentity.fromMediaStore(
+                    volumeName = candidate.volumeName,
+                    relativePath = candidate.relativePath,
+                    displayName = candidate.displayName
+                ),
+                uri = candidate.uri.toString()
+            )
         }
+
+        // A file a folder audiobook already plays is not also a book of its own, or every
+        // refresh would put the split entries back after the user imported the folder once.
+        // Compared by file identity, not by uri string: MediaStore names this file differently
+        // from the folder picker, and the strings never match even for the same bytes.
+        val mediaStoreCoveredFiles = folderAudiobookFileKeys()
 
         for (group in byFile.values) {
             // Prefer the audio collection: it yields the proper audio content URI.
@@ -419,26 +837,38 @@ class AudiobookRepository(
             val lower = displayName.lowercase(Locale.ROOT)
             val key = preferred.uri.toString()
 
-            // Remove rows the other collection's URI created for this same file.
-            for (other in group) {
-                if (other.uri == preferred.uri) continue
-                val stray = audiobookDao.getAudiobookByUri(other.uri.toString()) ?: continue
-                if (!stray.isFolderAudiobook) audiobookDao.deleteAudiobook(stray.id)
-            }
-
+            // The other collection's row for this same file is NOT removed. Same audio is not
+            // the same library entry: that row may be the only one carrying the EPUB link or
+            // the place the user stopped listening, and identity matching exists to stop new
+            // duplicates being made, not to choose which of two entries survives.
             val existing = audiobookDao.getAudiobookByUri(key)
 
             // Only .m4b is a genuinely single-file audiobook. An .mp3 is chapter
             // material owned by the folder scan, which registers the containing
             // folder as one audiobook with chapters.
             if (!lower.endsWith(".m4b")) {
-                if (existing != null && !existing.isFolderAudiobook) {
+                // An .mp3 is chapter material owned by the folder scan. A standalone row for
+                // it is only cleared when nobody has claimed it: a linked or played entry is
+                // somebody's book, and losing it costs their link and their place.
+                val claimed = existing != null && (
+                    !existing.sourceEpubKey.isNullOrBlank() || existing.lastPositionMs > 0L
+                    )
+                if (existing != null && !existing.isFolderAudiobook && !claimed) {
                     audiobookDao.deleteAudiobook(existing.id)
                 }
                 continue
             }
 
-            if (existing != null) continue
+            val identity = AudioFileIdentity.fromMediaStore(
+                volumeName = preferred.volumeName,
+                relativePath = preferred.relativePath,
+                displayName = displayName
+            )
+            val createRow = FolderSyncMapImport.shouldCreateStandaloneRow(
+                hasRowForFile = existing != null,
+                coveredByGroup = identity != null && identity in mediaStoreCoveredFiles
+            )
+            if (!createRow) continue
 
             val entity = mediaStoreM4bEntity(preferred.uri, displayName, key) ?: continue
             audiobookDao.upsertAudiobookPreservingProgress(entity)
@@ -457,7 +887,8 @@ class AudiobookRepository(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.DISPLAY_NAME,
                 MediaStore.MediaColumns.SIZE,
-                MediaStore.MediaColumns.RELATIVE_PATH
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.VOLUME_NAME
             )
         } else {
             arrayOf(
@@ -478,6 +909,7 @@ class AudiobookRepository(
                     val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                     val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    val volIdx = cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
                     while (cursor.moveToNext()) {
                         val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
                         val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
@@ -498,7 +930,9 @@ class AudiobookRepository(
                                 uri = ContentUris.withAppendedId(collection, id),
                                 displayName = name,
                                 sizeBytes = size,
-                                fromAudioCollection = fromAudioCollection
+                                fromAudioCollection = fromAudioCollection,
+                                volumeName = if (volIdx >= 0) cursor.getString(volIdx) else null,
+                                relativePath = if (relIdx >= 0) cursor.getString(relIdx) else null
                             )
                         )
                     }
@@ -570,6 +1004,9 @@ class AudiobookRepository(
 
             val mp3Files = mutableListOf<File>()
             val syncMapFiles = mutableListOf<File>()
+            // Files a folder audiobook already plays. Recomputed after a folder is registered
+            // below, so a refresh cannot re-split one book into a row per file.
+            var coveredByGroups = folderAudiobookFileKeys()
 
             for (child in children) {
                 if (child.isDirectory) {
@@ -577,7 +1014,11 @@ class AudiobookRepository(
                 } else if (child.isFile) {
                     when {
                         child.name.endsWith(".m4b", ignoreCase = true) -> {
-                            if (audiobookDao.getAudiobookByUri(child.absolutePath) == null) {
+                            val createRow = FolderSyncMapImport.shouldCreateStandaloneRow(
+                                hasRowForFile = audiobookDao.getAudiobookByUri(child.absolutePath) != null,
+                                coveredByGroup = isCoveredByGroup(child.absolutePath, coveredByGroups)
+                            )
+                            if (createRow) {
                                 val parsed = inspectM4bFromFile(child, child.nameWithoutExtension, child.absolutePath)
                                 audiobookDao.upsertAudiobook(
                                     AudiobookEntity(
@@ -627,6 +1068,7 @@ class AudiobookRepository(
                     isDirectPath = true,
                     syncMap = syncMap
                 )
+                coveredByGroups = folderAudiobookFileKeys()
             }
         }
     }
@@ -651,6 +1093,9 @@ class AudiobookRepository(
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
 
             val mp3Docs = mutableListOf<Triple<String, String, Uri>>()
+            // Same rule as the direct-path scan: a file a folder audiobook already plays does
+            // not get a standalone row of its own.
+            var coveredByGroups = folderAudiobookFileKeys()
             val syncMapUris = mutableListOf<Uri>()
 
             runCatching {
@@ -668,7 +1113,11 @@ class AudiobookRepository(
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cid)
                             when {
                                 name.endsWith(".m4b", ignoreCase = true) -> {
-                                    if (audiobookDao.getAudiobookByUri(docUri.toString()) == null) {
+                                    val createRow = FolderSyncMapImport.shouldCreateStandaloneRow(
+                                        hasRowForFile = audiobookDao.getAudiobookByUri(docUri.toString()) != null,
+                                        coveredByGroup = isCoveredByGroup(docUri.toString(), coveredByGroups)
+                                    )
+                                    if (createRow) {
                                         importM4bUri(docUri)
                                     }
                                 }
@@ -717,6 +1166,7 @@ class AudiobookRepository(
                     isDirectPath = false,
                     syncMap = syncMap
                 )
+                coveredByGroups = folderAudiobookFileKeys()
             }
         }
     }
@@ -762,6 +1212,10 @@ class AudiobookRepository(
             coverPath = detectedCoverPath,
             sourceEpubKey = existingSync?.sourceEpubKey,
             sourceEpubIsDirect = existingSync?.sourceEpubIsDirect ?: false,
+            // Rebuilding the chapter list must not drop the map's numbering: without these
+            // the folder reads as whole-book and the position goes back to the wrong chapter.
+            chapterOffset = existingSync?.chapterOffset ?: 0,
+            sentenceOffset = existingSync?.sentenceOffset ?: 0,
             chapters = chapterEntries
         )
     }
@@ -811,6 +1265,10 @@ class AudiobookRepository(
             coverPath = detectedCoverPath,
             sourceEpubKey = existingSync?.sourceEpubKey,
             sourceEpubIsDirect = existingSync?.sourceEpubIsDirect ?: false,
+            // Rebuilding the chapter list must not drop the map's numbering: without these
+            // the folder reads as whole-book and the position goes back to the wrong chapter.
+            chapterOffset = existingSync?.chapterOffset ?: 0,
+            sentenceOffset = existingSync?.sentenceOffset ?: 0,
             chapters = chapterEntries
         )
     }
@@ -1357,6 +1815,15 @@ class AudiobookRepository(
 
         /** The name the app reads; a consolidated merge is written under this. */
         const val SYNC_MAP_FILE_NAME = "sync_map.json"
+
+        /**
+         * How deep the import looks for a chapter's audio by file name. Deep enough for a
+         * `Volume 1/…` layout, shallow enough that a whole SD card is never walked.
+         */
+        const val MAX_AUDIO_SEARCH_DEPTH = 4
+
+        /** How many books the "which EPUB is this?" dialog offers at most. */
+        const val MAX_EPUB_CANDIDATES = 25
     }
 
 }

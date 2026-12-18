@@ -62,6 +62,16 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE fileKey LIKE '%' || :fileName ORDER BY lastOpenedAt DESC LIMIT 1")
     suspend fun getBookByFileKeyEndingWith(fileName: String): BookEntity?
 
+    /**
+     * Every book whose key ends with this file name, newest first.
+     *
+     * The single-row query above answers "which one did the user open last", which is the
+     * wrong answer when two editions of the same file name are in the library: importing a
+     * map would silently attach to whichever was opened more recently.
+     */
+    @Query("SELECT * FROM books WHERE fileKey LIKE '%' || :fileName ORDER BY lastOpenedAt DESC")
+    suspend fun getBooksByFileKeyEndingWith(fileName: String): List<BookEntity>
+
     @Query("SELECT * FROM books WHERE folderKey = :folderKey")
     suspend fun getBooksForFolder(folderKey: String): List<BookEntity>
 
@@ -440,6 +450,13 @@ interface AudiobookDao {
      */
     @Query("UPDATE audiobooks SET sourceEpubKey = NULL, sourceEpubIsDirect = 0 WHERE id = :id")
     suspend fun clearSourceEpubLink(id: Long)
+
+    /**
+     * Drops the flattened timeline path, so the player stops reading sentence timings that
+     * belong to a map this audiobook no longer has.
+     */
+    @Query("UPDATE audiobooks SET syncJsonPath = NULL WHERE id = :id")
+    suspend fun clearSyncJsonPath(id: Long)
 
     @Query("DELETE FROM audiobooks WHERE id = :id")
     suspend fun deleteAudiobook(id: Long)

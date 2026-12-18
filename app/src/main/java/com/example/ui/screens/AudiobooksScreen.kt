@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,8 +33,10 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -62,6 +66,7 @@ import com.example.LexiVoiceApplication
 import com.example.audiobook.M4bPlayerStateHolder
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
+import com.example.data.repo.AudiobookRepository
 import com.example.export.M4bCompileProgressState
 import com.example.export.M4bCompileService
 import com.example.export.M4bCompileStateHolder
@@ -102,6 +107,7 @@ fun AudiobooksScreen(
     val app = context.applicationContext as LexiVoiceApplication
     val audiobooks by viewModel.audiobooks.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+    val folderImport by viewModel.folderImport.collectAsStateWithLifecycle()
     val activePlayback by M4bPlayerStateHolder.state.collectAsStateWithLifecycle()
     val compileState by M4bCompileStateHolder.state.collectAsStateWithLifecycle()
     val savedFolders by app.preferencesRepository.savedExportFolders.collectAsStateWithLifecycle(emptyList())
@@ -117,6 +123,17 @@ fun AudiobooksScreen(
             viewModel.importM4bUri(uri) { id ->
                 onOpenPlayer(id)
             }
+        }
+    }
+
+    // A folder that already holds a sync_map.json plus the audio it names: the map decides
+    // the chapters, the folder decides where the files are. Nothing is written unless every
+    // path in the map resolves, so a moved folder fails loudly instead of playing silence.
+    val openSyncFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importFolderWithSyncMap(uri)
         }
     }
 
@@ -168,6 +185,15 @@ fun AudiobooksScreen(
                     },
                     modifier = Modifier.testTag("scan_m4b_button")
                 )
+                DropdownMenuItem(
+                    text = { Text("Import folder + sync map") },
+                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    onClick = {
+                        overflowOpen = false
+                        openSyncFolderLauncher.launch(null)
+                    },
+                    modifier = Modifier.testTag("import_sync_folder_button")
+                )
                 ListenSort.entries.forEach { option ->
                     DropdownMenuItem(
                         text = { Text(if (option == sort) "✓ ${option.label}" else option.label) },
@@ -188,6 +214,15 @@ fun AudiobooksScreen(
         ) {
             if (isScanning) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            folderImport?.let { state ->
+                FolderImportDialog(
+                    state = state,
+                    onDismiss = { viewModel.dismissFolderImport() },
+                    onChoose = { candidate -> viewModel.chooseEpubForFolderImport(candidate) },
+                    onOpenPlayer = onOpenPlayer
+                )
             }
 
             if (compileState.isRunning || compileState.isCompleted ||
@@ -739,6 +774,102 @@ private fun ListenEmptyState(
                 Text("Import an .M4B file")
             }
         }
+    }
+}
+
+/**
+ * The one dialog the folder import needs: it is working, it refused the folder, it linked,
+ * or it cannot tell which book the map belongs to and must ask rather than guess.
+ */
+@Composable
+private fun FolderImportDialog(
+    state: AudiobooksViewModel.FolderImportState,
+    onDismiss: () -> Unit,
+    onChoose: (AudiobookRepository.EpubCandidate?) -> Unit,
+    onOpenPlayer: (Long) -> Unit
+) {
+    when (state) {
+        is AudiobooksViewModel.FolderImportState.Busy -> AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Importing folder") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("Checking every audio file the map names…")
+                }
+            },
+            confirmButton = { },
+            modifier = Modifier.testTag("folder_import_busy")
+        )
+
+        is AudiobooksViewModel.FolderImportState.Message -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Import") },
+            text = { Text(state.text) },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text("OK") }
+            },
+            modifier = Modifier.testTag("folder_import_message")
+        )
+
+        is AudiobooksViewModel.FolderImportState.Imported -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Imported") },
+            text = { Text(state.text) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenPlayer(state.audiobookId)
+                    }
+                ) { Text("Open") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("Later") }
+            },
+            modifier = Modifier.testTag("folder_import_done")
+        )
+
+        is AudiobooksViewModel.FolderImportState.ChooseBook -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Which book is this?") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "The map's EPUB is not on this device, so read-along has nothing " +
+                            "to link to yet. Pick the book it belongs to."
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    state.candidates.forEach { candidate ->
+                        TextButton(
+                            onClick = { onChoose(candidate) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${candidate.title} — ${candidate.author}",
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Start,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onChoose(null) }) {
+                    Text("Import without a book")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            },
+            modifier = Modifier.testTag("folder_import_choose_book")
+        )
     }
 }
 

@@ -78,6 +78,22 @@ data class BookSyncMap(
     val coverPath: String? = null,
     val sourceEpubKey: String? = null,
     val sourceEpubIsDirect: Boolean = false,
+    /**
+     * The book chapter that this map's chapter 0 is. Absent in every map written before this
+     * existed, which means 0 — a map recorded against the whole book, or against one volume
+     * whose own EPUB started at 0 and is being played on its own.
+     *
+     * Set it when the map is volume-relative and the book is the whole novel, so the reading
+     * position written during playback lands on the chapter the user is actually hearing.
+     * See [MapIndexConversion].
+     */
+    val chapterOffset: Int = 0,
+    /**
+     * The book sentence that this map's first chapter starts at. Only for the case where one
+     * chapter is split across two volumes, so the later volume's map begins part-way through
+     * it. Applies to chapter 0 only.
+     */
+    val sentenceOffset: Int = 0,
     val chapters: List<SyncMapChapterEntry> = emptyList()
 )
 
@@ -184,6 +200,10 @@ object SyncAlignmentSerializer {
             put("coverPath", map.coverPath ?: JSONObject.NULL)
             put("sourceEpubKey", map.sourceEpubKey ?: JSONObject.NULL)
             put("sourceEpubIsDirect", map.sourceEpubIsDirect)
+            // Written only when it says something: a whole-book map keeps the file it always
+            // had, so nothing that reads these files sees a new key for no reason.
+            if (map.chapterOffset != 0) put("chapterOffset", map.chapterOffset)
+            if (map.sentenceOffset != 0) put("sentenceOffset", map.sentenceOffset)
             val chArr = JSONArray()
             map.chapters.sortedBy { it.chapterIndex }.forEach { ch ->
                 chArr.put(
@@ -292,6 +312,10 @@ object SyncAlignmentSerializer {
                 coverPath = root.optString("coverPath", "").takeIf { it.isNotBlank() && it != "null" },
                 sourceEpubKey = root.optString("sourceEpubKey", "").takeIf { it.isNotBlank() && it != "null" },
                 sourceEpubIsDirect = root.optBoolean("sourceEpubIsDirect", false),
+                // Additive and optional: an older map has neither key and means 0, and an
+                // older build ignores them because this codec reads fields explicitly.
+                chapterOffset = root.optInt("chapterOffset", 0),
+                sentenceOffset = root.optInt("sentenceOffset", 0),
                 chapters = chapters
             )
         }.getOrNull()
@@ -322,6 +346,9 @@ object SyncAlignmentSerializer {
             coverPath = coverPath ?: existing?.coverPath,
             sourceEpubKey = sourceEpubKey ?: existing?.sourceEpubKey,
             sourceEpubIsDirect = if (sourceEpubKey != null) sourceEpubIsDirect else (existing?.sourceEpubIsDirect ?: false),
+            // A chapter added to an existing map joins the numbering that map already uses.
+            chapterOffset = existing?.chapterOffset ?: 0,
+            sentenceOffset = existing?.sentenceOffset ?: 0,
             chapters = mergedChapters
         )
     }
