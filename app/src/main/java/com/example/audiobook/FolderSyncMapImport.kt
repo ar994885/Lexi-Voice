@@ -132,6 +132,18 @@ object FolderSyncMapImport {
     }
 
     /**
+     * The timing file an import should end up with, or null for none.
+     *
+     * A map with no sentence timings must leave the audiobook with no timing file. The shared
+     * upsert reads a null as "keep the old value", which is right for a field the caller did
+     * not touch and wrong here: keeping the previous map's timings points the reader at
+     * sentence times for audio that has been replaced. So the answer is computed from this
+     * import alone and written explicitly, whether it is a path or a clear.
+     */
+    fun syncPathAfterImport(hasSentences: Boolean, resolvedPath: String?): String? =
+        if (hasSentences) resolvedPath else null
+
+    /**
      * Whether the scan should create a standalone row for one audio file.
      *
      * Two reasons not to: the file already has a row, or a folder audiobook already plays it.

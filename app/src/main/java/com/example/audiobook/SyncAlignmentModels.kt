@@ -533,6 +533,33 @@ object SyncAlignmentSerializer {
     }
 
     /**
+     * The sentence whose own span contains [positionMs], or null when nothing does.
+     *
+     * [findSegmentAtPosition] deliberately answers with the nearest earlier sentence, so the
+     * subtitle box keeps showing the line that was just spoken through an intro or a gap
+     * between timed lines. That is right for display and wrong for a bookmark: it would record
+     * a sentence that has not started. Use this one where the answer is written down.
+     */
+    fun findSegmentContaining(
+        segments: List<SyncAlignmentSegment>,
+        positionMs: Long
+    ): SyncAlignmentSegment? {
+        if (segments.isEmpty()) return null
+        var low = 0
+        var high = segments.lastIndex
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val seg = segments[mid]
+            when {
+                positionMs < seg.startMs -> high = mid - 1
+                positionMs >= seg.endMs -> low = mid + 1
+                else -> return seg
+            }
+        }
+        return null
+    }
+
+    /**
      * Binary-searches the sorted alignment timeline in O(log N) for the active sentence at positionMs.
      */
     fun findSegmentAtPosition(

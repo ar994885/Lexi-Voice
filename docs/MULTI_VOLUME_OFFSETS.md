@@ -83,16 +83,39 @@ the volume and the relative path. A missing volume used to default to internal s
 missing path to that volume's root, which invented a location and could match a file nobody said
 this was.
 
-## Deferred, with the reason
+## Which volume, and when it is finished
 
-1. **Which volume is active for a book.** `BookScreen` still takes the first audiobook linked
-   to the book's `fileKey`. Picking the one whose chapter range contains the book's current
-   chapter needs the offset stored on `AudiobookEntity`, which is a Room column and a schema
-   migration — out of scope for a patch that could not be compiled here.
-2. **Per-volume finished state.** `AudiobookEntity` has `lastPositionMs` and `durationMs` but
-   no `isFinished`; a Listen badge needs the same migration as (1).
-3. **Switching volumes while another plays.** Depends on (1): there is no stored "active"
-   volume to switch between.
+Both needed a stored answer, so `AudiobookEntity` gained two columns in schema version 14
+(`MIGRATION_13_14`, two `ALTER TABLE … ADD COLUMN` with defaults, so no backfill and no
+destructive fallback):
+
+- `chapterOffset` — the book chapter this audiobook starts at. 0 for a whole-book audiobook,
+  99 for volume 2 of a novel numbered across volumes. Never written by `updateAudiobookContent`,
+  which the rescans use, so a scan that knows nothing about volumes cannot reset it.
+
+  Who writes it differs, and the difference matters:
+
+  - `importFolderWithSyncMap` writes it **always**, zero included. Re-importing a whole-book map
+    over a volume that started at 99 has to clear the 99, and a "write only if non-zero" guard
+    leaves the row claiming a volume it no longer is.
+  - `registerExportedMp3Folder` writes it only when non-zero. That path also runs from the folder
+    scan, which rebuilds the map from the files and can only carry an offset it was handed — so
+    a 0 there may mean "unknown", and writing it would wipe a real offset.
+- `isFinished` — per volume, written where the position is written
+  (`updateFinishedFromPosition`), so the badge cannot drift from the saved place.
+
+`VolumeProgressRules` holds the two decisions as pure functions:
+
+- `activeVolume(volumes, bookChapterIndex)` picks the volume whose chapter range contains the
+  chapter the book is open at, falling back to the one played most recently. `BookScreen` uses
+  it instead of `firstOrNull`, which opened volume 1 of a book sitting at chapter 103.
+- `finishedAfter(wasFinished, position, duration)` turns the flag on at the end, clears it when
+  the user rewinds more than ten seconds, and leaves it alone in between — a one-second scrub
+  at the end must not flip the badge on and off.
+
+Listen shows a **Finished** chip per volume, and opening a different volume of the book that is
+playing asks first, naming the chapter the reading position will move to and saying that the
+volume being listened to keeps its own place.
 
 ## Testing it on a device
 
@@ -129,3 +152,41 @@ Four ways the import could still lose or misplace a book, and what each now does
 - **A map that returns to an earlier file (`A → B → A`) is refused.** One range per file cannot
   represent that order — collapsing it would give A a span covering B's chapters — so the import
   fails with an explanation instead of playing it wrong.
+
+## Two more things the scan was still doing
+
+- **It collapsed rows by title and duration.** Two recordings of one novel share a title and
+  can round to the same duration, so the "keep the richest" pass could delete a different
+  edition sitting unlinked at 0:00. That pass is gone. Duplicates are prevented where rows are
+  created, by file identity; nothing removes a row the user may have imported, linked or played.
+- **A replacement map without timings kept the old timing file.** The import now decides the
+  timing file from its own map (`syncPathAfterImport`) and writes that answer explicitly, path
+  or clear, because the shared upsert reads a null as "keep the old value" — which pointed the
+  reader at sentence times for audio that had been replaced.
+
+## What an offset does not mean
+
+`chapterOffset: 0` says the audiobook's first chapter is book chapter 1. It says nothing about
+where the user is. Re-importing never resets the listening position (the row keeps
+`lastPositionMs` and `lastPlayedAt`) and never touches the book's reading position; a position
+moves only when the user moves it, or when a matched sentence is played.
+
+The corollary is that the book's place is written only from a sentence that **contains** the
+position — `startMs <= position < endMs`. Two separate traps, both fixed:
+
+- The player used to fall back to the audiobook's own chapter index when no segment covered the
+  position, which is exactly the state a map re-imported without timings leaves behind.
+- `findSegmentAtPosition` answers with the nearest *earlier* sentence, so that the subtitle box
+  keeps showing something through an intro or a gap. That answer is right for display and wrong
+  for a bookmark: it records a line that has not started. `findSegmentContaining` is the strict
+  lookup, and only the bookmark write uses it; display and audiobook resume keep the lenient one.
+
+Without a containing sentence the link and the audiobook's own progress are kept, and the
+book's place is left alone.
+
+## Importing with no library at all
+
+"Import without a book" is available even when the library holds no EPUBs. The picker used to be
+replaced by a message in that case, which left the folder impossible to add until something
+unrelated had been imported first. The audiobook still plays and still records its own position;
+only read-along has nothing to attach to until a book is linked.

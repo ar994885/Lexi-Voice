@@ -452,6 +452,25 @@ interface AudiobookDao {
     suspend fun clearSourceEpubLink(id: Long)
 
     /**
+     * The book chapter this audiobook starts at.
+     *
+     * Written by the import that knows it, never by [updateAudiobookContent]: a re-import or a
+     * folder rescan that leaves the field alone must not reset it to 0.
+     */
+    @Query("UPDATE audiobooks SET chapterOffset = :chapterOffset WHERE id = :id")
+    suspend fun updateChapterOffset(id: Long, chapterOffset: Int)
+
+    @Query("UPDATE audiobooks SET isFinished = :finished WHERE id = :id")
+    suspend fun updateAudiobookFinished(id: Long, finished: Boolean)
+
+    /** Points the player at a timing file, replacing whatever it read before. */
+    @Query("UPDATE audiobooks SET syncJsonPath = :path WHERE id = :id")
+    suspend fun updateSyncJsonPath(id: Long, path: String?)
+
+    @Query("SELECT * FROM audiobooks WHERE sourceEpubKey = :fileKey")
+    suspend fun getAudiobooksBySourceEpubKeyOnce(fileKey: String): List<AudiobookEntity>
+
+    /**
      * Drops the flattened timeline path, so the player stops reading sentence timings that
      * belong to a map this audiobook no longer has.
      */

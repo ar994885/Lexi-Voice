@@ -20,6 +20,7 @@ import com.example.audiobook.SyncAlignmentSegment
 import com.example.audiobook.SyncAlignmentSerializer
 import com.example.audiobook.SyncMapChapterEntry
 import com.example.audiobook.SyncMapMerger
+import com.example.audiobook.VolumeProgressRules
 import com.example.data.db.AudiobookDao
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.FolderDao
@@ -95,6 +96,38 @@ class AudiobookRepository(
     suspend fun getLatestAudiobookForEpub(fileKey: String): AudiobookEntity? =
         audiobookDao.getLatestAudiobookForEpub(fileKey)
 
+    /**
+     * Writes the per-volume finished flag from a position, and only when it changes.
+     *
+     * Called where progress is written, so the badge cannot drift from the saved position.
+     */
+    suspend fun updateFinishedFromPosition(id: Long, positionMs: Long, durationMs: Long) =
+        withContext(Dispatchers.IO) {
+            val row = audiobookDao.getAudiobookById(id) ?: return@withContext
+            val finished = VolumeProgressRules.finishedAfter(row.isFinished, positionMs, durationMs)
+            if (finished != row.isFinished) audiobookDao.updateAudiobookFinished(id, finished)
+        }
+
+    /** The volume of [bookKey] that holds [bookChapterIndex], for the reader to open. */
+    suspend fun activeAudiobookFor(bookKey: String, bookChapterIndex: Int): AudiobookEntity? =
+        withContext(Dispatchers.IO) {
+            val linked = runCatching { audiobookDao.getAudiobooksBySourceEpubKeyOnce(bookKey) }
+                .getOrDefault(emptyList())
+            val chosen = VolumeProgressRules.activeVolume(
+                volumes = linked.map {
+                    VolumeProgressRules.VolumeRef(
+                        id = it.id,
+                        chapterOffset = it.chapterOffset,
+                        chapterCount = it.chapterCount,
+                        lastPlayedAt = it.lastPlayedAt,
+                        isFinished = it.isFinished
+                    )
+                },
+                bookChapterIndex = bookChapterIndex
+            ) ?: return@withContext null
+            linked.firstOrNull { it.id == chosen.id }
+        }
+
     suspend fun updatePlaybackProgress(
         id: Long,
         positionMs: Long,
@@ -161,6 +194,7 @@ class AudiobookRepository(
     ): Long = withContext(Dispatchers.IO) {
         // Same one conversion, for the maps this path reads: a folder of exported MP3s can
         // carry a volume-relative map just as a hand-placed one can.
+        val bookChapterStart = syncMap.chapterOffset
         val flattened = SyncAlignmentSerializer.flattenToTimeline(
             MapIndexConversion.toBookSpace(syncMap)
         )
@@ -225,7 +259,12 @@ class AudiobookRepository(
             lastPlayedAt = existing?.lastPlayedAt ?: 0L,
             addedAt = existing?.addedAt ?: System.currentTimeMillis()
         )
-        audiobookDao.upsertAudiobookPreservingProgress(entity)
+        val id = audiobookDao.upsertAudiobookPreservingProgress(entity)
+        // Conditional on purpose: a rescan rebuilds this map from the files and only
+        // carries an offset it was given, so a 0 here may mean "unknown" rather than
+        // "starts at the beginning". The explicit import is the path that can clear it.
+        if (bookChapterStart != 0) audiobookDao.updateChapterOffset(id, bookChapterStart)
+        id
     }
 
 
@@ -303,6 +342,9 @@ class AudiobookRepository(
             return@withContext FolderImportResult.MissingAudio(resolution.missingPaths)
         }
 
+        // Where this volume starts in the book, captured before the map is renumbered: the row
+        // keeps it so the reader can open the volume the book is at.
+        val bookChapterStart = resolution.map.chapterOffset
         // Renumber into the book's chapter space here, once. Everything downstream — the
         // player, the reader, the saved position — then speaks book numbers.
         val resolvedMap = MapIndexConversion.toBookSpace(resolution.map)
@@ -326,6 +368,18 @@ class AudiobookRepository(
         }
 
         val folderKey = "folder://${resolution.folderUri}"
+        // Decided here, not inherited: a replacement map with no sentence timings must leave
+        // this audiobook with no timing file, or the reader keeps highlighting against
+        // timings that belong to a map it no longer has.
+        val newSyncPath = FolderSyncMapImport.syncPathAfterImport(
+            hasSentences = flattened.segments.isNotEmpty(),
+            resolvedPath = syncMapPathFor(
+                folderKey = folderKey,
+                mapLocation = mapLocation,
+                isDirectPath = isDirectPath,
+                segments = flattened.segments
+            )
+        )
         // One playlist entry per audio FILE, not per chapter: the player seeks with
         // setMediaItems(...) index == chapter index, so 441 entries pointing at five files
         // would build 441 media items for the same five. Chapters keep their own indices and
@@ -352,8 +406,7 @@ class AudiobookRepository(
             chaptersJson = SyncAlignmentSerializer.encodeChapters(flattened.chapters),
             sourceEpubKey = link?.first,
             sourceEpubIsDirect = link?.second ?: false,
-            syncJsonPath = syncMapPathFor(folderKey, mapLocation, isDirectPath, flattened.segments)
-                ?: existing?.syncJsonPath,
+            syncJsonPath = newSyncPath,
             isFolderAudiobook = true,
             folderUri = resolution.folderUri,
             chapterFilesJson = SyncAlignmentSerializer.encodeChapterFiles(playlistFiles),
@@ -364,12 +417,22 @@ class AudiobookRepository(
         // Keyed by folder, so importing the same folder twice updates the row it made the
         // first time instead of adding a second one beside it.
         val id = audiobookDao.upsertAudiobookPreservingProgress(entity)
+        // Written even when it is 0: re-importing a whole-book map over a volume that
+        // started at 99 must clear the 99, and the shared upsert never touches this
+        // column. Only this path knows the answer, so only this path writes it.
+        audiobookDao.updateChapterOffset(id, bookChapterStart)
         // The shared upsert reads a null as "keep what was there", which is right for every
         // other caller and wrong for this one: "Import without a book" is an instruction to
         // unlink, not a blank field. Clearing is done here so nothing else changes behaviour.
+        // The upsert keeps a null as "leave the old value", so both answers are written here
+        // explicitly — including the "no timings" one, which the upsert cannot express.
+        if (newSyncPath == null) {
+            audiobookDao.clearSyncJsonPath(id)
+        } else {
+            audiobookDao.updateSyncJsonPath(id, newSyncPath)
+        }
         if (link == null) {
             audiobookDao.clearSourceEpubLink(id)
-            if (entity.syncJsonPath.isNullOrBlank()) audiobookDao.clearSyncJsonPath(id)
         }
         // Standalone rows for the same audio may already exist from the folder scan. They are
         // NOT deleted: an unlinked entry at 0:00 is indistinguishable from a manual import or
@@ -720,52 +783,13 @@ class AudiobookRepository(
             }
         }
 
-        // Collapse rows that describe the same file. MediaStore discovery and the
-        // folder scan reach the same .m4b by different URIs, so keying rows by URI
-        // alone leaves one copy per route — and watching one directory as both
-        // Direct Path and SAF produces two more. Both routes read the embedded
-        // metadata, so title + duration identifies the file regardless of route.
-        dedupeAudiobooksDescribingTheSameFile()
+        // Nothing is collapsed here any more. This used to group rows by title and duration
+        // and delete all but the richest, which removed a different edition of the same book
+        // sitting unlinked at 0:00 — two recordings of one novel have the same title and can
+        // round to the same duration. Preventing duplicates is done where rows are created
+        // (see shouldCreateStandaloneRow), by file identity, and never by deleting a row the
+        // user may have imported, linked or played.
     }
-
-    /**
-     * Removes audiobook rows that point at the same file, keeping the richest one.
-     * Never touches the files on disk, and never merges an MP3 folder with a
-     * compiled M4B of the same book — those are genuinely different audiobooks.
-     */
-    private suspend fun dedupeAudiobooksDescribingTheSameFile() {
-        val all = runCatching { audiobookDao.observeAllAudiobooks().first() }.getOrDefault(emptyList())
-        if (all.size <= 1) return
-
-        val groups = all.groupBy {
-            // Durations from the same file can differ by a few ms depending on the
-            // reader, so bucket to 2 s rather than comparing exactly.
-            "${it.title.trim().lowercase(Locale.ROOT)}|${it.durationMs / 2000L}"
-        }
-
-        for (group in groups.values) {
-            if (group.size <= 1) continue
-            group.filter { it.isFolderAudiobook }.keepRichest()
-            group.filterNot { it.isFolderAudiobook }.keepRichest()
-        }
-    }
-
-    private suspend fun List<AudiobookEntity>.keepRichest() {
-        if (size <= 1) return
-        val keep = sortedWith(
-            compareByDescending<AudiobookEntity> { it.chapterCount }
-                .thenByDescending { it.lastPlayedAt }
-                .thenBy { it.id }
-        ).first()
-        forEach { row ->
-            if (row.id == keep.id) return@forEach
-            // An entry that is linked to a book, or that has a saved position, is somebody's
-            // book: it is not a duplicate to be cleaned up, however it got here.
-            if (!row.sourceEpubKey.isNullOrBlank() || row.lastPositionMs > 0L) return@forEach
-            audiobookDao.deleteAudiobook(row.id)
-        }
-    }
-
 
     suspend fun scanFoldersForM4b() = scanFoldersForAudiobooks()
 

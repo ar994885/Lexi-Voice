@@ -955,21 +955,37 @@ class M4bPlaybackService : Service() {
         if (id <= 0L) return
         val syncTs = System.currentTimeMillis()
         val epubKey = st.sourceEpubKey
-        val activeSeg = SyncAlignmentSerializer.findSegmentAtPosition(M4bPlayerStateHolder.syncSegments, pos)
-        val targetCh = activeSeg?.chapterIndex ?: st.currentChapterIndex
-        val targetSent = activeSeg?.sentenceIndex ?: st.activeSyncSentenceIndex.coerceAtLeast(0)
+        // Strict on purpose: findSegmentAtPosition answers with the nearest earlier sentence,
+        // which is what the subtitle box wants through an intro or a gap and what a bookmark
+        // must not use — it would record a line that has not started yet.
+        val activeSeg = SyncAlignmentSerializer.findSegmentContaining(
+            M4bPlayerStateHolder.syncSegments,
+            pos
+        )
         val fallbackTotalChapters = st.chapters.size
 
         val app = applicationContext as LexiVoiceApplication
         serviceScope.launch(Dispatchers.IO) {
             app.audiobookRepository.updatePlaybackProgress(id, pos, syncTs)
-            if (!epubKey.isNullOrBlank()) {
+            // Same place as the position, so the finished badge cannot drift from it: at the
+            // end of this volume it flips on, and it flips back off if the user rewinds.
+            app.audiobookRepository.updateFinishedFromPosition(
+                id = id,
+                positionMs = pos,
+                durationMs = st.durationMs
+            )
+            // The book's place is written only from a matched sentence. Without one — a map
+            // re-imported with no timings, or a position outside every segment — the only
+            // number available is the audiobook's own chapter index, and writing that moves
+            // the reader's bookmark to a chapter it never reached. The link and the
+            // audiobook's own progress are kept; only the book's place is left alone.
+            if (!epubKey.isNullOrBlank() && activeSeg != null) {
                 val book = app.libraryRepository.getBookByFileKey(epubKey)
                 if (book != null) {
                     app.libraryRepository.updateReadingProgress(
                         bookId = book.id,
-                        chapterIndex = targetCh,
-                        sentenceIndex = targetSent,
+                        chapterIndex = activeSeg.chapterIndex,
+                        sentenceIndex = activeSeg.sentenceIndex,
                         scrollOffset = 0,
                         totalChapters = book.chapterCount.coerceAtLeast(fallbackTotalChapters).coerceAtLeast(1),
                         syncedAt = syncTs

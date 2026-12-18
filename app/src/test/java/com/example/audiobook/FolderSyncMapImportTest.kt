@@ -373,4 +373,30 @@ class FolderSyncMapImportTest {
         assertEquals(listOf("/a/0.mp3", "/a/1.mp3", "/a/2.mp3"), playlist?.map { it.fileUri })
         assertEquals(listOf(0, 1, 2), playlist?.map { it.chapterIndex })
     }
+
+    // --- the timing file an import leaves behind ---
+
+    @Test
+    fun `a map with no sentence timings leaves no timing file`() {
+        // Keeping the previous map's timings would point the reader at sentence times for
+        // audio that has been replaced.
+        assertNull(FolderSyncMapImport.syncPathAfterImport(hasSentences = false, resolvedPath = null))
+        assertNull(
+            FolderSyncMapImport.syncPathAfterImport(
+                hasSentences = false,
+                resolvedPath = "/storage/0000-0000/Book/sync_map.json"
+            )
+        )
+    }
+
+    @Test
+    fun `a map with timings keeps the path it resolved to`() {
+        assertEquals(
+            "/storage/0000-0000/Book/sync_map.json",
+            FolderSyncMapImport.syncPathAfterImport(
+                hasSentences = true,
+                resolvedPath = "/storage/0000-0000/Book/sync_map.json"
+            )
+        )
+    }
 }

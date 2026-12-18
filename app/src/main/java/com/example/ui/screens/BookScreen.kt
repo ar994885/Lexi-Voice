@@ -61,6 +61,7 @@ import com.example.R
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
 import com.example.data.db.ShelfEntity
+import com.example.audiobook.VolumeProgressRules
 import com.example.ui.LibraryViewModel
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiEmptyState
@@ -121,12 +122,28 @@ fun BookScreen(
     var showShelfPicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val linkedAudiobook = remember(audiobooks, book?.fileKey) {
+    // A book can have one audiobook per volume. Take the one whose chapter range holds the
+    // chapter the book is open at, falling back to the one played most recently — not simply
+    // the first, which opened volume 1 of a book sitting at chapter 103.
+    val linkedAudiobook = remember(audiobooks, book?.fileKey, book?.currentChapterIndex) {
         val key = book?.fileKey
         if (key.isNullOrBlank()) {
             null
         } else {
-            audiobooks.firstOrNull { it.sourceEpubKey == key }
+            val linked = audiobooks.filter { it.sourceEpubKey == key }
+            val chosen = VolumeProgressRules.activeVolume(
+                volumes = linked.map {
+                    VolumeProgressRules.VolumeRef(
+                        id = it.id,
+                        chapterOffset = it.chapterOffset,
+                        chapterCount = it.chapterCount,
+                        lastPlayedAt = it.lastPlayedAt,
+                        isFinished = it.isFinished
+                    )
+                },
+                bookChapterIndex = book?.currentChapterIndex ?: 0
+            )
+            linked.firstOrNull { it.id == chosen?.id }
         }
     }
 

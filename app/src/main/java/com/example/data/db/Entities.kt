@@ -89,6 +89,16 @@ data class AudiobookEntity(
     val isFolderAudiobook: Boolean = false,
     val folderUri: String? = null,
     val chapterFilesJson: String = "[]",
+    /**
+     * The book chapter this audiobook's first chapter is.
+     *
+     * 0 for an audiobook of the whole book, 99 for volume 2 of a novel numbered across
+     * volumes. The reader uses it to open the volume the book is actually at instead of the
+     * first one linked. See [com.example.audiobook.VolumeProgressRules].
+     */
+    val chapterOffset: Int = 0,
+    /** True once the user has listened to the end of this volume. */
+    val isFinished: Boolean = false,
     val lastPositionMs: Long = 0L,
     val lastPlayedAt: Long = 0L,
     val addedAt: Long = System.currentTimeMillis()

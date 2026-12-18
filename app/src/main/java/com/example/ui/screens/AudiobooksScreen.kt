@@ -113,6 +113,9 @@ fun AudiobooksScreen(
     val savedFolders by app.preferencesRepository.savedExportFolders.collectAsStateWithLifecycle(emptyList())
 
     var compileDialogSeed by remember { mutableStateOf<CompileDialogSeed?>(null) }
+    // A second volume of the book that is already playing: opening it moves the reading
+    // position, so the user is told what will happen before it happens.
+    var pendingVolumeSwitch by remember { mutableStateOf<PendingVolumeSwitch?>(null) }
     var sort by remember { mutableStateOf(ListenSort.RECENT) }
     var overflowOpen by remember { mutableStateOf(false) }
 
@@ -141,6 +144,28 @@ fun AudiobooksScreen(
         ListenSort.RECENT -> books
         ListenSort.TITLE -> books.sortedBy { it.title.lowercase(Locale.ROOT) }
         ListenSort.DURATION -> books.sortedByDescending { it.durationMs }
+    }
+
+    /**
+     * Opens an audiobook, asking first when it would switch volumes of the book that is playing.
+     */
+    fun openAudiobook(id: Long) {
+        val target = audiobooks.firstOrNull { it.id == id }
+        val playing = activePlayback.takeIf { it.isActive && it.audiobookId > 0L }
+        val playingRow = playing?.let { p -> audiobooks.firstOrNull { it.id == p.audiobookId } }
+        val sameBook = target != null && playingRow != null &&
+            !target.sourceEpubKey.isNullOrBlank() &&
+            target.sourceEpubKey == playingRow.sourceEpubKey
+        if (sameBook && playing?.audiobookId != id) {
+            pendingVolumeSwitch = PendingVolumeSwitch(
+                targetId = id,
+                targetTitle = target.title,
+                targetChapter = target.chapterOffset,
+                playingTitle = playingRow.title
+            )
+            return
+        }
+        onOpenPlayer(id)
     }
 
     val singleBooks = sorted(audiobooks.filter { !it.isFolderAudiobook })
@@ -214,6 +239,35 @@ fun AudiobooksScreen(
         ) {
             if (isScanning) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            pendingVolumeSwitch?.let { pending ->
+                AlertDialog(
+                    onDismissRequest = { pendingVolumeSwitch = null },
+                    title = { Text("Switch volume?") },
+                    text = {
+                        Text(
+                            "\"${pending.playingTitle}\" is playing. Opening " +
+                                "\"${pending.targetTitle}\" moves your reading position to " +
+                                "chapter ${pending.targetChapter + 1} of the book, where that " +
+                                "volume starts. The volume you are listening to keeps its own " +
+                                "place."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val id = pending.targetId
+                                pendingVolumeSwitch = null
+                                onOpenPlayer(id)
+                            }
+                        ) { Text("Switch") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingVolumeSwitch = null }) { Text("Cancel") }
+                    },
+                    modifier = Modifier.testTag("volume_switch_dialog")
+                )
             }
 
             folderImport?.let { state ->
@@ -314,7 +368,7 @@ fun AudiobooksScreen(
                             AudiobookRow(
                                 audiobook = book,
                                 linkedBookId = bookIdFor(book),
-                                onClick = { onOpenPlayer(book.id) },
+                                onClick = { openAudiobook(book.id) },
                                 onCompileToM4b = null,
                                 onOpenBookDetails = onOpenBookDetails,
                                 onDelete = { viewModel.deleteAudiobook(book.id) }
@@ -349,7 +403,7 @@ fun AudiobooksScreen(
                             AudiobookRow(
                                 audiobook = book,
                                 linkedBookId = bookIdFor(book),
-                                onClick = { onOpenPlayer(book.id) },
+                                onClick = { openAudiobook(book.id) },
                                 onCompileToM4b = { compileDialogSeed = seedFromAudiobookEntity(book) },
                                 onOpenBookDetails = onOpenBookDetails,
                                 onDelete = { viewModel.deleteAudiobook(book.id) }
@@ -556,6 +610,20 @@ private fun AudiobookRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    if (audiobook.isFinished) {
+                        AssistChip(
+                            onClick = onClick,
+                            label = { Text("Finished") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("audiobook_finished_${audiobook.id}")
+                        )
+                    }
                     if (hasSync) {
                         AssistChip(
                             onClick = onClick,
@@ -777,6 +845,14 @@ private fun ListenEmptyState(
     }
 }
 
+/** A volume switch that needs confirming, because another volume of the book is playing. */
+private data class PendingVolumeSwitch(
+    val targetId: Long,
+    val targetTitle: String,
+    val targetChapter: Int,
+    val playingTitle: String
+)
+
 /**
  * The one dialog the folder import needs: it is working, it refused the folder, it linked,
  * or it cannot tell which book the map belongs to and must ask rather than guess.
@@ -840,8 +916,14 @@ private fun FolderImportDialog(
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        "The map's EPUB is not on this device, so read-along has nothing " +
-                            "to link to yet. Pick the book it belongs to."
+                        if (state.candidates.isEmpty()) {
+                            "There are no books in your library yet, so there is nothing to " +
+                                "link this to. You can import it without one — it still plays, " +
+                                "and you can link a book later."
+                        } else {
+                            "The map's EPUB is not on this device, so read-along has nothing " +
+                                "to link to yet. Pick the book it belongs to."
+                        }
                     )
                     Spacer(Modifier.height(8.dp))
                     state.candidates.forEach { candidate ->

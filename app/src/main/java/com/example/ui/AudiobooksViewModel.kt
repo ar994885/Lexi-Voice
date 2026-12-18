@@ -200,14 +200,11 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
             is AudiobookRepository.FolderImportResult.Unreadable ->
                 FolderImportState.Message(result.reason)
 
+            // Always a choice, even with no books to choose from: "Import without a book" is
+            // the answer for a library that has no EPUBs yet, and blocking the import there
+            // made the folder impossible to add until something unrelated was imported first.
             is AudiobookRepository.FolderImportResult.NeedsEpubChoice ->
-                if (result.candidates.isEmpty()) {
-                    FolderImportState.Message(
-                        "No book to link this to: the library is empty. Import the EPUB first, then import this folder again."
-                    )
-                } else {
-                    FolderImportState.ChooseBook(pending, result.candidates)
-                }
+                FolderImportState.ChooseBook(pending, result.candidates)
         }
     }
 

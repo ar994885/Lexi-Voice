@@ -29,7 +29,7 @@ class LexiTypeConverters {
         BookCharacterEntity::class,
         ChapterSpeakerScriptEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 @TypeConverters(LexiTypeConverters::class)
@@ -244,6 +244,20 @@ abstract class LexiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 0 means "this audiobook starts at the book's first chapter", which is what
+                // every row written before this was. isFinished starts false rather than being
+                // inferred from duration: guessing would badge books the user never finished.
+                db.execSQL(
+                    "ALTER TABLE `audiobooks` ADD COLUMN `chapterOffset` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `audiobooks` ADD COLUMN `isFinished` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun getInstance(context: Context): LexiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -254,7 +268,8 @@ abstract class LexiDatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-                        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13
+                        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
+                        MIGRATION_13_14
                     )
                     .build()
                     .also { INSTANCE = it }
