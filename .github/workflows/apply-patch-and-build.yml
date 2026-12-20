@@ -50,7 +50,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '0.0.6'
+  VERSION_NAME: '0.0.9'
 
 jobs:
   apply-and-build:
@@ -183,7 +183,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew assembleStandardFast assembleProFast \
+          ./gradlew assembleStandardFast assembleProFast assembleFossRelease \
             --build-cache --configuration-cache --parallel \
             -Plexivoice.versionCode=${{ steps.ver.outputs.code }} \
             -Plexivoice.versionName=${{ steps.ver.outputs.name }}
@@ -194,6 +194,8 @@ jobs:
              "LexiVoice-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
           cp app/build/outputs/apk/pro/fast/app-pro-fast.apk \
              "LexiVoice-Pro-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
+          cp app/build/outputs/apk/foss/release/app-foss-release.apk \
+             "LexiVoice-Foss-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
           ls -lh LexiVoice*.apk
 
       - name: Upload APKs as artifacts

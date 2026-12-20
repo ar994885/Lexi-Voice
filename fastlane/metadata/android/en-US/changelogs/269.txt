@@ -1,0 +1,7 @@
+First release built with the current test suite.
+
+- Chapters split across several files now read as one chapter, with real chapter numbers.
+- Reader no longer shows "front matter" on every page for books with numbered chapter titles.
+- Saved character casts are actually written to disk on a fresh install.
+- Names that open a sentence are recognised, so dialogue gets the right voice more often.
+- Places and ranks are offered in the review list instead of disappearing.

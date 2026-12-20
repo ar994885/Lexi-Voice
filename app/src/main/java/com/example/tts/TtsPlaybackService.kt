@@ -143,6 +143,13 @@ class TtsPlaybackService : Service() {
     /** Where RESUME starts: the sentence that was speaking when playback paused. */
     private var resumeSentenceIndex: Int = -1
 
+    /**
+     * Set when playback parked on a chapter boundary because the sleep timer is
+     * END_OF_CHAPTER, so the next Play continues into the next chapter instead of
+     * replaying this chapter's last sentence.
+     */
+    private var pausedAtEndOfChapter: Boolean = false
+
     private var queueFillJob: Job? = null
 
     // ---- Live word paint (Feature A) --------------------------------------
@@ -212,13 +219,17 @@ class TtsPlaybackService : Service() {
             setCallback(object : MediaSessionCompat.Callback() {
                 // These four lines are the whole diagnosis for a dead earphone button:
                 // they say whether the press reached THIS player at all.
+                // Direct transport commands: Android's system media controls — the lock
+                // screen, the output switcher — name one player on purpose, so these act
+                // here and are never handed to the audiobook. Hardware keys arrive in
+                // onMediaButtonEvent() below and are routed.
                 override fun onPlay() {
-                    Log.i(MediaSessionArbiter.LOG_TAG, "tts: onPlay from a key")
+                    Log.i(MediaSessionArbiter.LOG_TAG, "tts: onPlay from a transport command")
                     resumePlayback()
                 }
 
                 override fun onPause() {
-                    Log.i(MediaSessionArbiter.LOG_TAG, "tts: onPause from a key")
+                    Log.i(MediaSessionArbiter.LOG_TAG, "tts: onPause from a transport command")
                     pausePlayback()
                 }
 
@@ -241,39 +252,17 @@ class TtsPlaybackService : Service() {
                     if (event != null) {
                         Log.i(
                             MediaSessionArbiter.LOG_TAG,
-                            "tts: raw key code=${event.keyCode} action=${event.action} repeat=${event.repeatCount}"
+                            "tts: raw key code=${event.keyCode} action=${event.action} repeat=${event.repeatCount} eventTime=${event.eventTime}"
                         )
                     }
                     if (event != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                         // Same debounce as the raw fallback: one physical press runs one
-                        // action even when two sources deliver it.
-                        if (mediaKeyDebouncer.shouldIgnore(event.keyCode, event.eventTime)) return true
-                        when (event.keyCode) {
-                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> {
-                                if (TtsStateHolder.state.value.isPlaying) pausePlayback() else resumePlayback()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                                pausePlayback()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                                resumePlayback()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                                nextSentence()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                                previousSentence()
-                                return true
-                            }
-                            KeyEvent.KEYCODE_MEDIA_STOP -> {
-                                stopPlaybackAndService()
-                                return true
-                            }
-                        }
+                        // action even when two sources deliver it. One mapping for both
+                        // routes as well — dispatchMediaKey() is the only place a key
+                        // becomes an action, so the session route and the raw route cannot
+                        // drift apart.
+                        if (mediaKeyDebouncer.shouldIgnore(event.keyCode)) return true
+                        if (dispatchMediaKey(event)) return true
                     }
                     return super.onMediaButtonEvent(mediaButtonIntent)
                 }
@@ -347,7 +336,7 @@ class TtsPlaybackService : Service() {
                 event != null &&
                 event.action == KeyEvent.ACTION_DOWN &&
                 event.repeatCount == 0 &&
-                !mediaKeyDebouncer.shouldIgnore(event.keyCode, event.eventTime)
+                !mediaKeyDebouncer.shouldIgnore(event.keyCode)
             ) {
                 dispatchMediaKey(event)
             }
@@ -547,21 +536,82 @@ class TtsPlaybackService : Service() {
     }
 
     /**
-     * Runs one media key. The only mapping in the app: the session callback and the raw
-     * fallback both land here, so a key means the same thing whichever route delivered
-     * it.
+     * Runs one hardware media key. The only mapping in the app: the session callback's
+     * onMediaButtonEvent and the raw fallback both land here, so a key means the same thing
+     * whichever route delivered it.
+     *
+     * The transport keys are routed rather than obeyed — see [MediaKeyRouting] — because a
+     * press can arrive at the player that is not the one speaking. Returns false for a key
+     * this player does not handle.
      */
-    private fun dispatchMediaKey(event: KeyEvent) {
+    private fun dispatchMediaKey(event: KeyEvent): Boolean {
+        val selfPlaying = TtsStateHolder.state.value.isPlaying
+        val otherPlaying = M4bPlayerStateHolder.state.value.isPlaying
+        val selfIsCurrent = holdsMediaKeys()
         when (event.keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK ->
                 // Toggle is pause or resume, never a sentence jump: the reader's position
                 // is where the user left it.
-                if (TtsStateHolder.state.value.isPlaying) pausePlayback() else resumePlayback()
-            KeyEvent.KEYCODE_MEDIA_PLAY -> resumePlayback()
-            KeyEvent.KEYCODE_MEDIA_PAUSE -> pausePlayback()
+                applyRoute(
+                    MediaKeyRouting.onToggle(selfPlaying, otherPlaying, selfIsCurrent),
+                    pauseLocally = selfPlaying
+                ) {
+                    // The resolved command, never a toggle: the audiobook decides a toggle
+                    // from ExoPlayer, which reports not-playing while it buffers, so a
+                    // forwarded toggle could come back as Play.
+                    when (MediaKeyRouting.forwardedToggle(otherPlaying)) {
+                        ForwardedCommand.PAUSE ->
+                            M4bPlaybackService.sendAction(this, M4bPlaybackService.ACTION_PAUSE)
+                        ForwardedCommand.RESUME ->
+                            M4bPlaybackService.sendAction(this, M4bPlaybackService.ACTION_RESUME)
+                    }
+                }
+            KeyEvent.KEYCODE_MEDIA_PLAY ->
+                applyRoute(
+                    MediaKeyRouting.onPlay(selfPlaying, otherPlaying, selfIsCurrent),
+                    pauseLocally = false
+                ) { M4bPlaybackService.sendAction(this, M4bPlaybackService.ACTION_RESUME) }
+            KeyEvent.KEYCODE_MEDIA_PAUSE ->
+                applyRoute(
+                    MediaKeyRouting.onPause(selfPlaying, otherPlaying),
+                    pauseLocally = true
+                ) { M4bPlaybackService.sendAction(this, M4bPlaybackService.ACTION_PAUSE) }
             KeyEvent.KEYCODE_MEDIA_NEXT -> nextSentence()
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> previousSentence()
             KeyEvent.KEYCODE_MEDIA_STOP -> stopPlaybackAndService()
+            else -> return false
+        }
+        return true
+    }
+
+    /**
+     * True while this player is the one Android will deliver a press to. Nothing playing on
+     * either side and nobody owning the keys counts as "mine": the press that arrives is as
+     * good as any other.
+     */
+    private fun holdsMediaKeys(): Boolean {
+        val owner = MediaSessionArbiter.currentOwner()
+        return owner.isEmpty() || owner == MediaSessionArbiter.OWNER_TTS
+    }
+
+    /**
+     * One routed press. [pauseLocally] says what this key means when it belongs to this
+     * player: the toggle pauses only while this player is the one speaking. [forward] sends
+     * the same press to the audiobook as an explicit command — never as a key event, so it
+     * runs once and cannot bounce back.
+     */
+    private fun applyRoute(route: PressRoute, pauseLocally: Boolean, forward: () -> Unit) {
+        when (route) {
+            PressRoute.HANDLE_LOCAL -> if (pauseLocally) pausePlayback() else resumePlayback()
+            PressRoute.FORWARD -> {
+                Log.i(
+                    MediaSessionArbiter.LOG_TAG,
+                    "tts: press reached the wrong player — handing it to the audiobook"
+                )
+                forward()
+            }
+            PressRoute.IGNORE ->
+                Log.i(MediaSessionArbiter.LOG_TAG, "tts: press changes nothing")
         }
     }
 
@@ -858,6 +908,8 @@ class TtsPlaybackService : Service() {
     }
 
     private fun playFromSentence(sentenceIndex: Int, sourceType: TtsSourceType) {
+        // An explicit start outranks a parked chapter boundary.
+        pausedAtEndOfChapter = false
         skipDirectionBackward = false
         val session = TtsStateHolder.sessionContent ?: return
         if (session.sentences.isEmpty()) return
@@ -895,7 +947,10 @@ class TtsPlaybackService : Service() {
 
         FloatingOverlayController.markActiveSource(UnifiedOverlaySource.TTS)
         if (M4bPlayerStateHolder.state.value.isPlaying) {
-            M4bPlaybackService.sendAction(this, M4bPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
+            // An explicit pause, not a toggle. The reader is taking over, and a toggle sent
+            // to a player whose published state lags would start the audiobook instead of
+            // stopping it.
+            M4bPlaybackService.sendAction(this, M4bPlaybackService.ACTION_PAUSE)
         }
         requestAudioFocusAndWakeLock()
         if (TtsStateHolder.state.value.isEngineReady) {
@@ -1295,6 +1350,9 @@ class TtsPlaybackService : Service() {
         queueCursor = startIndex.coerceIn(0, session.sentences.lastIndex)
         audibleSentenceIndex = -1
         resumeSentenceIndex = queueCursor
+        // Any run that actually starts clears the boundary marker: the reader has moved
+        // somewhere on purpose, so the next Play must not jump a chapter.
+        pausedAtEndOfChapter = false
         // A new run: the diagnostic starts again from "nothing painted yet".
         loggedPaintSource = ""
         paintSourceLogCount = 0
@@ -1581,6 +1639,14 @@ class TtsPlaybackService : Service() {
         if (st.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
             // Stay armed: resuming carries on into the next chapter, and the end of
             // that chapter stops playback again until the user turns it off.
+            //
+            // Remember that the pause happened at the boundary. Without this flag the
+            // next Play resumed on resumeSentenceIndex, which is the chapter's LAST
+            // sentence, so it replayed the final line and immediately parked again —
+            // the button looked dead. The audiobook player does not have the problem
+            // because ExoPlayer holds the whole book as one playlist and simply carries
+            // on into the next item.
+            pausedAtEndOfChapter = true
             pausePlayback()
             return
         }
@@ -1800,6 +1866,7 @@ class TtsPlaybackService : Service() {
             if (st.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER) {
                 // Stay armed: resuming carries on into the next chapter, and the end
                 // of that chapter stops playback again until the user turns it off.
+                pausedAtEndOfChapter = true
                 pausePlayback()
                 return
             }
@@ -1815,6 +1882,8 @@ class TtsPlaybackService : Service() {
     }
 
     private fun loadAndPlayChapter(targetChapterIdx: Int, startAtEnd: Boolean) {
+        // An explicit chapter change outranks a parked chapter boundary.
+        pausedAtEndOfChapter = false
         // A chapter boundary ends the backward walk, so a run of unreadable chunks
         // can never walk the reader back through the whole book.
         skipDirectionBackward = false
@@ -1910,18 +1979,75 @@ class TtsPlaybackService : Service() {
         if (session.sentences.isEmpty()) return
         FloatingOverlayController.markActiveSource(UnifiedOverlaySource.TTS)
         if (M4bPlayerStateHolder.state.value.isPlaying) {
-            M4bPlaybackService.sendAction(this, M4bPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
+            // An explicit pause, not a toggle. The reader is taking over, and a toggle sent
+            // to a player whose published state lags would start the audiobook instead of
+            // stopping it.
+            M4bPlaybackService.sendAction(this, M4bPlaybackService.ACTION_PAUSE)
         }
         requestAudioFocusAndWakeLock()
         TtsStateHolder.updateState { it.copy(isPlaying = true, isActive = true) }
-        if (TtsFeatureFlags.gaplessQueueEnabled(this)) {
-            // Resume where the audible sentence was. Mid-sentence resume is not
-            // supported and is not being added here.
-            val target = resumeSentenceIndex
-                .takeIf { it >= 0 }
-                ?: TtsStateHolder.state.value.sentenceIndex
-            startQueuedPlaybackFrom(target)
+        // Opening a chapter — or another book — while paused pushes new text into the session
+        // under a player that is still holding the old position. Everything recorded for the old
+        // text then points at something that is no longer loaded: the sentence RESUME starts on,
+        // and the sleep timer's parked boundary. Reusing either spoke the new chapter from
+        // part-way through, and parked on Chapter 2 would have skipped Chapter 3 altogether.
+        val published = TtsStateHolder.state.value
+        val gapless = TtsFeatureFlags.gaplessQueueEnabled(this)
+        val positionReplaced = published.bookId != session.bookId ||
+            published.chapterIndex != session.currentChapterIndex
+        if (positionReplaced) {
+            pausedAtEndOfChapter = false
+            // Publish the chapter the session holds, so the reader follows the playback it just
+            // started instead of jumping back to the chapter the player paused in.
+            TtsStateHolder.updateState {
+                it.copy(
+                    chapterIndex = session.currentChapterIndex,
+                    chapterTitle = session.chapters.getOrNull(session.currentChapterIndex)?.title
+                        ?: session.bookTitle,
+                    sentenceIndex = 0,
+                    totalSentencesInChapter = session.sentences.size
+                )
+            }
+        }
+        // Parked on a chapter boundary by the END_OF_CHAPTER timer: Play continues into the
+        // next chapter. Shared by both playback paths, so the single-utterance path gets the
+        // same behaviour as the queued one.
+        val parkedNextChapter = com.example.ui.TtsResumeRules.nextChapterAfterPark(
+            parkedAtBoundary = pausedAtEndOfChapter,
+            currentChapter = session.currentChapterIndex,
+            chapterCount = session.chapters.size
+        )
+        pausedAtEndOfChapter = false
+        if (parkedNextChapter != null) {
+            // isPlaying is already true above, so loadAndPlayChapter speaks the new chapter
+            // straight away.
+            loadAndPlayChapter(parkedNextChapter, startAtEnd = false)
             return
+        }
+        // Resume where the audible sentence was, but only in the book and chapter it was recorded
+        // in. Mid-sentence resume is not supported and is not being added here.
+        //
+        // Only the queued path refreshes resumeSentenceIndex on pause, so with gapless off the
+        // published sentence index is the position — the queued index would be stale.
+        val resumeAt = com.example.ui.TtsResumeRules.resumeSentence(
+            pausedBookId = published.bookId,
+            pausedChapterIndex = published.chapterIndex,
+            pausedSentenceIndex = if (gapless) {
+                resumeSentenceIndex.takeIf { it >= 0 } ?: published.sentenceIndex
+            } else {
+                published.sentenceIndex
+            },
+            loadedBookId = session.bookId,
+            loadedChapterIndex = session.currentChapterIndex
+        )
+        if (gapless) {
+            startQueuedPlaybackFrom(resumeAt)
+            return
+        }
+        // The single-utterance path speaks the published index, so point it at the sentence
+        // this decision chose.
+        if (resumeAt != TtsStateHolder.state.value.sentenceIndex) {
+            TtsStateHolder.updateState { it.copy(sentenceIndex = resumeAt) }
         }
         speakCurrentSentence()
     }

@@ -15,11 +15,7 @@ name: Build & Publish Signed APKs
 #   abi          — all four variants, or just one of them.
 #   publish      — publish a GitHub Release, or leave the APKs as artifacts.
 #
-# What a run produces: both editions (standard and pro), each split into four
-# APKs — universal, arm64-v8a, armeabi-v7a, x86_64 — so eight installables. The
-# ABI split comes from `splits { abi { ... } }` in app/build.gradle.kts; see
-# abi-splits.patch. Without that block the workflow still works and simply
-# publishes the single universal APK per edition.
+# What a run produces: both editions (standard and pro)
 #
 # alpha and beta are the release build type: same R8, same signing key, same
 # applicationId. They differ only in that the published release is marked
@@ -27,7 +23,7 @@ name: Build & Publish Signed APKs
 # build: no R8, debug signing, so it will not install over a release build.
 #
 # Two numbers, on purpose. The tag is a name: v0.0.6 for a stable, v0.0.7-beta.2
-# for a prerelease. The versionCode is a separate counter, 100 + run number, which
+# for a prerelease. The versionCode is a separate counter, 200 + run number, which
 # only ever increases — that is what lets Android install one build over another.
 # Keeping them apart is what allows a stable tag to carry no build number at all.
 
@@ -272,7 +268,7 @@ jobs:
             echo "| ABI variants | \`${ABI}\` |"
             echo "| Output | $([ "${PUB}" = "release" ] && echo 'GitHub Release' || echo 'workflow artifacts only') |"
             echo ""
-            echo "Editions: standard and pro, each built separately."
+            echo "Editions: foss, standard and pro, each built separately."
           } >> "$GITHUB_STEP_SUMMARY"
 
   build:
@@ -288,6 +284,11 @@ jobs:
             task: Standard
           - edition: pro
             task: Pro
+          # The F-Droid build, published here too so it can be installed and checked
+          # without waiting for a review. Same source set, different flags: no in-app
+          # updater, no EPUBCheck download.
+          - edition: foss
+            task: Foss
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -438,19 +439,26 @@ jobs:
             | --- | --- | --- |
             | `LexiVoice-standard-*` | LexiVoice | No All Files Access. Play-compliant as-is. |
             | `LexiVoice-pro-*` | LexiVoice Pro | Adds All Files Access for automatic whole-device EPUB discovery. |
+            | `LexiVoice-foss-*` | LexiVoice (F-Droid build) | Same features as `standard`, minus the in-app updater and the EPUBCheck download. |
 
-            Each edition ships as four APKs. Install the one that matches the
-            device, or the `universal` one if unsure:
+            Each APK is universal: arm64, armeabi-v7a and x86_64 are all inside it,
+            so there is one file per edition and nothing to pick.
 
-            | Suffix | Use |
-            | --- | --- |
-            | `-universal` | Any device. Largest file, always works. |
-            | `-arm64-v8a` | Every phone from roughly 2016 onwards. |
-            | `-armeabi-v7a` | Older 32-bit devices. |
-            | `-x86_64` | Emulators and x86 tablets. |
+            **Which one?**
 
-            The two editions have different application IDs, so they install side
-            by side — and keep separate libraries and reading progress.
+            - Most people want `standard`, or `pro` if you keep audiobooks outside
+              the app's own folders and want it to find them automatically.
+            - `foss` is the build F-Droid ships. Nothing updates itself in it: you
+              install the next release yourself, or let F-Droid do it if you got it
+              from there. The optional official EPUBCheck validator is not offered —
+              the built-in structural check still runs on every export.
+
+            `standard` and `pro` have different application IDs, so they install side
+            by side and keep separate libraries and reading progress. `foss` shares
+            the `standard` application ID and the same signing key, so it replaces
+            that install rather than sitting beside it — as an upgrade, so the
+            library, positions and bookmarks stay. It cannot be installed alongside
+            `standard`, and the copy F-Droid signs cannot be installed over this one.
 
             ${{ inputs.apk_type == 'debug' && 'This is a **debug** build: no R8, debug signing. It will not install over an installed release build — uninstall first.' || '' }}
             ${{ (inputs.apk_type == 'alpha' || inputs.apk_type == 'beta') && 'This is a **pre-release** build: same code and signing as a release, but it is not the stable download.' || '' }}

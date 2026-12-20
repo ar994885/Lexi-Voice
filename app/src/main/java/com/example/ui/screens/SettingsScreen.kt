@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -189,6 +190,7 @@ fun SettingsScreen(
     var settingsQuery by remember { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
     var showTtsSheet by remember { mutableStateOf(false) }
+    var showAboutNotice by remember { mutableStateOf(false) }
     // Read on composition and after a removal; a directory check, so no I/O thread needed.
     var validatorInstalled by remember(resumeTick) {
         mutableStateOf(EpubCheckRunner.isAvailable(context))
@@ -941,6 +943,7 @@ fun SettingsScreen(
             }
 
             item {
+                if (com.example.BuildConfig.EPUBCHECK) {
                 SettingsValidatorRow(
                     installed = validatorInstalled,
                     onRemove = {
@@ -948,6 +951,7 @@ fun SettingsScreen(
                         validatorInstalled = EpubCheckRunner.isAvailable(context)
                     }
                 )
+                }
             }
 
             }
@@ -1019,6 +1023,32 @@ fun SettingsScreen(
                 )
             }
 
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAboutNotice = true }
+                        .testTag("settings_about_row")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(text = "About LexiVoice", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Version " + com.example.BuildConfig.VERSION_NAME +
+                                ". Licence, copyright notice and privacy.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (com.example.BuildConfig.IN_APP_UPDATER) {
             item {
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -1108,6 +1138,7 @@ fun SettingsScreen(
                 }
             }
             }
+            }
         }
     }
 
@@ -1115,6 +1146,53 @@ fun SettingsScreen(
         TtsControlsModalSheet(
             ttsState = ttsState,
             onDismiss = { showTtsSheet = false }
+        )
+    }
+
+    if (showAboutNotice) {
+        AlertDialog(
+            onDismissRequest = { showAboutNotice = false },
+            title = { Text("About LexiVoice") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Version " + com.example.BuildConfig.VERSION_NAME,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "LexiVoice is free software, released under the GNU General Public " +
+                            "License v3.0. You may use, study, share and modify it; a modified " +
+                            "version you distribute has to stay under the same licence. The source " +
+                            "is at github.com/ar994885/Lexi-Voice."
+                    )
+                    Text(
+                        text = "Audio export is meant for personal, offline listening and for " +
+                            "accessibility. The books you convert are your own copies: please " +
+                            "respect the copyright of any book or text you convert, and do not " +
+                            "share or publish the resulting audio without the rights holder's " +
+                            "permission."
+                    )
+                    Text(
+                        text = "Everything runs on this device. There is no account, no " +
+                            "analytics and no cloud: your books, highlights, reading position " +
+                            "and audio files stay where you put them."
+                    )
+                    Text(
+                        text = "Reading aloud uses whichever text-to-speech engine is installed " +
+                            "on your phone. If that engine downloads voices, it does so under its " +
+                            "own terms, not LexiVoice's."
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showAboutNotice = false },
+                    modifier = Modifier.testTag("settings_about_close")
+                ) {
+                    Text("Close")
+                }
+            }
         )
     }
 }

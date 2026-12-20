@@ -1,0 +1,7 @@
+First F-Droid release, now licensed GPL-3.0.
+
+No in-app updater: F-Droid updates this build.
+No official EPUBCheck download: the built-in structural check still runs.
+No Google Play Services.
+
+Reading, listening and audiobook export are unchanged.

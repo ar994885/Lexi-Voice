@@ -586,13 +586,35 @@ fun ReaderScreen(
         }
     }
 
+    // A paused player belongs to the chapter it paused in, so the press only goes to it when that
+    // is the chapter on screen. Handing it over on "same book" alone let it resume Chapter 2's
+    // sentence index inside Chapter 3's text — Chapter 3 read from the middle. Any other Play
+    // starts the open chapter from a position that belongs to the open chapter.
+    val resumesPausedPlayer = isTtsPlayingThisBook &&
+        com.example.ui.TtsResumeRules.resumesPausedPlayer(
+            pausedBookId = ttsState.bookId,
+            pausedChapterIndex = ttsState.chapterIndex,
+            openBookId = bookId,
+            openChapterIndex = uiState.currentChapterIndex
+        )
+
     val triggerReadAloudAction: () -> Unit = {
         val action: () -> Unit = {
             showAudioPlayerBar = true
-            if (isTtsPlayingThisBook) {
+            if (resumesPausedPlayer) {
                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
             } else {
-                val startIdx = (uiState.book?.currentSentenceIndex ?: 0).coerceAtLeast(0)
+                // The stored sentence index belongs to the stored chapter. `book` in the UI
+                // state is a snapshot taken when the reader opened, and updateReadingProgress()
+                // writes the row without refreshing it, so after a manual chapter change the two
+                // disagree: the chapter on screen has moved on, currentSentenceIndex has not.
+                // Using it anyway started reading the new chapter from wherever the previous one
+                // had got to. Only resume a position that belongs to the chapter being shown.
+                val startIdx = com.example.ui.TtsResumeRules.startSentence(
+                    bookChapterIndex = uiState.book?.currentChapterIndex,
+                    bookSentenceIndex = uiState.book?.currentSentenceIndex,
+                    onScreenChapter = uiState.currentChapterIndex
+                )
                 viewModel.playFromSentence(startIdx)
             }
         }
