@@ -221,53 +221,6 @@ object EpubExporter {
         )
     }
 
-    /**
-     * Applies a "this word" term to the one occurrence it was anchored to: the
-     * [PronunciationRuleEntity.occurrenceIndex]-th match of the original text inside
-     * the chapter named by [PronunciationRuleEntity.chapterKey].
-     */
-    private fun applyAnchoredTerms(
-        root: Node,
-        rules: List<PronunciationRuleEntity>,
-        entryName: String
-    ) {
-        val anchored = rules.filter {
-            it.kind == "TERM" && it.termScope == "WORD" && it.isEnabled && it.findText.isNotBlank()
-        }
-        if (anchored.isEmpty()) return
-        val entry = entryName.replace('\\', '/')
-        for (rule in anchored) {
-            val key = rule.chapterKey.replace('\\', '/').trimStart('/')
-            if (key.isNotBlank() && !entry.endsWith(key)) continue
-            var skip = rule.occurrenceIndex.coerceAtLeast(0)
-            var done = false
-            fun walk(node: Node) {
-                if (done) return
-                if (node is Element &&
-                    node.tagName().lowercase(Locale.ROOT) in setOf("script", "style", "svg", "noscript", "rt", "rp")
-                ) return
-                if (node is TextNode) {
-                    val text = node.wholeText
-                    var at = text.indexOf(rule.findText)
-                    while (at >= 0) {
-                        if (skip == 0) {
-                            node.text(
-                                text.substring(0, at) + rule.replaceWith +
-                                    text.substring(at + rule.findText.length)
-                            )
-                            done = true
-                            return
-                        }
-                        skip--
-                        at = text.indexOf(rule.findText, at + rule.findText.length)
-                    }
-                }
-                node.childNodes().forEach { walk(it) }
-            }
-            walk(root)
-        }
-    }
-
     internal fun transformHtmlDocumentBytes(
         rawBytes: ByteArray,
         entryName: String,
@@ -292,24 +245,31 @@ object EpubExporter {
         }
 
         val bodyNode = doc.selectFirst("body") ?: doc
-        // Precedence, fixed by order of application rather than by creation time:
-        // anchored ("this word") terms claim their spot against the raw text first,
-        // then whole-book terms fill in everywhere the anchor did not already
-        // replace something. That is what makes a "this word" edit win even when the
-        // whole-book rule was created after it.
-        applyAnchoredTerms(bodyNode, visualRules, entryName)
-        val textWideRules = visualRules.filterNot { it.kind == "TERM" && it.termScope == "WORD" }
-        PronunciationProcessor.applyReaderRulesToTextNodes(
-            root = bodyNode,
-            rules = textWideRules,
-            bookId = bookId,
-            skipTags = setOf("script", "style", "svg", "noscript", "rt", "rp")
-        )
+        val editor=com.example.epub.ReaderParagraphEdits
+        bodyNode.select("[${editor.LOCAL_MARKER}],[${editor.EDITED}]").forEach{
+            it.removeAttr(editor.LOCAL_MARKER).removeAttr(editor.EDITED)
+        }
+        // Resolve every location against untouched source, before book-wide text.
+        val sourceKey=entryName.replace('\\','/').trimStart('/')
+        val legacy=com.example.epub.ReaderLegacyWordEdits
+        val legacyHits=legacy.planExport(bodyNode,sourceKey,visualRules,bookId).toMutableList()
+        val paragraphTargets=editor.exportTargets(bodyNode, sourceKey, visualRules, bookId)
+        editor.applyExportRanges(bodyNode,sourceKey,visualRules,bookId,legacyHits)
+        paragraphTargets.forEach { target ->
+            if(target.formattedCopy!=null)target.element.replaceWith(target.formattedCopy.attr(editor.EDITED,"true"))
+            else target.element.text(target.replacement).attr(editor.EDITED,"true")
+        }
+        legacy.apply(bodyNode,legacyHits)
+        val textWideRules=visualRules.filterNot(editor::isLocalRule)
+        PronunciationProcessor.applyReaderRulesToTextNodes(root=bodyNode,rules=textWideRules,bookId=bookId,
+            skipTags=setOf("script","style","svg","noscript","rt","rp"),protectLocationEdits=true)
+        bodyNode.select("[${editor.LOCAL_MARKER}]").forEach{it.unwrap()}
+        bodyNode.select("[${editor.EDITED}]").forEach{it.removeAttr(editor.EDITED)}
         val titleEl = doc.selectFirst("head > title, title")
         if (titleEl != null) {
             PronunciationProcessor.applyReaderRulesToTextNodes(
                 root = titleEl,
-                rules = visualRules,
+                rules = textWideRules,
                 bookId = bookId,
                 skipTags = emptySet()
             )

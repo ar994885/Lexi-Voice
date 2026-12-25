@@ -3,9 +3,12 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.ActionMode
+import android.view.MotionEvent
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -52,6 +55,7 @@ import com.example.R
 import com.example.data.db.BookmarkEntity
 import com.example.data.db.PronunciationRuleEntity
 import com.example.data.prefs.ReaderSettings
+import com.example.data.prefs.typographyDiffersFrom
 import com.example.epub.EpubParser
 import com.example.ui.theme.ReaderThemeMode
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +67,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
-import java.util.Locale
 import java.util.zip.ZipFile
 
 private class PagedEpubZipHolder(
@@ -98,11 +101,53 @@ private class PagedEpubZipHolder(
  * `paged-engine.js` so 60fps interactive page curl / slide / cover / shift / fade
  * drag physics, velocity flings, and angle-biased text selection work natively in JS.
  */
+private data class PagedPageState(val page: Int, val total: Int, val savedRatio: Float, val visibleSentence: Int)
+
 private class PagedWebView(context: Context) : WebView(context) {
     var isDestroyedOrDead: Boolean = false
+    var chapterLoadToken = 0L
+    var presentedChapterToken = 0L
+    var pendingPageState: PagedPageState? = null
+    var appliedReaderSettings: ReaderSettings? = null
+    var appliedChapterEdges: Pair<Boolean, Boolean>? = null
     var activeActionMode: ActionMode? = null
         private set
     var hasActiveJsSelection: Boolean = false
+    var gestureControls: ReaderGestureControls? = null
+    private val readerGestureHandler=ReaderGestureHandler()
+    private val nativeTapTracker = PagedTapTracker()
+    private val tapSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val selectionActive = activeActionMode != null || hasActiveJsSelection
+        val gestureConsumed = readerGestureHandler.handle(this,event,gestureControls,selectionActive) {
+            val cancel=MotionEvent.obtain(event).apply{action=MotionEvent.ACTION_CANCEL}
+            super.onTouchEvent(cancel)
+            cancel.recycle()
+        }
+        val blocked = selectionActive || gestureConsumed
+        if (blocked || event.pointerCount != 1) {
+            nativeTapTracker.cancel(event.eventTime)
+        } else when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> nativeTapTracker.down(event.x,event.y,width,height,event.eventTime,false)
+            MotionEvent.ACTION_MOVE -> nativeTapTracker.move(event.x,event.y,event.eventTime,tapSlop,false)
+            MotionEvent.ACTION_UP -> nativeTapTracker.up(event.x,event.y,width,height,event.eventTime,
+                tapSlop,ViewConfiguration.getLongPressTimeout().toLong(),false)
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP ->
+                nativeTapTracker.cancel(event.eventTime)
+        }
+        if (gestureConsumed) return true
+        return super.onTouchEvent(event)
+    }
+
+    fun consumeNativeTapZone(): Int? {
+        if (activeActionMode != null || hasActiveJsSelection) {
+            nativeTapTracker.cancel(SystemClock.uptimeMillis())
+            return null
+        }
+        return nativeTapTracker.consume(SystemClock.uptimeMillis())
+    }
 
     fun finishActiveActionMode() {
         activeActionMode?.finish()
@@ -156,6 +201,7 @@ private class PagedWebView(context: Context) : WebView(context) {
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
         if (!isDestroyedOrDead && isAttachedToWindow && (w != ow || h != oh) && w > 0 && h > 0) {
+            nativeTapTracker.cancel(SystemClock.uptimeMillis())
             post {
                 if (!isDestroyedOrDead && isAttachedToWindow) {
                     evaluateJavascript("window.LexiPaged && window.LexiPaged.recalc();", null)
@@ -165,30 +211,31 @@ private class PagedWebView(context: Context) : WebView(context) {
     }
 
     override fun onDetachedFromWindow() {
-        handler?.removeCallbacksAndMessages(null)
+        nativeTapTracker.cancel(SystemClock.uptimeMillis())
         activeActionMode = null
         super.onDetachedFromWindow()
     }
 }
 
 private fun destroyPagedWebViewSafely(wv: PagedWebView) {
+    wv.gestureControls=null
     if (wv.isDestroyedOrDead) {
         runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
         return
     }
     wv.isDestroyedOrDead = true
-    runCatching {
-        wv.handler?.removeCallbacksAndMessages(null)
-        wv.stopLoading()
-        wv.onPause()
-        wv.removeJavascriptInterface("LexiBridge")
-        wv.webViewClient = WebViewClient()
-        wv.webChromeClient = null
-        wv.clearHistory()
-        wv.removeAllViews()
-        (wv.parent as? ViewGroup)?.removeView(wv)
-        wv.destroy()
-    }
+    runCatching { wv.finishActiveActionMode() }
+    // Never clear the ViewRoot handler: the incoming renderer and the host
+    // can be sharing it. Every deferred callback is identity/token fenced.
+    runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+    runCatching { wv.stopLoading() }
+    runCatching { wv.onPause() }
+    runCatching { wv.removeJavascriptInterface("LexiBridge") }
+    runCatching { wv.webViewClient = WebViewClient() }
+    runCatching { wv.webChromeClient = null }
+    runCatching { wv.clearHistory() }
+    runCatching { wv.removeAllViews() }
+    runCatching { wv.destroy() }
 }
 
 private class PagedJsBridge(
@@ -196,9 +243,12 @@ private class PagedJsBridge(
     private val enableSentenceTapProvider: () -> Boolean,
     private val onSentenceTappedCallback: (Int) -> Unit,
     private val onTextSelectedCallback: (TextSelectionRectInfo) -> Unit,
-    private val onPageStateChangedCallback: (Int, Int) -> Unit,
+    private val onPagedPositionChangedCallback: (PagedPageState, Long) -> Unit,
+    private val onUserPageNavigationCallback: () -> Unit,
     private val onPageBoundaryReachedCallback: (Int) -> Unit,
     private val onCenterTappedCallback: () -> Unit,
+    private val onPagedSurfaceTappedCallback: () -> Unit,
+    private val onPageTurnCommittedCallback: () -> Unit,
     private val onExternalLinkClickedCallback: (String) -> Unit,
     private val onInternalLinkClickedCallback: (String) -> Unit,
     private val onHighlightTappedCallback: (Long) -> Unit,
@@ -251,6 +301,9 @@ private class PagedJsBridge(
                     startOffset = obj.optInt("startOffset", -1),
                     endOffset = obj.optInt("endOffset", -1),
                     occurrenceIndex = obj.optInt("occurrenceIndex", 0),
+                    paragraphText=obj.optString("paragraphText",""),
+                    paragraphStart=obj.optInt("paragraphStart",-1),
+                    paragraphEnd=obj.optInt("paragraphEnd",-1),
                     topCssPx = obj.optDouble("top", 0.0).toFloat(),
                     bottomCssPx = obj.optDouble("bottom", 0.0).toFloat(),
                     leftCssPx = obj.optDouble("left", 0.0).toFloat(),
@@ -277,9 +330,15 @@ private class PagedJsBridge(
     }
 
     @JavascriptInterface
-    fun onPageStateChanged(currentPage: Int, totalPages: Int) {
-        if (!isAliveProvider()) return
-        onPageStateChangedCallback(currentPage, totalPages)
+    fun onPagedPositionChanged(currentPage: Int, totalPages: Int, savedRatio: Double, visibleSentence: Int, documentToken: String) {
+        if (!isAliveProvider() || totalPages < 1 || currentPage !in 0 until totalPages || !savedRatio.isFinite()) return
+        val token = documentToken.toLongOrNull() ?: return
+        onPagedPositionChangedCallback(PagedPageState(currentPage, totalPages, savedRatio.toFloat().coerceIn(0f, 1f), visibleSentence), token)
+    }
+
+    @JavascriptInterface
+    fun onUserPageNavigation() {
+        if (isAliveProvider()) onUserPageNavigationCallback()
     }
 
     @JavascriptInterface
@@ -292,6 +351,14 @@ private class PagedJsBridge(
     fun onCenterTapped() {
         if (!isAliveProvider()) return
         onCenterTappedCallback()
+    }
+    @JavascriptInterface
+    fun onPagedSurfaceTapped() {
+        if (isAliveProvider()) onPagedSurfaceTappedCallback()
+    }
+    @JavascriptInterface
+    fun onPageTurnCommitted() {
+        if(isAliveProvider())onPageTurnCommittedCallback()
     }
 
     @JavascriptInterface
@@ -353,8 +420,15 @@ fun PagedReader(
     targetAnchorTrigger: Pair<String, Long>? = null,
     onPageStateChanged: (currentPage: Int, totalPages: Int) -> Unit = { _, _ -> },
     onProgressRatioChanged: (Float) -> Unit = {},
+    onVisibleSentenceChanged: (Int) -> Unit = {},
+    onUserPageNavigation: () -> Unit = {},
+    followSpeech: Boolean = false,
+    jumpToHighlightedSentence: Boolean = false,
     onActiveSentenceCenterY: (Float) -> Unit = {},
     onCenterTapped: () -> Unit = {},
+    gestureControls: ReaderGestureControls? = null,
+    onTapZone: ((Int)->Unit)? = null,
+    onPageTurnHaptic: () -> Unit = {},
     onExternalLinkClicked: (String) -> Unit = {},
     onInternalLinkClicked: (String) -> Unit = {},
     onHighlightTapped: (Long) -> Unit = {},
@@ -363,6 +437,8 @@ fun PagedReader(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
+    val publisherFontScript = remember(context) { context.assets.open("reader-publisher-fonts.js").bufferedReader().use { it.readText() } }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -377,6 +453,7 @@ fun PagedReader(
     var zipHolder by remember(fileKey, isDirectPath) { mutableStateOf<PagedEpubZipHolder?>(null) }
     var zipOpenCompleted by remember(fileKey, isDirectPath) { mutableStateOf(fileKey.isBlank()) }
     var webViewRef by remember { mutableStateOf<PagedWebView?>(null) }
+    var surfaceRef by remember { mutableStateOf<ReaderChapterSurface<PagedWebView>?>(null) }
     var lastLoadedKey by remember { mutableStateOf("") }
     var pageLoadedKey by remember { mutableStateOf("") }
     var renderGeneration by remember { mutableIntStateOf(0) }
@@ -391,8 +468,14 @@ fun PagedReader(
     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
     val latestOnProgressRatioChanged by rememberUpdatedState(onProgressRatioChanged)
+    val latestOnVisibleSentenceChanged by rememberUpdatedState(onVisibleSentenceChanged)
+    val latestOnUserPageNavigation by rememberUpdatedState(onUserPageNavigation)
+    val latestFollowSpeech by rememberUpdatedState(followSpeech)
+    val latestJumpToHighlight by rememberUpdatedState(jumpToHighlightedSentence)
     val latestOnActiveSentenceCenterY by rememberUpdatedState(onActiveSentenceCenterY)
     val latestOnCenterTapped by rememberUpdatedState(onCenterTapped)
+    val latestTapZone by rememberUpdatedState(onTapZone)
+    val latestPageTurnHaptic by rememberUpdatedState(onPageTurnHaptic)
     val latestOnExternalLink by rememberUpdatedState(onExternalLinkClicked)
     val latestOnInternalLink by rememberUpdatedState(onInternalLinkClicked)
     val latestOnHighlightTapped by rememberUpdatedState(onHighlightTapped)
@@ -423,32 +506,17 @@ fun PagedReader(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     isLifecycleResumed = true
-                    webViewRef?.let { wv ->
-                        if (!wv.isDestroyedOrDead) {
-                            runCatching {
-                                wv.onResume()
-                                wv.resumeTimers()
-                            }
-                        }
-                    }
+                    surfaceRef?.resumeRendering()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     isLifecycleResumed = false
-                    webViewRef?.let { wv ->
-                        if (!wv.isDestroyedOrDead) {
-                            runCatching {
-                                wv.onPause()
-                                wv.pauseTimers()
-                            }
-                        }
-                    }
+                    surfaceRef?.pauseRendering()
                 }
                 Lifecycle.Event.ON_DESTROY -> {
                     isLifecycleResumed = false
-                    webViewRef?.let { wv ->
-                        destroyPagedWebViewSafely(wv)
-                        webViewRef = null
-                    }
+                    surfaceRef?.dispose()
+                    surfaceRef = null
+                    webViewRef = null
                 }
                 else -> Unit
             }
@@ -480,26 +548,45 @@ fun PagedReader(
         }
     }
 
-    val contentKey = remember(fileKey, chapterPayload.chapterIndex, chapterPayload.htmlWithSentenceSpans, renderGeneration) {
-        "$fileKey#${chapterPayload.chapterIndex}#${chapterPayload.htmlWithSentenceSpans.length}#${chapterPayload.htmlWithSentenceSpans.hashCode()}#$renderGeneration"
+    val contentKey = remember(fileKey, chapterPayload.chapterIndex, chapterPayload.htmlWithSentenceSpans, renderGeneration, anchoredTerms) {
+        "$fileKey#${chapterPayload.chapterIndex}#${chapterPayload.htmlWithSentenceSpans.length}#${chapterPayload.htmlWithSentenceSpans.hashCode()}#$renderGeneration#${anchoredTerms.hashCode()}"
     }
+    val latestContentKey by rememberUpdatedState(contentKey)
+    fun isRequested(wv: PagedWebView): Boolean =
+        !wv.isDestroyedOrDead && wv === webViewRef && lastLoadedKey == latestContentKey
+    fun isDisplayed(wv: PagedWebView): Boolean =
+        isRequested(wv) && wv.chapterLoadToken != 0L && wv.presentedChapterToken == wv.chapterLoadToken
+
 
     // Live configuration & typography updates while on the same chapter
-    LaunchedEffect(readerSettings, hasPrevChapter, hasNextChapter, pageLoadedKey, isLifecycleResumed) {
+    LaunchedEffect(onTapZone != null,pageLoadedKey,isLifecycleResumed) {
+        val wv=webViewRef ?: return@LaunchedEffect
+        if(isLifecycleResumed && isDisplayed(wv)) wv.evaluateJavascript("window.__lexiCustomTapZones = ${onTapZone != null};",null)
+    }
+    LaunchedEffect(readerSettings, hasPrevChapter, hasNextChapter, contentKey, pageLoadedKey, isLifecycleResumed) {
         val wv = webViewRef ?: return@LaunchedEffect
-        if (isLifecycleResumed && pageLoadedKey.isNotBlank() && !wv.isDestroyedOrDead) {
+        if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead &&
+            (wv.appliedReaderSettings != readerSettings ||
+                wv.appliedChapterEdges != (hasPrevChapter to hasNextChapter))) {
             runCatching {
-                wv.evaluateJavascript("window.__lexiFlipWrapped = true; window.__lexiPagedMode = true;", null)
-                wv.evaluateJavascript(buildFontFaceInjectionScript(readerSettings.customFontName), null)
-                // Pass forceScrollMode = true so buildThemeInjectionScript only injects base colors & typography,
-                // while paged-engine.js owns 100% of pagination CSS & DOM stage rules!
-                wv.evaluateJavascript(buildThemeInjectionScript(readerSettings, forceScrollMode = true), null)
-                wv.evaluateJavascript(buildUserCustomCssScript(readerSettings.customCss), null)
-                // The theme and the custom CSS were appended after the engine's sheet, and
-                // they carry !important rules too. Hand the last word back to the engine and
-                // re-measure, or the column strip becomes a scroller and pages drift.
-                wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.reassertStyles && window.LexiPaged.reassertStyles();", null)
+                val previousSettings = wv.appliedReaderSettings
+                val geometryChanged = previousSettings == null || readerSettings.typographyDiffersFrom(previousSettings)
+                val preserveAnchor = previousSettings != null && geometryChanged
+                wv.appliedReaderSettings = readerSettings
+                wv.appliedChapterEdges = hasPrevChapter to hasNextChapter
+                // Capture before any style mutation; all updates run together before the
+                // final single geometry measurement. Existing chapter boot stays untouched.
+                val capture = if (preserveAnchor) "window.LexiPaged && window.LexiPaged.captureStyleAnchor();" else ""
+                val fonts = buildFontFaceInjectionScript(readerSettings.customFontName, readerSettings.typography.roleFonts, readerSettings.publisherFonts)
+                val theme = buildThemeInjectionScript(readerSettings, forceScrollMode = true)
+                val custom = buildUserCustomCssScript(readerSettings.customCss)
+                val aids = buildReadingAidsInjectionScript(readerSettings)
+                // Color/paper/animation-only changes refresh paint caches without changing
+                // the page geometry or quantizing the reader's saved ratio.
+                val finalRefresh = if (geometryChanged) "window.LexiPaged.recalc();" else "window.LexiPaged.refreshPaint();"
                 val marginPx = readerSettings.horizontalMarginDp.coerceIn(8, 48)
+                val layout = readerSettings.typography.layout
+                val margins = layout.margins(marginPx,true)
                 val speedMs = readerSettings.pageTurnSpeedMs.coerceIn(150, 600)
                 val animStyle = readerSettings.pageTurnStyle.name
                 val hasPrevJs = if (hasPrevChapter) "true" else "false"
@@ -507,6 +594,13 @@ fun PagedReader(
                 wv.evaluateJavascript(
                     """
                     (function(){
+                      window.__lexiFlipWrapped = true; window.__lexiPagedMode = true;
+                      $capture
+                      $fonts
+                      $theme
+                      $custom
+                      $aids
+                      window.LexiPaged && window.LexiPaged.reassertStyles && window.LexiPaged.reassertStyles(false);
                       window.__lexiTapZonesEnabled = false;
                       window.lexiPageAnimate = function(){};
                       window.lexiChapterIn = function(){};
@@ -517,17 +611,20 @@ fun PagedReader(
                         window.LexiPaged.configure({
                           pageAnimation: '$animStyle',
                           speedMs: $speedMs,
-                          marginPx: $marginPx
+                          marginPx: $marginPx,
+                          marginLeftPx: ${margins.left}, marginRightPx: ${margins.right},
+                          marginTopPx: ${margins.top}, marginBottomPx: ${margins.bottom},
+                          wideSpread: ${layout.wideSpread}
                         });
                         window.LexiPaged.setChapters({ hasPrev: $hasPrevJs, hasNext: $hasNextJs });
-                        window.LexiPaged.invalidate();
-                        window.LexiPaged.recalc();
+                        $finalRefresh
                       }
                     })();
                     """.trimIndent(),
                     null
                 )
                 wv.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
+                wv.evaluateJavascript("window.lexiRepaintWordHighlight && window.lexiRepaintWordHighlight();", null)
             }
         }
     }
@@ -576,44 +673,62 @@ fun PagedReader(
         }
     }
 
-    LaunchedEffect(activeSentenceIndex, pageLoadedKey, isLifecycleResumed) {
+    // Changing the sentence only paints it. Explicit Follow is the only
+    // action that re-enables automatic navigation after a manual page turn.
+    LaunchedEffect(followSpeech, pageLoadedKey, isLifecycleResumed) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+            wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.setSpeechFollow($followSpeech);", null)
+        }
+    }
+    LaunchedEffect(activeSentenceIndex, followSpeech, jumpToHighlightedSentence, pageLoadedKey, isLifecycleResumed) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
             val isActive = if (activeSentenceIndex >= 0) "true" else "false"
+            val navigate = followSpeech || jumpToHighlightedSentence
             runCatching {
                 wv.evaluateJavascript(
-                    "window.__lexiTtsActive = $isActive; window.lexiHighlightSentence && window.lexiHighlightSentence($activeSentenceIndex, true);",
+                    "window.__lexiTtsActive = $isActive; window.lexiHighlightSentence && window.lexiHighlightSentence($activeSentenceIndex, $navigate, $jumpToHighlightedSentence);",
                     null
                 )
             }
         }
     }
 
+    var lastHandledPageJumpTs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(targetPageTrigger, pageLoadedKey, isLifecycleResumed) {
         val trigger = targetPageTrigger ?: return@LaunchedEffect
+        if (trigger.second == lastHandledPageJumpTs) return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
         if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+            lastHandledPageJumpTs = trigger.second
             runCatching {
-                wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.goToPage(${trigger.first}, false);", null)
+                wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.goToUserPage(${trigger.first});", null)
             }
         }
     }
 
+    var lastHandledFlipTs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(pageFlipTrigger, pageLoadedKey, isLifecycleResumed) {
         val trigger = pageFlipTrigger ?: return@LaunchedEffect
+        if (trigger.second == lastHandledFlipTs) return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
         if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+            lastHandledFlipTs = trigger.second
             runCatching {
                 wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.flip(${trigger.first});", null)
             }
         }
     }
 
+    var lastHandledRatioJumpTs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(ratioJumpTrigger, pageLoadedKey, isLifecycleResumed) {
         val trigger = ratioJumpTrigger ?: return@LaunchedEffect
+        if (trigger.second == lastHandledRatioJumpTs) return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
         if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
-            val ratio = String.format(Locale.US, "%.4f", trigger.first.coerceIn(0f, 1f))
+            lastHandledRatioJumpTs = trigger.second
+            val ratio = trigger.first.coerceIn(0f, 1f).toString()
             runCatching {
                 wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.goToRatio($ratio, false);", null)
             }
@@ -686,6 +801,7 @@ fun PagedReader(
                         .fillMaxSize()
                         .testTag("paged_reader"),
                     factory = { ctx ->
+                        ReaderChapterSurface(ctx, createContent = {
                         PagedWebView(ctx).apply {
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -697,8 +813,6 @@ fun PagedReader(
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
                             }
-                            onResume()
-                            resumeTimers()
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = false
@@ -726,31 +840,38 @@ fun PagedReader(
                                     isAliveProvider = { !this@apply.isDestroyedOrDead },
                                     enableSentenceTapProvider = { latestEnableSentenceTap },
                                     onSentenceTappedCallback = { idx ->
-                                        post { if (!this@apply.isDestroyedOrDead) latestOnSentenceTapped(idx) }
+                                        post { if (isDisplayed(this@apply)) latestOnSentenceTapped(idx) }
                                     },
                                     onTextSelectedCallback = { rectInfo ->
                                         post {
-                                            if (!this@apply.isDestroyedOrDead) {
+                                            if (isDisplayed(this@apply)) {
                                                 this@apply.hasActiveJsSelection = rectInfo.text.isNotBlank()
                                                 latestOnTextSelected(rectInfo.text, rectInfo.sentenceIndex)
                                                 latestOnTextSelectedRect(rectInfo)
                                             }
                                         }
                                     },
-                                    onPageStateChangedCallback = { curPage, totalPages ->
+                                    onPagedPositionChangedCallback = { state, token ->
                                         post {
-                                            if (!this@apply.isDestroyedOrDead) {
-                                                latestOnPageStateChanged(curPage, totalPages)
-                                                val ratio = if (totalPages <= 1) 0f else {
-                                                    (curPage.toFloat() / (totalPages - 1).toFloat()).coerceIn(0f, 1f)
+                                            // The old document can still post a callback while the
+                                            // replacement is loading. Ignore it, including its ratio.
+                                            if (isRequested(this@apply) && chapterLoadToken == token) {
+                                                if (token != presentedChapterToken) {
+                                                    pendingPageState = state
+                                                } else {
+                                                    latestOnPageStateChanged(state.page, state.total)
+                                                    latestOnProgressRatioChanged(state.savedRatio)
+                                                    latestOnVisibleSentenceChanged(state.visibleSentence)
                                                 }
-                                                latestOnProgressRatioChanged(ratio)
                                             }
                                         }
                                     },
+                                    onUserPageNavigationCallback = {
+                                        post { if (isDisplayed(this@apply)) latestOnUserPageNavigation() }
+                                    },
                                     onPageBoundaryReachedCallback = { dir ->
                                         post {
-                                            if (this@apply.isDestroyedOrDead) return@post
+                                            if (!isDisplayed(this@apply)) return@post
                                             if (dir < 0 && latestHasPrevChapter) {
                                                 latestOnPrevChapter()
                                             } else if (dir > 0) {
@@ -763,19 +884,32 @@ fun PagedReader(
                                         }
                                     },
                                     onCenterTappedCallback = {
-                                        post { if (!this@apply.isDestroyedOrDead) latestOnCenterTapped() }
+                                        post { if (isDisplayed(this@apply)) latestOnCenterTapped() }
+                                    },
+                                    onPagedSurfaceTappedCallback = {
+                                        post {
+                                            if (isDisplayed(this@apply)) {
+                                                // The DOM has already ruled out links/highlights/selection.
+                                                // Use actual native coordinates, never its synthetic click XY.
+                                                val zone = consumeNativeTapZone()
+                                                if (zone != null) latestTapZone?.invoke(zone)
+                                            }
+                                        }
+                                    },
+                                    onPageTurnCommittedCallback = {
+                                        post { if (isDisplayed(this@apply)) latestPageTurnHaptic() }
                                     },
                                     onExternalLinkClickedCallback = { url ->
-                                        post { if (!this@apply.isDestroyedOrDead) latestOnExternalLink(url) }
+                                        post { if (isDisplayed(this@apply)) latestOnExternalLink(url) }
                                     },
                                     onInternalLinkClickedCallback = { url ->
-                                        post { if (!this@apply.isDestroyedOrDead) latestOnInternalLink(url) }
+                                        post { if (isDisplayed(this@apply)) latestOnInternalLink(url) }
                                     },
                                     onHighlightTappedCallback = { id ->
-                                        post { if (!this@apply.isDestroyedOrDead) latestOnHighlightTapped(id) }
+                                        post { if (isDisplayed(this@apply)) latestOnHighlightTapped(id) }
                                     },
                                     onActiveSentenceCenterYCallback = { frac ->
-                                        post { if (!this@apply.isDestroyedOrDead) latestOnActiveSentenceCenterY(frac) }
+                                        post { if (isDisplayed(this@apply)) latestOnActiveSentenceCenterY(frac) }
                                     }
                                 ),
                                 "LexiBridge"
@@ -788,7 +922,7 @@ fun PagedReader(
                                     if ((view as? PagedWebView)?.isDestroyedOrDead == true) return true
                                     val url = request?.url?.toString().orEmpty()
                                     if (!url.startsWith(EpubParser.ASSET_BASE_URL) && isSafeExternalUrl(url)) {
-                                        post { if (!this@apply.isDestroyedOrDead) latestOnExternalLink(url) }
+                                        post { if (isDisplayed(this@apply)) latestOnExternalLink(url) }
                                         return true
                                     }
                                     if (url.startsWith(EpubParser.ASSET_BASE_URL) ||
@@ -797,7 +931,7 @@ fun PagedReader(
                                         url.startsWith("about:blank#") ||
                                         url.startsWith("#")
                                     ) {
-                                        post { if (!this@apply.isDestroyedOrDead) latestOnInternalLink(url) }
+                                        post { if (isDisplayed(this@apply)) latestOnInternalLink(url) }
                                         return true
                                     }
                                     return true
@@ -811,6 +945,7 @@ fun PagedReader(
                                     val url = request?.url?.toString() ?: return null
                                     return runCatching {
                                         val corsHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+                                        ReaderBackgroundStore.intercept(ctx,url,latestSettings.themeDecor.customBackgroundId)?.let { return@runCatching it }
                                         if (url == "${EpubParser.ASSET_BASE_URL}__lexi_assets/paged-engine.js") {
                                             return@runCatching WebResourceResponse(
                                                 "application/javascript",
@@ -847,11 +982,9 @@ fun PagedReader(
                                                     StandardCharsets.UTF_8.name()
                                                 )
                                                 val fontDir = File(ctx.filesDir, "custom_fonts")
-                                                val target = fontDir.listFiles()?.firstOrNull {
-                                                    it.name == decoded || it.nameWithoutExtension == decoded
-                                                }
+                                                val target = com.example.data.prefs.ReaderFontFiles.find(fontDir,decoded)
                                                 if (target != null && target.exists()) {
-                                                    val mime = if (target.extension.equals("otf", true)) "font/otf" else "font/ttf"
+                                                    val mime = com.example.data.prefs.ReaderFontFiles.mime(target)
                                                     return@runCatching WebResourceResponse(
                                                         mime,
                                                         null,
@@ -894,9 +1027,11 @@ fun PagedReader(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    if ((view as? PagedWebView)?.isDestroyedOrDead == true) return
-                                    consecutiveRendererFailures = 0
-                                    pageLoadedKey = lastLoadedKey
+                                    val wv = view as? PagedWebView ?: return
+                                    if (!isRequested(wv)) return
+                                    val surface = wv.parent as? ReaderChapterSurface<*> ?: return
+                                    surface.acceptDocument { token ->
+                                    if (!isRequested(wv) || wv.chapterLoadToken != token) return@acceptDocument
 
                                     val anchoredJson = JSONArray().apply {
                                         latestAnchoredTerms.filter { it.termScope == "WORD" && it.isEnabled }.forEach { term ->
@@ -913,7 +1048,11 @@ fun PagedReader(
                                     }
 
                                     val settingsNow = latestSettings
+                                    wv.appliedReaderSettings = settingsNow
+                                    wv.appliedChapterEdges = latestHasPrevChapter to latestHasNextChapter
                                     val marginPx = settingsNow.horizontalMarginDp.coerceIn(8, 48)
+                                    val layout = settingsNow.typography.layout
+                                    val margins = layout.margins(marginPx,true)
                                     val speedMs = settingsNow.pageTurnSpeedMs.coerceIn(150, 600)
                                     val animStyle = settingsNow.pageTurnStyle.name
                                     val hasPrevJs = if (latestHasPrevChapter) "true" else "false"
@@ -926,27 +1065,33 @@ fun PagedReader(
                                     val initRatio = latestInitialRatio
                                     val initAnchor = latestInitialAnchor
                                     val activeIdx = latestActiveSentence
+                                    val followNow = latestFollowSpeech
+                                    val jumpNow = latestJumpToHighlight
+                                    val navigateHighlight = followNow || jumpNow
 
                                     // 1. Pre-set __lexiFlipWrapped = true so buildThemeInjectionScript never wraps lexiFlipPage
                                     //    with legacy document.body.animate (which destroys translate3d(-pageIndex * pageW) and crashes WebView).
                                     view?.evaluateJavascript("window.__lexiFlipWrapped = true; window.__lexiPagedMode = true;", null)
-                                    view?.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName), null)
+                                    view?.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName, settingsNow.typography.roleFonts, settingsNow.publisherFonts), null)
+                                    view?.evaluateJavascript(publisherFontScript, null)
                                     view?.evaluateJavascript(buildThemeInjectionScript(settingsNow, forceScrollMode = true), null)
                                     view?.evaluateJavascript(buildUserCustomCssScript(settingsNow.customCss), null)
                 view?.evaluateJavascript("window.LexiPaged && window.LexiPaged.reassertStyles && window.LexiPaged.reassertStyles();", null)
 
                                     // 2. Inject and initialize the self-contained the paged reader Paged Engine (`paged-engine.js`)
+                                    view?.evaluateJavascript(readingAidsScript, null)
+                                    view?.evaluateJavascript("window.__lexiCustomTapZones = ${latestTapZone != null};",null)
                                     if (pagedEngineScriptText.isNotBlank()) {
                                         view?.evaluateJavascript(pagedEngineScriptText, null)
                                     }
 
                                     val ratioRestoreJs = if (initRatio != null && initRatio > 0f && initPage == 0) {
-                                        val rStr = String.format(Locale.US, "%.4f", initRatio.coerceIn(0f, 1f))
+                                        val rStr = initRatio.coerceIn(0f, 1f).toString()
                                         "window.LexiPaged.goToRatio($rStr, false);"
                                     } else ""
 
                                     val anchorJs = if (!initAnchor.isNullOrBlank()) {
-                                        "setTimeout(function(){ window.lexiScrollToAnchor && window.lexiScrollToAnchor(${JSONObject.quote(initAnchor)}); }, 60);"
+                                        "window.lexiScrollToAnchor && window.lexiScrollToAnchor(${JSONObject.quote(initAnchor)});"
                                     } else ""
 
                                     view?.evaluateJavascript(
@@ -958,6 +1103,7 @@ fun PagedReader(
                                           if (window.lexiApplyAnchoredTerms) {
                                             window.lexiApplyAnchoredTerms($anchoredJson);
                                           }
+                                          ${buildReadingAidsInjectionScript(settingsNow)}
                                           if (window.LexiPaged) {
                                             window.lexiFlipPage = function(d){ return window.LexiPaged.flip(d || 0); };
                                             window.lexiGoToPage = function(p, a){ return window.LexiPaged.goToPage(p, !!a); };
@@ -965,22 +1111,45 @@ fun PagedReader(
                                             window.LexiPaged.configure({
                                               pageAnimation: '$animStyle',
                                               speedMs: $speedMs,
-                                              marginPx: $marginPx
+                                              marginPx: $marginPx,
+                          marginLeftPx: ${margins.left}, marginRightPx: ${margins.right},
+                          marginTopPx: ${margins.top}, marginBottomPx: ${margins.bottom},
+                          wideSpread: ${layout.wideSpread}
                                             });
                                             window.LexiPaged.setChapters({ hasPrev: $hasPrevJs, hasNext: $hasNextJs });
                                             window.LexiPaged.setNeighbor('prev', $prevQuoted, $prevBaseQuoted);
                                             window.LexiPaged.setNeighbor('next', $nextQuoted, $nextBaseQuoted);
                                             window.LexiPaged.invalidate();
-                                            window.LexiPaged.recalc($initPage);
-                                            $ratioRestoreJs
                                           }
-                                          $anchorJs
-                                          ${if (activeIdx >= 0) "setTimeout(function(){ window.lexiHighlightSentence && window.lexiHighlightSentence($activeIdx, true); }, 80);" else ""}
                                         })();
                                         """.trimIndent(),
                                         null
                                     )
-                                    view?.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
+                                    wv.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
+                                    val positionScript = """
+                                        (function(){
+                                          if (window.LexiPaged) {
+                                            window.LexiPaged.recalc($initPage);
+                                            $ratioRestoreJs
+                                            window.LexiPaged.setSpeechFollow($followNow);
+                                          }
+                                          $anchorJs
+                                          ${if (activeIdx >= 0) "window.lexiHighlightSentence && window.lexiHighlightSentence($activeIdx, $navigateHighlight, $jumpNow);" else ""}
+                                        })();
+                                    """.trimIndent()
+                                    surface.present(token, positionScript, canPresent = { isRequested(wv) && wv.chapterLoadToken == token }) {
+                                        if (!isRequested(wv) || wv.chapterLoadToken != token) return@present
+                                        consecutiveRendererFailures = 0
+                                        wv.presentedChapterToken = token
+                                        pageLoadedKey = lastLoadedKey
+                                        wv.pendingPageState?.let { state ->
+                                            latestOnPageStateChanged(state.page, state.total)
+                                            latestOnProgressRatioChanged(state.savedRatio)
+                                            latestOnVisibleSentenceChanged(state.visibleSentence)
+                                        }
+                                        wv.pendingPageState = null
+                                    }
+                                    }
                                 }
 
                                 override fun onRenderProcessGone(
@@ -992,20 +1161,12 @@ fun PagedReader(
                                         "WebView renderer terminated (didCrash=${detail?.didCrash()}); recovering cleanly."
                                     )
                                     val dead = view as? PagedWebView
-                                    if (dead != null) {
-                                        destroyPagedWebViewSafely(dead)
-                                        if (webViewRef === dead) {
-                                            webViewRef = null
-                                        }
-                                    } else {
-                                        view?.let { v ->
-                                            runCatching {
-                                                v.stopLoading()
-                                                (v.parent as? ViewGroup)?.removeView(v)
-                                                v.destroy()
-                                            }
-                                        }
-                                    }
+                                    if (dead?.isDestroyedOrDead == true) return true
+                                    val owner = dead?.parent as? ReaderChapterSurface<*>
+                                    if (owner != null) owner.dispose()
+                                    else if (dead != null) destroyPagedWebViewSafely(dead)
+                                    if (owner !== surfaceRef) return true
+                                    webViewRef = null
                                     lastLoadedKey = ""
                                     pageLoadedKey = ""
                                     consecutiveRendererFailures++
@@ -1015,27 +1176,42 @@ fun PagedReader(
                                     return true
                                 }
                             }
-                            webViewRef = this
                         }
+                        }, destroyContent = ::destroyPagedWebViewSafely).also { surfaceRef = it }
                     },
-                    update = { wv ->
-                        wv.setBackgroundColor(effectiveBgColor.toArgb())
-                        if (zipOpenCompleted && lastLoadedKey != contentKey && !wv.isDestroyedOrDead) {
+                    update = { surface ->
+                        if (!surface.isDisposed && zipOpenCompleted && lastLoadedKey != contentKey) {
                             lastLoadedKey = contentKey
                             pageLoadedKey = ""
-                            wv.scrollTo(0, 0)
+                            webViewRef = null // outgoing renderer is now display-only
+                            val (wv, token) = surface.beginLoad(effectiveBgColor.toArgb()) {
+                                lastLoadedKey = ""
+                            } ?: return@AndroidView
+                            webViewRef = wv
+                            wv.setBackgroundColor(effectiveBgColor.toArgb())
+                            wv.chapterLoadToken = token
+                            wv.pendingPageState = null
+                            Log.d("LexiReaderRender", "paged load chapter=${chapterPayload.chapterIndex} token=$token")
                             wv.loadDataWithBaseURL(
                                 chapterPayload.baseUrl,
-                                chapterPayload.htmlWithSentenceSpans,
+                                stampReaderChapterDocument(chapterPayload.htmlWithSentenceSpans, token),
                                 "text/html",
                                 "UTF-8",
                                 null
                             )
                         }
+                        webViewRef?.takeIf { !it.isDestroyedOrDead }?.let { wv ->
+                            wv.gestureControls = gestureControls?.let { controls ->
+                                controls.copy(onPreview={value->if(isDisplayed(wv))controls.onPreview(value)},
+                                    onFinished={value->if(isDisplayed(wv))controls.onFinished(value)})
+                            }
+                            wv.setBackgroundColor(effectiveBgColor.toArgb())
+                        }
                     },
-                    onRelease = { wv ->
-                        destroyPagedWebViewSafely(wv)
-                        if (webViewRef === wv) {
+                    onRelease = { surface ->
+                        surface.dispose()
+                        if (surfaceRef === surface) {
+                            surfaceRef = null
                             webViewRef = null
                         }
                     }

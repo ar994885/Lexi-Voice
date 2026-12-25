@@ -1,227 +1,271 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.db.PronunciationRuleEntity
+import com.example.epub.ReaderParagraphEditAnchor
+import com.example.epub.ReaderParagraphEdits
 
-/**
- * Edited terms for one book: text edits that change what the reader shows and what
- * the exported EPUB contains. Kept separate from TTS pronunciation rules, which
- * change what the voice says and never touch the page.
- */
+/** Captured at the moment the user taps Edit, not reconstructed after the selection disappears. */
+data class ReaderTermSelection(
+    val chapterKey: String,
+    val sentenceIndex: Int,
+    val startOffset: Int,
+    val endOffset: Int,
+    val occurrenceIndex: Int,
+    val originalParagraph:String?=null,
+    val existingRuleId:Long?=null
+) {
+    val valid: Boolean get() = chapterKey.isNotBlank() && sentenceIndex >= 0 && startOffset >= 0 && endOffset > startOffset &&
+        (originalParagraph==null || ReaderParagraphEdits.validRange(originalParagraph,startOffset,endOffset))
+    val locationScope:String get()=if(originalParagraph!=null)ReaderParagraphEdits.RANGE_SCOPE else "WORD"
+}
+
+data class ReaderParagraphSelection(val anchor: ReaderParagraphEditAnchor,val sentenceIndex:Int,
+    val sentenceIndices:Set<Int> = setOf(sentenceIndex),val legacyChapterKey:String=anchor.chapterKey)
+
+data class ReaderEditDraft(
+    val id: Long = 0L,
+    val original: String,
+    val replacement: String,
+    val scope: String,
+    val matchCase: Boolean,
+    val anchor: ReaderTermSelection? = null,
+    val enabled: Boolean = true,
+    val wholeWordOnly: Boolean = true
+)
+
+/** One book's non-destructive visual edits. Pronunciation remains in its own existing screen. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderEditedTermsSheet(
     terms: List<PronunciationRuleEntity>,
     prefillText: String = "",
-    onSave: (
-        id: Long,
-        original: String,
-        replacement: String,
-        termScope: String,
-        matchCase: Boolean,
-        sentenceIndex: Int,
-        startOffset: Int,
-        endOffset: Int
-    ) -> Unit,
+    selection: ReaderTermSelection? = null,
+    paragraphSelection: ReaderParagraphSelection? = null,
+    onSave: (ReaderEditDraft) -> Unit,
     onDelete: (Long) -> Unit,
+    onEnabled: (Long, Boolean) -> Unit,
+    onExportCopy: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var editing by remember { mutableStateOf<PronunciationRuleEntity?>(null) }
-    var creating by remember { mutableStateOf(prefillText.isNotBlank()) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)
-        ) {
-            Text("Edited Terms", style = MaterialTheme.typography.titleLarge)
-            Text(
-                text = "Applies to this book only: the reader shows the replacement and the " +
-                    "exported EPUB contains it. Pronunciation rules are untouched.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
-            )
-            TextButton(
-                onClick = { creating = true },
-                modifier = Modifier.testTag("edited_terms_add")
-            ) { Text("Add a term") }
-
-            if (terms.isEmpty()) {
-                Text(
-                    text = "No edited terms yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 16.dp)
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 380.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(terms, key = { it.id }) { term ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = term.findText + " → " + term.replaceWith,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    text = if (term.termScope == "WORD") "This word only" else "Whole book",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            TextButton(onClick = { editing = term }) { Text("Edit") }
-                            TextButton(onClick = { onDelete(term.id) }) {
-                                Text("Delete", color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                }
-            }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<PronunciationRuleEntity?>(null) }
+    val paragraphs = remember(terms) { terms.filter(ReaderParagraphEdits::isParagraphRule) }
+    val localEdits = remember(terms) { terms.filter { it.termScope != "BOOK" } }
+    val bookEdits = remember(terms) { terms.filter { it.termScope == "BOOK" } }
+    val entries = remember(selectedTab, localEdits,bookEdits,query) {
+        (if(selectedTab == 0) localEdits else bookEdits).filter {
+            query.isBlank() || it.findText.contains(query,true) || it.replaceWith.contains(query,true) ||
+                it.chapterKey.contains(query,true)
         }
     }
+    fun ruleDraft(rule: PronunciationRuleEntity) = ReaderEditDraft(rule.id,ReaderParagraphEdits.labelText(rule),rule.replaceWith,
+        rule.termScope,rule.matchCase,ReaderTermSelection(rule.chapterKey,rule.sentenceIndex,rule.startOffset,
+            rule.endOffset,rule.occurrenceIndex,rule.findText.takeIf{ReaderParagraphEdits.isRangeRule(rule)}),rule.isEnabled,rule.wholeWordOnly)
+    val selectedRanges=paragraphSelection?.let { p -> localEdits.filter { ReaderParagraphEdits.isRangeRule(it) &&
+        it.chapterKey==p.anchor.chapterKey && it.occurrenceIndex==p.anchor.ordinal && it.isEnabled } }.orEmpty()
+    val selectedParagraphRules = paragraphSelection?.let { selection ->
+        paragraphs.filter { it.chapterKey == selection.anchor.chapterKey && it.occurrenceIndex == selection.anchor.ordinal }
+    }.orEmpty()
 
-    val target = editing
-    if (creating || target != null) {
-        EditorDialog(
-            existing = target,
-            prefillOriginal = prefillText,
-            onDismiss = {
-                creating = false
-                editing = null
-            },
-            onConfirm = { original, replacement, scope, matchCase, sentence, start, end ->
-                onSave(target?.id ?: 0L, original, replacement, scope, matchCase, sentence, start, end)
-                creating = false
-                editing = null
+    val legacyInParagraph=paragraphSelection?.let{p->localEdits.any{it.termScope=="WORD"&&it.isEnabled&&it.chapterKey==p.legacyChapterKey&&it.sentenceIndex in p.sentenceIndices}}?:false
+    val paragraphDraft=paragraphSelection?.takeIf { selectedParagraphRules.size<=1 && selectedRanges.isEmpty() && !legacyInParagraph }?.let { p ->
+        selectedParagraphRules.singleOrNull()?.let(::ruleDraft) ?: ReaderEditDraft(
+            original=p.anchor.original,replacement=p.anchor.original,scope=ReaderParagraphEdits.SCOPE,matchCase=true,
+            anchor=ReaderTermSelection(p.anchor.chapterKey,p.sentenceIndex,0,p.anchor.original.length,p.anchor.ordinal))
+    }
+    val exact=selection?.let { sel -> localEdits.firstOrNull{it.id==sel.existingRuleId} ?: localEdits.firstOrNull{it.termScope==sel.locationScope&&
+        it.chapterKey==sel.chapterKey&&it.occurrenceIndex==sel.occurrenceIndex&&it.startOffset==sel.startOffset&&
+        it.endOffset==sel.endOffset&&(sel.originalParagraph!=null||it.sentenceIndex==sel.sentenceIndex)} }
+    val overlapping=selection?.let{sel -> sel.originalParagraph!=null && selectedRanges.any {
+        it.id!=exact?.id && it.startOffset<sel.endOffset&&sel.startOffset<it.endOffset
+    }} ?:false
+    val selectionDraft=when{
+        exact!=null -> ruleDraft(exact)
+        selectedParagraphRules.isNotEmpty() -> paragraphDraft
+        selection?.valid==true && !overlapping -> ReaderEditDraft(
+            original=selection.originalParagraph?.substring(selection.startOffset,selection.endOffset) ?: prefillText,
+            replacement=prefillText,scope=selection.locationScope,matchCase=false,anchor=selection)
+        else -> paragraphDraft
+    }
+    var editing by remember(prefillText,selection,paragraphSelection) {
+        mutableStateOf(if(prefillText.isNotBlank())selectionDraft else null)
+    }
+    // Selection opens the same editor directly. The library of edits is for
+    // the Manage action; it does not flash behind the edit dialog.
+    if(prefillText.isBlank() || editing==null) ModalBottomSheet(onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.76f).padding(horizontal = 16.dp)) {
+            Text("Edit book text", style = MaterialTheme.typography.titleLarge)
+            Text("For this book only. Reader and EPUB export use these edits; original files, TTS and cast remain unchanged.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 6.dp))
+            TabRow(selectedTabIndex = selectedTab) {
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text={Text("Selected text (${localEdits.size})")})
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text={Text("This book (${bookEdits.size})")})
             }
-        )
+            if (prefillText.isNotBlank()) {
+                if(selectionDraft!=null) Button(onClick={selectedTab=0;editing=selectionDraft},
+                    modifier=Modifier.fillMaxWidth().padding(top=8.dp).testTag("edited_terms_selected")) {
+                    Text("Edit selected text")
+                } else {
+                    Text(if(overlapping)"This selection overlaps an existing edit. Edit that entry below instead."
+                        else "This selection cannot be safely anchored. Select text within a supported paragraph or edit an existing entry.",
+                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick={selectedTab=1;editing=ReaderEditDraft(original=prefillText,replacement=prefillText,scope="BOOK",matchCase=false)}) {
+                        Text("Create book-wide replacement instead")
+                    }
+                }
+            } else if(selectedTab==0) {
+                Text("Select a word, phrase or passage in the reader and tap Edit. Expand to the paragraph when needed.",
+                    style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=10.dp))
+            } else {
+                TextButton(onClick={editing=ReaderEditDraft(original="",replacement="",scope="BOOK",matchCase=false)},
+                    modifier=Modifier.testTag("edited_terms_add")) { Text("Add book-wide replacement") }
+            }
+            OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,label={Text("Find an edit")},
+                modifier=Modifier.fillMaxWidth().padding(vertical=6.dp))
+            if (entries.isEmpty()) {
+                Text(if(query.isNotBlank())"No matching edits." else if(selectedTab==0)"No location-specific edits yet." else "No book-wide edits yet.",
+                    style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier=Modifier.padding(vertical=16.dp))
+            } else LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                items(entries,key={it.id}) { rule ->
+                    val conflict=!rule.isEnabled && ReaderParagraphEdits.isLocationRule(rule) && localEdits.any { other ->
+                        other.id!=rule.id&&other.isEnabled&&ReaderParagraphEdits.isLocationRule(other)&&
+                            other.chapterKey==rule.chapterKey&&other.occurrenceIndex==rule.occurrenceIndex&&
+                            (ReaderParagraphEdits.isParagraphRule(other)||ReaderParagraphEdits.isParagraphRule(rule)||
+                                other.startOffset<rule.endOffset&&rule.startOffset<other.endOffset)
+                    }
+                    ListItem(headlineContent={
+                        Text(ReaderParagraphEdits.labelText(rule),maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }, supportingContent={
+                        Column {
+                            Text("→ " + rule.replaceWith,maxLines=3,overflow=TextOverflow.Ellipsis)
+                            Text(when(rule.termScope) {
+                                "WORD", ReaderParagraphEdits.RANGE_SCOPE -> "Selected text · ${rule.chapterKey.substringAfterLast('/')}"
+                                ReaderParagraphEdits.SCOPE -> "Selected text · Paragraph ${rule.occurrenceIndex+1} · ${rule.chapterKey.substringAfterLast('/')}"
+                                else -> "This book"
+                            },style=MaterialTheme.typography.labelSmall)
+                            if(conflict)Text("Disable the overlapping edit first.",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+                            Row {
+                                TextButton(onClick={editing=ruleDraft(rule)}) {Text("Edit")}
+                                TextButton(onClick={deleting=rule}) {Text("Delete",color=MaterialTheme.colorScheme.error)}
+                            }
+                        }
+                    },trailingContent={Switch(checked=rule.isEnabled,enabled=!conflict,onCheckedChange={onEnabled(rule.id,it)})})
+                    HorizontalDivider()
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if(entries.isEmpty()) Spacer(Modifier.weight(1f))
+            HorizontalDivider()
+            Button(onClick=onExportCopy,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp).testTag("reader_edit_export_copy")){
+                Text("Export edited EPUB copy")
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+    editing?.let { draft ->
+        ReaderEditDialog(draft,onDismiss={editing=null;if(prefillText.isNotBlank())onDismiss()},
+            onSave={onSave(it);selectedTab=if(it.scope=="BOOK")1 else 0;editing=null;if(prefillText.isNotBlank())onDismiss()},
+            onExpand=if(draft.id==0L && draft.scope!=ReaderParagraphEdits.SCOPE && paragraphDraft!=null) {
+                { editing=paragraphDraft }
+            }else null,
+            onNarrow=if(draft.id==0L && draft.scope==ReaderParagraphEdits.SCOPE &&
+                selectionDraft!=null&&selectionDraft.scope!=ReaderParagraphEdits.SCOPE){ {editing=selectionDraft} }else null)
+    }
+    deleting?.let { rule ->
+        AlertDialog(onDismissRequest={deleting=null},title={Text("Remove this edit?")},
+            text={Text("Other applicable edits will still work. The original EPUB is unchanged.")},
+            confirmButton={TextButton(onClick={onDelete(rule.id);deleting=null}){Text("Remove")}},
+            dismissButton={TextButton(onClick={deleting=null}){Text("Cancel")}})
     }
 }
 
 @Composable
-private fun EditorDialog(
-    existing: PronunciationRuleEntity?,
-    prefillOriginal: String = "",
-    onDismiss: () -> Unit,
-    onConfirm: (String, String, String, Boolean, Int, Int, Int) -> Unit
-) {
-    var original by remember { mutableStateOf(existing?.findText ?: prefillOriginal) }
-    var replacement by remember { mutableStateOf(existing?.replaceWith ?: "") }
-    var scope by remember { mutableStateOf(existing?.termScope ?: "BOOK") }
-    var matchCase by remember { mutableStateOf(existing?.matchCase ?: false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Edit Term") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = original,
-                    onValueChange = { original = it },
-                    label = { Text("Original Text") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edited_term_original")
-                )
-                OutlinedTextField(
-                    value = replacement,
-                    onValueChange = { replacement = it },
-                    label = { Text("Replacement Text") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edited_term_replacement")
-                )
-                Text("Scope", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = scope == "WORD",
-                        onClick = { scope = "WORD" },
-                        label = { Text("This word") },
-                        modifier = Modifier.testTag("edited_term_scope_word")
-                    )
-                    FilterChip(
-                        selected = scope == "BOOK",
-                        onClick = { scope = "BOOK" },
-                        label = { Text("Whole book") },
-                        modifier = Modifier.testTag("edited_term_scope_book")
-                    )
+private fun ReaderEditDialog(draft: ReaderEditDraft,onDismiss:()->Unit,onSave:(ReaderEditDraft)->Unit,
+    onExpand:(()->Unit)?=null,onNarrow:(()->Unit)?=null) {
+    val paragraph=draft.scope==ReaderParagraphEdits.SCOPE
+    val clipboard=LocalClipboardManager.current
+    var original by remember(draft) { mutableStateOf(draft.original) }
+    var replacement by remember(draft) { mutableStateOf(draft.replacement) }
+    var scope by remember(draft) { mutableStateOf(draft.scope) }
+    var matchCase by remember(draft) { mutableStateOf(draft.matchCase) }
+    var wholeWordOnly by remember(draft) { mutableStateOf(draft.wholeWordOnly) }
+    var pasteError by remember(draft){mutableStateOf(false)}
+    val canSave=original.isNotBlank() && replacement.length<=ReaderParagraphEdits.MAX_LENGTH && (!paragraph || replacement.isNotBlank()) &&
+        (scope=="BOOK" || draft.anchor?.valid==true || draft.id>0L&&scope=="WORD")
+    AlertDialog(onDismissRequest=onDismiss,
+        title={Text("Edit book text")},
+        text={
+            Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                if(!paragraph){
+                    Text("Apply to",style=MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected=scope!="BOOK",enabled=draft.anchor?.valid==true && (draft.id==0L || draft.scope!="BOOK"),
+                            onClick={scope=draft.anchor?.locationScope ?: "WORD";original=draft.original},label={Text("Selected text")},
+                            modifier=Modifier.testTag("edited_term_scope_word"))
+                        FilterChip(selected=scope=="BOOK",enabled=draft.id==0L || draft.scope=="BOOK",onClick={scope="BOOK"},label={Text("This book")},
+                            modifier=Modifier.testTag("edited_term_scope_book"))
+                    }
+                }else Text("Selected text · whole paragraph",style=MaterialTheme.typography.labelLarge)
+                if(onExpand!=null && scope!="BOOK")TextButton(onClick=onExpand,modifier=Modifier.testTag("edited_paragraph_selected")){Text("Expand to whole paragraph")}
+                if(onNarrow!=null)TextButton(onClick=onNarrow){Text("Use original selection")}
+                if(paragraph || scope!="BOOK")Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+                    Text("Original (untouched)",style=MaterialTheme.typography.labelMedium)
+                    TextButton(onClick={clipboard.setText(AnnotatedString(original))}){Text("Copy original")}
                 }
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(
-                        checked = matchCase,
-                        onCheckedChange = { matchCase = it },
-                        modifier = Modifier.testTag("edited_term_match_case")
-                    )
-                    Text("Match case", style = MaterialTheme.typography.bodyMedium)
+                OutlinedTextField(value=original,onValueChange={original=it},readOnly=paragraph || scope!="BOOK",
+                    label={Text("Original text")},modifier=Modifier.fillMaxWidth().testTag("edited_term_original"),maxLines=5)
+                if(paragraph || scope!="BOOK")Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("Modified text",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
+                    TextButton(onClick={
+                        clipboard.getText()?.text?.let { text ->
+                            pasteError=text.length>ReaderParagraphEdits.MAX_LENGTH
+                            if(!pasteError)replacement=text
+                        }
+                    }){Text("Paste")}
+                    TextButton(onClick={replacement=original;pasteError=false}){Text("Reset")}
                 }
-                Text(
-                    text = if (scope == "WORD") {
-                        "Only the occurrence you selected is changed."
-                    } else {
-                        "Every occurrence in this book is changed."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                OutlinedTextField(value=replacement,onValueChange={
+                    pasteError=it.length>ReaderParagraphEdits.MAX_LENGTH
+                    if(!pasteError)replacement=it
+                },
+                    label={Text("Replacement text")},modifier=Modifier.fillMaxWidth().testTag("edited_term_replacement"),minLines=if(paragraph)4 else 2,maxLines=8)
+                if(pasteError)Text("The edit limit is ${ReaderParagraphEdits.MAX_LENGTH} characters. The original draft is unchanged.",
+                    style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
+                if(paragraph) Text("Only this source paragraph changes. Existing formatting tags are retained; new text uses the style at the edit boundary. Audio and original sentence IDs stay intact, so visual timing may differ if the text changes substantially.",
+                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                else {
+                    if(scope=="BOOK") Row(verticalAlignment=Alignment.CenterVertically) {
+                        Checkbox(checked=matchCase,onCheckedChange={matchCase=it},modifier=Modifier.testTag("edited_term_match_case"))
+                        Text("Match case")
+                    }
+                    if(scope=="BOOK") Row(verticalAlignment=Alignment.CenterVertically) {
+                        Checkbox(checked=wholeWordOnly,onCheckedChange={wholeWordOnly=it})
+                        Text("Whole word only")
+                    }
+                    Text(if(scope!="BOOK")"Only this location changes. Other matches use book-wide rules." else "Every matching occurrence in this book changes.",
+                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (original.isNotBlank()) {
-                        onConfirm(
-                            original,
-                            replacement,
-                            scope,
-                            matchCase,
-                            existing?.sentenceIndex ?: 0,
-                            existing?.startOffset ?: 0,
-                            existing?.endOffset ?: 0
-                        )
-                    }
-                },
-                modifier = Modifier.testTag("edited_term_save")
-            ) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
+        confirmButton={TextButton(enabled=canSave,onClick={onSave(draft.copy(original=if(scope==ReaderParagraphEdits.RANGE_SCOPE)draft.anchor?.originalParagraph ?: original else original,replacement=replacement,scope=scope,
+            matchCase=matchCase,anchor=if(scope=="BOOK")null else draft.anchor,wholeWordOnly=wholeWordOnly))},modifier=Modifier.testTag("edited_term_save")){Text("Save")}},
+        dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
 }

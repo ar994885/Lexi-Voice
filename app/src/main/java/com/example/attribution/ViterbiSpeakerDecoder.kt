@@ -30,7 +30,9 @@ internal class ViterbiSpeakerDecoder(
     /** Same, but that character was named in the narrative immediately before. */
     private val thirdPartyMentionedProb: Double = 0.45,
     /** Two quotes inside one paragraph are almost always the same utterance. */
-    private val sameParagraphContinuationProb: Double = 0.88
+    private val sameParagraphContinuationProb: Double = 0.88,
+    /** Minimum posterior probability required before emitting an unanchored decoder guess. */
+    private val abstentionThreshold: Double = 0.56
 ) {
 
     /** One dialogue turn, reduced to the facts the decoder is allowed to use. */
@@ -51,7 +53,16 @@ internal class ViterbiSpeakerDecoder(
         val addressedInAdjacentTurn: Set<String> = emptySet(),
         /** True when the narrative right before this turn names the character. */
         val introducedInNarrative: Set<String> = emptySet()
-    )
+    ) {
+        /** True when this turn carries any direct cue beyond bare sequence position. */
+        val hasLocalEvidence: Boolean
+            get() = lockedSpeaker != null ||
+                mentionedNames.isNotEmpty() ||
+                mentionWeight.values.any { it > 0.0 } ||
+                requiredGender != null ||
+                addressedInAdjacentTurn.isNotEmpty() ||
+                introducedInNarrative.isNotEmpty()
+    }
 
     internal data class DecodedScene(
         val speakers: List<String?>,
@@ -85,7 +96,14 @@ internal class ViterbiSpeakerDecoder(
         if (t == 1) {
             val best = emission[0].indices.maxByOrNull { emission[0][it] } ?: 0
             val posterior = exp(emission[0][best])
-            return DecodedScene(listOf(candidates[best]), listOf(posterior.toFloat()), emission[0][best])
+            val turn0 = turns[0]
+            val shouldAbstain = turn0.lockedSpeaker == null &&
+                (!turn0.hasLocalEvidence || posterior < abstentionThreshold)
+            return if (shouldAbstain) {
+                DecodedScene(listOf(null), listOf(posterior.toFloat().coerceIn(0f, 1f)), emission[0][best])
+            } else {
+                DecodedScene(listOf(candidates[best]), listOf(posterior.toFloat().coerceIn(0f, 1f)), emission[0][best])
+            }
         }
 
         // dp over pairs (previous, current): (k + 1) * k states, index = a * k + b with a = noneState
@@ -188,6 +206,12 @@ internal class ViterbiSpeakerDecoder(
             }
         }
 
+        val distinctLockedSpeakers = turns.mapNotNull { it.lockedSpeaker }
+            .distinctBy { NameLexicon.key(it) }
+        val isEstablishedTwoPersonExchange = distinctLockedSpeakers.size == 2 ||
+            (distinctLockedSpeakers.size == 1 && candidates.size == 2 &&
+                turns.any { it.addressedInAdjacentTurn.isNotEmpty() || it.mentionedNames.size == 2 })
+        val hasAnyAnchor = distinctLockedSpeakers.isNotEmpty()
         val speakers = MutableList<String?>(t) { null }
         val confidences = MutableList(t) { 0f }
         for (turn in 0 until t) {
@@ -205,9 +229,29 @@ internal class ViterbiSpeakerDecoder(
                     marginal = logAddExp(marginal, alpha[turn][idx] + beta[turn][idx])
                 }
             }
-            val posterior = if (marginal == NEG_INF || logZ == NEG_INF) 0.5 else exp(marginal - logZ)
-            speakers[turn] = candidates[chosen]
-            confidences[turn] = posterior.toFloat().coerceIn(0.5f, 0.95f)
+            val posterior = if (marginal == NEG_INF || logZ == NEG_INF) 0.0 else exp(marginal - logZ)
+            val turnData = turns[turn]
+            val allowAlternation = isEstablishedTwoPersonExchange
+            // Enforce strict rule: a single anchor alone never invents a third speaker;
+            // only an established two-person exchange may alternate without local cues.
+            val chosenKey = NameLexicon.key(candidates[chosen])
+            // A nearby named subject or direct address is local evidence, not blind
+            // turn alternation. Permit it even without an explicit speech-tag anchor.
+            val hasDirectLocalEvidence = (turnData.mentionedNames + turnData.introducedInNarrative +
+                turnData.addressedInAdjacentTurn).any { NameLexicon.key(it) == chosenKey }
+            val abstain = turnData.lockedSpeaker == null && (
+                (!hasAnyAnchor && !hasDirectLocalEvidence) ||
+                    (!allowAlternation && !turnData.hasLocalEvidence) ||
+                    (!allowAlternation && posterior < abstentionThreshold) ||
+                    (allowAlternation && posterior < 0.48 && !turnData.hasLocalEvidence)
+                )
+            if (abstain) {
+                speakers[turn] = null
+                confidences[turn] = posterior.toFloat().coerceIn(0f, 1f)
+            } else {
+                speakers[turn] = candidates[chosen]
+                confidences[turn] = posterior.toFloat().coerceIn(0f, 0.95f)
+            }
         }
         return DecodedScene(speakers, confidences, bestScore)
     }
@@ -240,8 +284,9 @@ internal class ViterbiSpeakerDecoder(
 
             var score = 0.0
             if (turn.mentionedNames.any { it.equals(candidate, ignoreCase = true) }) score += 0.9
+            val candKey = NameLexicon.key(candidate)
             val weight = turn.mentionWeight.entries
-                .firstOrNull { it.key.equals(candidate, ignoreCase = true) }?.value ?: 0.0
+                .firstOrNull { NameLexicon.key(it.key) == candKey }?.value ?: 0.0
             score += 0.6 * min(weight, 2.0)
 
             val required = turn.requiredGender

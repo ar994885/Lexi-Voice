@@ -3,6 +3,7 @@ package com.example.data.prefs
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -13,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.ReaderThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,7 +33,9 @@ enum class ReaderFontFamily(val label: String) {
 enum class ReaderTextAlign(val label: String) {
     PUBLISHER("Publisher Default"),
     LEFT("Left"),
-    JUSTIFY("Justify")
+    JUSTIFY("Justify"),
+    CENTER("Center"),
+    RIGHT("Right")
 }
 
 enum class ReaderMode(val label: String) {
@@ -74,7 +78,14 @@ data class ReaderSettings(
     val keepScreenAwake: Boolean = false,
     val pageTurnSound: Boolean = false,
     val pageTurnStyle: PageTurnStyle = PageTurnStyle.CURL_SHADOW,
-    val pageTurnSpeedMs: Int = 300
+    val pageTurnSpeedMs: Int = 300,
+    val footer: ReaderFooterSettings = ReaderFooterSettings(),
+    val typography: ReaderTypographySettings = ReaderTypographySettings(),
+    val bookTypographyEnabled: Boolean = false,
+    val themeDecor: ReaderThemeDecor = ReaderThemeDecor(),
+    val focus: ReaderFocusOptions = ReaderFocusOptions(),
+    val gestures: ReaderGestureOptions = ReaderGestureOptions(),
+    val publisherFonts: ReaderPublisherFonts = ReaderPublisherFonts()
 )
 
 data class TtsSettings(
@@ -115,6 +126,12 @@ data class FloatingOverlaySettings(
 class PreferencesRepository(private val context: Context) {
 
     private object Keys {
+        val READER_TOOLBAR = stringPreferencesKey("reader_toolbar_json")
+        val READER_GESTURES = stringPreferencesKey("reader_gesture_options_v1")
+        val READER_FOCUS = stringPreferencesKey("reader_focus_options_v1")
+        val READER_THEME_DECOR = stringPreferencesKey("reader_theme_decor_v1")
+        val READER_FOOTER = stringPreferencesKey("reader_footer_v1")
+        val READER_TYPOGRAPHY = stringPreferencesKey("reader_typography_v1")
         val READER_FONT_SIZE = floatPreferencesKey("reader_font_size")
         val READER_LINE_SPACING = floatPreferencesKey("reader_line_spacing")
         val READER_THEME = stringPreferencesKey("reader_theme")
@@ -150,6 +167,7 @@ class PreferencesRepository(private val context: Context) {
 
         val LIBRARY_GRID_VIEW = booleanPreferencesKey("library_grid_view")
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val APP_UI_DENSITY = stringPreferencesKey("app_ui_density")
         val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
         val SAVED_EXPORT_FOLDERS = stringPreferencesKey("saved_export_folders_json")
         val PASTE_SCRATCHPAD_TEXT = stringPreferencesKey("paste_scratchpad_text")
@@ -224,12 +242,144 @@ class PreferencesRepository(private val context: Context) {
             keepScreenAwake = prefs[Keys.READER_KEEP_AWAKE] ?: false,
             pageTurnSound = prefs[Keys.READER_PAGE_TURN_SOUND] ?: false,
             pageTurnStyle = pageTurnStyle,
-            pageTurnSpeedMs = (prefs[Keys.READER_PAGE_TURN_SPEED_MS] ?: 300).coerceIn(150, 600)
+            pageTurnSpeedMs = (prefs[Keys.READER_PAGE_TURN_SPEED_MS] ?: 300).coerceIn(150, 600),
+            footer = ReaderFooterSettings.decode(prefs[Keys.READER_FOOTER]),
+            typography = ReaderTypographySettings.decode(prefs[Keys.READER_TYPOGRAPHY]),
+            themeDecor = ReaderThemeDecor.decode(prefs[Keys.READER_THEME_DECOR]),
+            focus = ReaderFocusOptions.decode(prefs[Keys.READER_FOCUS]),
+            gestures = ReaderGestureOptions.decode(prefs[Keys.READER_GESTURES])
         )
+    }
+
+    /** Native chrome preferences are independent of the WebView rendering settings.
+     * Rearranging buttons does not reinject CSS, repaginate, or reload the book. */
+    val readerToolbarSettings:Flow<ReaderToolbarSettings> = context.dataStore.data.map{
+        ReaderToolbarSettings.decode(it[Keys.READER_TOOLBAR])
+    }.distinctUntilChanged()
+    suspend fun saveReaderToolbarSettings(settings:ReaderToolbarSettings){
+        context.dataStore.edit{it[Keys.READER_TOOLBAR]=settings.encode()}
     }
 
     val readerSettings: Flow<ReaderSettings> = context.dataStore.data.map { prefs ->
         decodeReaderSettings(prefs)
+    }.distinctUntilChanged()
+
+    private fun bookProfileKey(bookId: Long) = stringPreferencesKey("reader_book_typography_v1_$bookId")
+    private fun bookProfileEnabledKey(bookId: Long) = booleanPreferencesKey("reader_book_typography_enabled_v1_$bookId")
+    private fun publisherFontsKey(bookId:Long)=stringPreferencesKey("reader_publisher_fonts_v1_$bookId")
+
+    private fun decodeBookReaderSettings(prefs: Preferences, bookId: Long): ReaderSettings {
+        val global = decodeReaderSettings(prefs)
+        if(bookId<=0)return global
+        val scoped = if(prefs[bookProfileEnabledKey(bookId)]==true)
+            ReaderBookTypography.decode(prefs[bookProfileKey(bookId)],global).copy(bookTypographyEnabled=true)
+        else global
+        return scoped.copy(publisherFonts=ReaderPublisherFonts.decode(prefs[publisherFontsKey(bookId)]))
+    }
+
+    fun readerSettingsForBook(bookId: Long): Flow<ReaderSettings> =
+        context.dataStore.data.map { decodeBookReaderSettings(it, bookId) }.distinctUntilChanged()
+
+    /** Apply book-local typography and global non-typography changes in a single DataStore edit. */
+    suspend fun updateReaderSettingsForBook(bookId: Long, transform: (ReaderSettings) -> ReaderSettings) {
+        if (bookId <= 0) { updateReaderSettings(transform); return }
+        context.dataStore.edit { prefs ->
+            val global = decodeReaderSettings(prefs)
+            val effective = decodeBookReaderSettings(prefs, bookId)
+            val updated = transform(effective)
+            val enabled = updated.bookTypographyEnabled
+            if(updated.publisherFonts!=effective.publisherFonts) {
+                val mapping=updated.publisherFonts.entries()
+                if(mapping.isEmpty())prefs.remove(publisherFontsKey(bookId))
+                else prefs[publisherFontsKey(bookId)]=ReaderPublisherFonts(mapping).encode()
+            }
+            if (enabled) {
+                val profile = if (!effective.bookTypographyEnabled)
+                    ReaderBookTypography.decode(prefs[bookProfileKey(bookId)], updated)
+                else updated
+                prefs[bookProfileKey(bookId)] = ReaderBookTypography.encode(profile)
+            }
+            prefs[bookProfileEnabledKey(bookId)] = enabled
+            // Turning on/off changes scope only. Neither switch overwrites global typography.
+            val globalUpdated = if (enabled || effective.bookTypographyEnabled)
+                ReaderBookTypography.copyStyle(global, updated) else updated
+            writeReaderSettings(prefs, globalUpdated)
+        }
+    }
+
+    /** Read one consistent preference snapshot, including disabled saved book profiles. */
+    suspend fun exportReaderOptions(books: List<com.example.data.db.BookEntity>): JSONObject {
+        val prefs = context.dataStore.data.first()
+        val global = decodeReaderSettings(prefs)
+        val profiles = JSONArray()
+        books.forEach { book ->
+            val saved = prefs[bookProfileKey(book.id)] ?: return@forEach
+            profiles.put(JSONObject().put("book", ReaderOptionsBackup.identity(book))
+                .put("enabled", prefs[bookProfileEnabledKey(book.id)] == true)
+                .put("typography", ReaderOptionsBackup.encodeTypography(ReaderBookTypography.decode(saved,global))))
+        }
+        val publisherFonts=JSONArray()
+        books.forEach{book->
+            val raw=prefs[publisherFontsKey(book.id)] ?: return@forEach
+            val maps=ReaderPublisherFonts.decode(raw)
+            if(maps.entries().isNotEmpty())publisherFonts.put(JSONObject().put("book",ReaderOptionsBackup.identity(book))
+                .put("mappings",JSONArray(maps.encode())))
+        }
+        return JSONObject().put("version",ReaderOptionsBackup.VERSION)
+            .put("global",ReaderOptionsBackup.encodeGlobal(global)).put("profiles",profiles).put("publisherFonts",publisherFonts)
+            .put("toolbar",JSONObject(ReaderToolbarSettings.decode(prefs[Keys.READER_TOOLBAR]).encode()))
+    }
+
+    /** Explicit opt-in from the reader restore dialog; one DataStore transaction for all preferences. */
+    suspend fun restoreReaderOptions(raw: JSONObject, books: List<com.example.data.db.BookEntity>): ReaderOptionsRestoreSummary {
+        val plan = ReaderOptionsBackup.plan(raw,books) ?: return ReaderOptionsRestoreSummary()
+        val installedFonts = ReaderFontFiles.names(java.io.File(context.filesDir,"custom_fonts")).toSet()
+        val publisherPlan=ReaderOptionsBackup.publisherFontPlan(raw,books)
+        context.dataStore.edit { prefs ->
+            val previous = decodeReaderSettings(prefs)
+            val global = plan.global?.let { ReaderOptionsBackup.decodeGlobal(it,previous,installedFonts) } ?: previous
+            if (plan.global != null) writeReaderSettings(prefs, global)
+            raw.optJSONObject("toolbar")?.takeIf{it.optJSONArray("top")!=null&&it.optJSONArray("bottom")!=null&&it.has("showSeek")}
+                ?.let { prefs[Keys.READER_TOOLBAR]=ReaderToolbarSettings.decode(it.toString()).encode() }
+            for (profile in plan.profiles) {
+                val current = ReaderBookTypography.decode(prefs[bookProfileKey(profile.id)],global)
+                val restored = ReaderOptionsBackup.decodeTypography(profile.typography,current,installedFonts)
+                prefs[bookProfileKey(profile.id)] = ReaderBookTypography.encode(restored)
+                prefs[bookProfileEnabledKey(profile.id)] = profile.enabled
+            }
+            publisherPlan.forEach{(id,maps)->
+                val restored=maps.resolve(installedFonts)
+                if(restored.entries().isNotEmpty())prefs[publisherFontsKey(id)]=restored.encode()
+            }
+        }
+        return ReaderOptionsRestoreSummary(plan.global != null,plan.profiles.size,plan.skipped)
+    }
+
+    /** A deliberately deleted font must not leave a broken selection in a saved book profile. */
+    suspend fun clearDeletedReaderFont(name: String) {
+        context.dataStore.edit { prefs ->
+            val global = decodeReaderSettings(prefs)
+            fun clear(s: ReaderSettings): ReaderSettings {
+                val body = if (s.fontFamily == ReaderFontFamily.CUSTOM && s.customFontName == name)
+                    s.copy(fontFamily = ReaderFontFamily.ORIGINAL, customFontName = "") else s
+                return body.copy(typography=body.typography.copy(roleFonts=body.typography.roleFonts.withoutDeleted(name)))
+            }
+            if (clear(global) != global) writeReaderSettings(prefs, clear(global))
+            val publisherKeys=prefs.asMap().keys.filter{it.name.startsWith("reader_publisher_fonts_v1_")}
+            publisherKeys.forEach{rawKey->
+                val key=stringPreferencesKey(rawKey.name)
+                val before=ReaderPublisherFonts.decode(prefs[key])
+                val after=before.withoutDeleted(name)
+                if(after!=before){if(after.entries().isEmpty())prefs.remove(key)else prefs[key]=after.encode()}
+            }
+            val keys = prefs.asMap().keys.filter { it.name.startsWith("reader_book_typography_v1_") }
+            for (key in keys) {
+                val profileKey = stringPreferencesKey(key.name)
+                val old = ReaderBookTypography.decode(prefs[profileKey], global)
+                val new = clear(old)
+                if (new != old) prefs[profileKey] = ReaderBookTypography.encode(new)
+            }
+        }
     }
 
     val ttsSettings: Flow<TtsSettings> = context.dataStore.data.map { prefs ->
@@ -246,6 +396,14 @@ class PreferencesRepository(private val context: Context) {
 
     val appThemeMode: Flow<AppThemeMode> = context.dataStore.data.map {
         AppThemeMode.fromStored(it[Keys.APP_THEME_MODE])
+    }
+
+    val appUiDensity: Flow<AppUiDensity> = context.dataStore.data.map {
+        AppUiDensity.fromStored(it[Keys.APP_UI_DENSITY])
+    }.distinctUntilChanged()
+
+    suspend fun setAppUiDensity(density: AppUiDensity) {
+        context.dataStore.edit { it[Keys.APP_UI_DENSITY] = density.name }
     }
 
     val isGridView: Flow<Boolean> = context.dataStore.data.map { it[Keys.LIBRARY_GRID_VIEW] ?: true }
@@ -274,40 +432,48 @@ class PreferencesRepository(private val context: Context) {
     suspend fun updateReaderSettings(transform: (ReaderSettings) -> ReaderSettings) {
         context.dataStore.edit { prefs ->
             val current = decodeReaderSettings(prefs)
-            val updated = transform(current)
-            val rawBrightness = updated.brightnessLevel
-            val safeBrightness = if (rawBrightness < 0f) -1f else rawBrightness.coerceIn(0.05f, 1.0f)
-
-            prefs[Keys.READER_FONT_SIZE] = updated.fontSizeSp.coerceIn(12f, 36f)
-            prefs[Keys.READER_LINE_SPACING] = updated.lineSpacing.coerceIn(1.0f, 2.2f)
-            prefs[Keys.READER_THEME] = updated.themeMode.name
-            prefs[Keys.READER_MARGIN] = updated.horizontalMarginDp.coerceIn(8, 48)
-            prefs[Keys.READER_SERIF] = updated.fontFamily == ReaderFontFamily.SERIF || updated.fontFamily == ReaderFontFamily.ORIGINAL
-            prefs[Keys.AUDIOBOOK_REWIND_SEC] = updated.audiobookRewindSeconds.coerceIn(1, 300)
-            prefs[Keys.AUDIOBOOK_FORWARD_SEC] = updated.audiobookForwardSeconds.coerceIn(1, 300)
-            prefs[Keys.READER_FONT_FAMILY] = updated.fontFamily.name
-            prefs[Keys.READER_USE_PUBLISHER_STYLING] = updated.usePublisherStyling
-            prefs[Keys.READER_PARAGRAPH_SPACING] = updated.paragraphSpacingEm.coerceIn(0f, 2.0f)
-            prefs[Keys.READER_TEXT_ALIGN] = updated.textAlign.name
-            prefs[Keys.READER_BRIGHTNESS] = safeBrightness
-            prefs[Keys.READER_MODE] = updated.readingMode.name
-            prefs[Keys.READER_CUSTOM_CSS] = updated.customCss
-            prefs[Keys.VOLUME_KEYS_TURN_PAGES] = updated.volumeKeysTurnPages
-            prefs[Keys.SHOW_LIBRARY_FOLDERS] = updated.showLibraryFolders
-            prefs[Keys.CUSTOM_THEME_BG] = updated.customThemeBgHex
-            prefs[Keys.CUSTOM_THEME_TEXT] = updated.customThemeTextHex
-            prefs[Keys.CUSTOM_THEME_LINK] = updated.customThemeLinkHex
-            prefs[Keys.CUSTOM_FONT_NAME] = updated.customFontName
-            // Every field is written by hand here, so a field that is added to
-            // ReaderSettings and decoded but not listed below is silently dropped:
-            // the transform runs, nothing is stored, and the switch snaps back.
-            prefs[Keys.READER_SHOW_STATUS_BAR] = updated.showSystemStatusBar
-            prefs[Keys.READER_KEEP_AWAKE] = updated.keepScreenAwake
-            prefs[Keys.READER_PAGE_TURN_SOUND] = updated.pageTurnSound
-            prefs[Keys.READER_PAGED_MODE_INTRODUCED] = true
-            prefs[Keys.READER_PAGE_TURN_STYLE] = updated.pageTurnStyle.name
-            prefs[Keys.READER_PAGE_TURN_SPEED_MS] = updated.pageTurnSpeedMs.coerceIn(150, 600)
+            writeReaderSettings(prefs, transform(current))
         }
+    }
+
+    private fun writeReaderSettings(prefs: MutablePreferences, updated: ReaderSettings) {
+        val rawBrightness = updated.brightnessLevel
+        val safeBrightness = if (rawBrightness < 0f) -1f else rawBrightness.coerceIn(0.05f, 1.0f)
+
+        prefs[Keys.READER_FONT_SIZE] = updated.fontSizeSp.coerceIn(12f, 36f)
+        prefs[Keys.READER_LINE_SPACING] = updated.lineSpacing.coerceIn(1.0f, 2.2f)
+        prefs[Keys.READER_THEME] = updated.themeMode.name
+        prefs[Keys.READER_MARGIN] = updated.horizontalMarginDp.coerceIn(8, 48)
+        prefs[Keys.READER_SERIF] = updated.fontFamily == ReaderFontFamily.SERIF || updated.fontFamily == ReaderFontFamily.ORIGINAL
+        prefs[Keys.AUDIOBOOK_REWIND_SEC] = updated.audiobookRewindSeconds.coerceIn(1, 300)
+        prefs[Keys.AUDIOBOOK_FORWARD_SEC] = updated.audiobookForwardSeconds.coerceIn(1, 300)
+        prefs[Keys.READER_FONT_FAMILY] = updated.fontFamily.name
+        prefs[Keys.READER_USE_PUBLISHER_STYLING] = updated.usePublisherStyling
+        prefs[Keys.READER_PARAGRAPH_SPACING] = updated.paragraphSpacingEm.coerceIn(0f, 2.0f)
+        prefs[Keys.READER_TEXT_ALIGN] = updated.textAlign.name
+        prefs[Keys.READER_BRIGHTNESS] = safeBrightness
+        prefs[Keys.READER_MODE] = updated.readingMode.name
+        prefs[Keys.READER_CUSTOM_CSS] = updated.customCss
+        prefs[Keys.VOLUME_KEYS_TURN_PAGES] = updated.volumeKeysTurnPages
+        prefs[Keys.SHOW_LIBRARY_FOLDERS] = updated.showLibraryFolders
+        prefs[Keys.CUSTOM_THEME_BG] = updated.customThemeBgHex
+        prefs[Keys.CUSTOM_THEME_TEXT] = updated.customThemeTextHex
+        prefs[Keys.CUSTOM_THEME_LINK] = updated.customThemeLinkHex
+        prefs[Keys.CUSTOM_FONT_NAME] = updated.customFontName
+        // Every field is written by hand here, so a field that is added to
+        // ReaderSettings and decoded but not listed below is silently dropped:
+        // the transform runs, nothing is stored, and the switch snaps back.
+        prefs[Keys.READER_SHOW_STATUS_BAR] = updated.showSystemStatusBar
+        prefs[Keys.READER_KEEP_AWAKE] = updated.keepScreenAwake
+        prefs[Keys.READER_PAGE_TURN_SOUND] = updated.pageTurnSound
+        prefs[Keys.READER_PAGED_MODE_INTRODUCED] = true
+        prefs[Keys.READER_PAGE_TURN_STYLE] = updated.pageTurnStyle.name
+        prefs[Keys.READER_PAGE_TURN_SPEED_MS] = updated.pageTurnSpeedMs.coerceIn(150, 600)
+        prefs[Keys.READER_FOOTER] = updated.footer.encode()
+        prefs[Keys.READER_TYPOGRAPHY] = updated.typography.encode()
+        prefs[Keys.READER_THEME_DECOR] = updated.themeDecor.encode()
+        prefs[Keys.READER_FOCUS] = updated.focus.encode()
+        prefs[Keys.READER_GESTURES] = updated.gestures.encode()
     }
 
     suspend fun updateTtsSettings(transform: (TtsSettings) -> TtsSettings) {

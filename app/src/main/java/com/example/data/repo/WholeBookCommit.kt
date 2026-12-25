@@ -1,8 +1,12 @@
 package com.example.data.repo
 
+import com.example.attribution.CastNarrativeConfig
 import com.example.attribution.CastReconciliation
 import com.example.attribution.CastScanRecord
+import com.example.attribution.ChapterScriptSupport
 import com.example.attribution.Gender
+import com.example.attribution.NameLexicon
+import com.example.attribution.SavedCastUpgrade
 import com.example.data.db.BookCharacterEntity
 import com.example.data.db.ChapterSpeakerScriptEntity
 import com.example.tts.CharacterVoiceCatalog
@@ -22,6 +26,7 @@ interface CastCommitStore {
     suspend fun updateCharacter(character: BookCharacterEntity)
     suspend fun insertCharacter(character: BookCharacterEntity): Long
     suspend fun getChapterScript(bookId: Long, chapterIndex: Int): ChapterSpeakerScriptEntity?
+    suspend fun getAllChapterScripts(bookId: Long): List<ChapterSpeakerScriptEntity> = emptyList()
     suspend fun upsertChapterScript(script: ChapterSpeakerScriptEntity)
     suspend fun deleteChapterScript(bookId: Long, chapterIndex: Int)
     fun parseAliases(aliasesJson: String): List<String>
@@ -91,7 +96,8 @@ object WholeBookCommit {
         reconciliation: CastReconciliation,
         availableLocalVoices: List<TtsVoiceOption>,
         localeTag: String,
-        record: CastScanRecord
+        record: CastScanRecord,
+        narrativeConfig: CastNarrativeConfig = CastNarrativeConfig()
     ) {
         val covered = results.map { it.chapterIndex }.toSet() + clearScriptChapters
         val missing = (readableChapters - covered).sorted()
@@ -108,7 +114,8 @@ object WholeBookCommit {
                 bookId = bookId,
                 reconciliation = reconciliation,
                 availableLocalVoices = availableLocalVoices,
-                localeTag = localeTag
+                localeTag = localeTag,
+                narrativeConfig = narrativeConfig
             )
             writeScripts(
                 store = store,
@@ -130,7 +137,8 @@ object WholeBookCommit {
         bookId: Long,
         reconciliation: CastReconciliation,
         availableLocalVoices: List<TtsVoiceOption>,
-        localeTag: String
+        localeTag: String,
+        narrativeConfig: CastNarrativeConfig
     ) {
         val existingRows = store.getCharacters(bookId)
         val byKey = linkedMapOf<String, BookCharacterEntity>()
@@ -153,15 +161,25 @@ object WholeBookCommit {
             }
         }
 
-        // 1. Drop what the book no longer supports. A manual character is never dropped,
-        //    which the reconciler has already guaranteed; this is the belt to that braces.
+        // 1. Drop what the book no longer supports. Never delete a manual character OR a
+        //    character referenced by any verified line (re-read inside the transaction).
+        val allCurrentScripts = store.getAllChapterScripts(bookId)
+        val approvedSpeakerKeys = ChapterScriptSupport.collectVerifiedSpeakerKeys(
+            allCurrentScripts.map { it.assignmentsJson }
+        )
         val droppedKeys = reconciliation.droppedNames
             .map { it.lowercase(Locale.ROOT) }
             .toSet()
         val deletedIds = mutableSetOf<Long>()
         if (droppedKeys.isNotEmpty()) {
             existingRows
-                .filter { !it.isUserCustomized && it.canonicalName.lowercase(Locale.ROOT) in droppedKeys }
+                .filter { row ->
+                    val nameKey = NameLexicon.key(row.canonicalName)
+                    !row.isUserCustomized &&
+                        row.canonicalName.lowercase(Locale.ROOT) in droppedKeys &&
+                        nameKey !in approvedSpeakerKeys &&
+                        store.parseAliases(row.aliasesJson).none { NameLexicon.key(it) in approvedSpeakerKeys }
+                }
                 .forEach { row ->
                     if (deletedIds.add(row.id)) store.deleteCharacter(row.id)
                 }
@@ -198,8 +216,9 @@ object WholeBookCommit {
 
                 val needsVoice = !existing.isUserCustomized && existing.localVoiceName.isBlank()
                 val allocated = if (needsVoice) {
-                    CharacterVoiceCatalog.pickMultiEngineLocalVoice(
+                    CharacterVoiceCatalog.pickLocalVoiceForConfig(
                         gender = refinedGender,
+                        config = narrativeConfig,
                         availableVoices = availableLocalVoices,
                         preferredLocaleTag = localeTag,
                         alreadyUsedVoiceKeys = usedVoiceKeys,
@@ -221,8 +240,15 @@ object WholeBookCommit {
                     localEnginePackage = allocated?.enginePackage ?: existing.localEnginePackage,
                     localLocaleTag = allocated?.localeTag ?: existing.localLocaleTag,
                     pitchOffset = allocated?.pitchOffset ?: existing.pitchOffset,
-                    confidence = maxOf(existing.confidence, profile.confidence),
-                    mentionCount = maxOf(existing.mentionCount, profile.mentionCount)
+                    // The fresh analysis wins the numbers; the reader keeps the voice. Keeping
+                    // the larger of the two meant a count an earlier version inflated could never
+                    // be corrected by re-analysing the book.
+                    confidence = SavedCastUpgrade.confidence(
+                        existing.confidence,
+                        profile.confidence,
+                        existing.isUserCustomized
+                    ),
+                    mentionCount = SavedCastUpgrade.mentionCount(profile.mentionCount)
                 )
                 store.updateCharacter(updated)
                 byKey[key] = updated
@@ -235,8 +261,9 @@ object WholeBookCommit {
                         (usedEngines[updated.localEnginePackage] ?: 0) + 1
                 }
             } else {
-                val allocated = CharacterVoiceCatalog.pickMultiEngineLocalVoice(
+                val allocated = CharacterVoiceCatalog.pickLocalVoiceForConfig(
                     gender = detectedGender,
+                    config = narrativeConfig,
                     availableVoices = availableLocalVoices,
                     preferredLocaleTag = localeTag,
                     alreadyUsedVoiceKeys = usedVoiceKeys,
@@ -281,21 +308,38 @@ object WholeBookCommit {
         clearScriptChapters: Set<Int>
     ) {
         for (chapter in results) {
+            // Re-read inside the final transaction so any AI_VERIFIED or USER_APPROVED lines
+            // imported while the scan was running are preserved instead of overwritten.
             val existingScript = store.getChapterScript(bookId, chapter.chapterIndex)
+            val mergedJson = if (existingScript != null) {
+                val merged = ChapterScriptSupport.mergeAssignmentsPreservingProvenance(
+                    existing = ChapterScriptSupport.parseAssignmentsJson(existingScript.assignmentsJson),
+                    existingContentHash = existingScript.contentHash,
+                    incoming = ChapterScriptSupport.parseAssignmentsJson(chapter.assignmentsJson),
+                    incomingContentHash = chapter.contentHash
+                )
+                ChapterScriptSupport.serializeAssignmentsJson(merged)
+            } else {
+                chapter.assignmentsJson
+            }
             store.upsertChapterScript(
                 ChapterSpeakerScriptEntity(
                     id = existingScript?.id ?: 0L,
                     bookId = bookId,
                     chapterIndex = chapter.chapterIndex,
                     contentHash = chapter.contentHash,
-                    assignmentsJson = chapter.assignmentsJson,
+                    assignmentsJson = mergedJson,
                     analyzedAt = System.currentTimeMillis()
                 )
             )
         }
-        // A chapter that still exists but now has nothing to say must not keep an old script
-        // for export to read.
+        // A chapter that still exists but now has nothing to say must not keep a stale AUTO script,
+        // but never delete a script holding USER_APPROVED or AI_VERIFIED entries.
         for (chapterIndex in clearScriptChapters) {
+            val existing = store.getChapterScript(bookId, chapterIndex)
+            if (existing != null && ChapterScriptSupport.hasVerifiedAssignments(existing.assignmentsJson)) {
+                continue
+            }
             store.deleteChapterScript(bookId, chapterIndex)
         }
     }

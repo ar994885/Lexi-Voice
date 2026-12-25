@@ -1,5 +1,20 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+
+import androidx.compose.ui.platform.LocalDensity
+
+import com.example.data.prefs.isBottomEdge
+
+import com.example.data.prefs.AppUiDensity
+
+import com.example.ui.theme.bottomToolbarPadding
+
+import com.example.ui.theme.LocalAppUiDensity
+
+
+import com.example.ui.theme.chromeSpace
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +28,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -32,6 +48,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -66,6 +86,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Switch
@@ -82,6 +103,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -120,8 +143,13 @@ fun ReaderAppearanceBottomBar(
     onOpenTypographySheet: () -> Unit,
     onReadAloudClick: () -> Unit = {},
     onOpenMore: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenContents: () -> Unit = {},
+    onOpenThemes: () -> Unit = onOpenTypographySheet,
+    showSeek:Boolean=true,
+    customShortcuts:List<ReaderToolbarItem>?=null
 ) {
+    if(!showSeek && customShortcuts?.isEmpty()==true)return
     val theme = readerSettings.themeMode
     val isCustom = theme == ReaderThemeMode.CUSTOM
     val effectiveChromeBg = remember(theme, readerSettings.customThemeBgHex) {
@@ -142,25 +170,32 @@ fun ReaderAppearanceBottomBar(
         (currentChapterIndex + 1).toFloat() / totalChapters.coerceAtLeast(1) * 100f
         ).roundToInt().coerceIn(0, 100)
 
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+    val density = LocalAppUiDensity.current
+    val fontScale = LocalDensity.current.fontScale
+    val edgeCount = customShortcuts?.count { it.action.isBottomEdge() } ?: 0
+    val middleCount = customShortcuts?.count { !it.action.isBottomEdge() } ?: 6
+    val horizontalPadding = bottomToolbarPadding(maxWidth.value,middleCount,edgeCount,fontScale,
+        density == AppUiDensity.COMPACT)
     Surface(
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
         shape = RoundedCornerShape(28.dp),
         color = effectiveChromeBg,
         contentColor = effectiveText,
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = horizontalPadding.outer.dp, vertical = chromeSpace(4,8))
             .testTag("reader_appearance_bottom_bar")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = horizontalPadding.inner.dp, vertical = chromeSpace(3,8)),
+            verticalArrangement = Arrangement.spacedBy(chromeSpace(2,4))
         ) {
             // Row 1 — chapter slider with prev/next and one progress label (8.5.3).
-            Row(
+            if(showSeek) Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -257,80 +292,53 @@ fun ReaderAppearanceBottomBar(
                 }
             }
 
-            // Row 2 — four controls only: Read aloud, text size, theme, more (8.5.3).
-            // The seven theme dots that used to sit here are now a grid in the
-            // typography sheet, so this row stays reachable one-handed.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                IconButton(
-                    onClick = onReadAloudClick,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("reader_bottom_read_aloud_toggle")
-                ) {
-                    Icon(
-                        imageVector = if (isTtsActive) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isTtsActive) "Pause read aloud" else "Read aloud",
-                        tint = if (isTtsActive) MaterialTheme.colorScheme.primary else effectiveText
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.testTag("reader_bottom_display")
-                ) {
-                    TextButton(
-                        onClick = {
-                            onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp - 1f).coerceIn(12f, 36f)) }
-                        },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.testTag("reader_font_minus")
-                    ) {
-                        Text("A−", style = MaterialTheme.typography.labelLarge)
+            // Six compact shortcuts in the existing LexiVoice capsule. All actions
+            // enter the existing reader flows rather than starting duplicate players.
+            if(customShortcuts!=null)ReaderBottomShortcuts(customShortcuts,effectiveText) else {
+            val dark = if(isCustom) androidx.core.graphics.ColorUtils.calculateLuminance(
+                effectiveChromeBg.toArgb()) < .42 else theme.isDark
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.SpaceEvenly) {
+                ReaderBarShortcut(Icons.AutoMirrored.Filled.FormatListBulleted,"Contents",effectiveText,onOpenContents,Modifier.weight(1f),"reader_bottom_contents")
+                ReaderBarShortcut(Icons.AutoMirrored.Filled.MenuBook,if(isPaged)"Paged" else "Flow",effectiveText,{
+                    onUpdateSettings { it.copy(readingMode = if(it.readingMode==ReaderMode.PAGED)ReaderMode.SCROLL else ReaderMode.PAGED) }
+                },Modifier.weight(1f),"reader_bottom_mode")
+                ReaderBarShortcut(if(dark)Icons.Default.DarkMode else Icons.Default.BrightnessHigh,if(dark)"Night"else"Day",effectiveText,{
+                    onUpdateSettings { current ->
+                        val options=current.themeDecor
+                        val preferred=if(dark)options.lastDayTheme else options.lastNightTheme
+                        val candidate=runCatching{ReaderThemeMode.valueOf(preferred)}.getOrNull()
+                        val candidateDark=if(candidate==ReaderThemeMode.CUSTOM)
+                            runCatching{androidx.core.graphics.ColorUtils.calculateLuminance(android.graphics.Color.parseColor(current.customThemeBgHex))<.42}.getOrDefault(false)
+                            else candidate?.isDark
+                        val next=if(candidate!=null && candidateDark!=dark)candidate
+                            else if(dark)ReaderThemeMode.WARM_SEPIA else ReaderThemeMode.DARK_SLATE
+                        current.copy(themeMode=next,themeDecor=if(dark)options.copy(lastNightTheme=current.themeMode.name)
+                            else options.copy(lastDayTheme=current.themeMode.name))
                     }
-                    Text(
-                        text = "${readerSettings.fontSizeSp.roundToInt()}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = theme.secondaryText,
-                        modifier = Modifier.testTag("reader_font_size_label")
-                    )
-                    TextButton(
-                        onClick = {
-                            onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp + 1f).coerceIn(12f, 36f)) }
-                        },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.testTag("reader_font_plus")
-                    ) {
-                        Text("A+", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
+                },Modifier.weight(1f),"reader_bottom_day_night")
+                ReaderBarShortcut(Icons.Default.Palette,"Themes",effectiveText,onOpenThemes,Modifier.weight(1f),"reader_bottom_themes")
+                ReaderBarShortcut(if(isTtsActive)Icons.Default.Pause else Icons.Default.Headphones,"Listen",effectiveText,onReadAloudClick,Modifier.weight(1f),"reader_bottom_read_aloud_toggle")
+                ReaderBarShortcut(Icons.Default.Tune,"Options",effectiveText,onOpenTypographySheet,Modifier.weight(1f),"reader_bottom_appearance_sheet_button")
+            }
 
-                IconButton(
-                    onClick = onOpenTypographySheet,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("reader_bottom_appearance_sheet_button")
-                ) {
-                    Icon(Icons.Default.Palette, contentDescription = "Theme and display")
-                }
-
-                IconButton(
-                    onClick = onOpenMore,
-                    modifier = Modifier
-                        .size(44.dp)
-                        // Distinct from the top bar's reader_more_menu_button: both are
-                        // on screen together, so a shared tag is ambiguous.
-                        .testTag("reader_bottom_more")
-                ) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "More reader options")
-                }
             }
         }
     }
+    }
 }
+
+@Composable
+private fun ReaderBarShortcut(icon:ImageVector,label:String,textColor:Color,onClick:()->Unit,modifier:Modifier,tag:String) {
+    Column(modifier.heightIn(min=52.dp).clip(RoundedCornerShape(12.dp))
+        .clickable(role=androidx.compose.ui.semantics.Role.Button,onClick=onClick).testTag(tag)
+        .padding(vertical=5.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+        Icon(icon,contentDescription=null,tint=textColor,modifier=Modifier.size(21.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(label,style=MaterialTheme.typography.labelSmall,color=textColor,maxLines=1,overflow=TextOverflow.Ellipsis)
+    }
+}
+
 
 @Composable
 fun ReaderAudioPlayerDockedBar(
@@ -358,78 +366,304 @@ fun ReaderTypographySheet(
     onOpenCustomThemeDialog: () -> Unit = {},
     onPickCustomFont: () -> Unit,
     importedFonts: List<String> = emptyList(),
+    publisherFontInventory:com.example.epub.EpubPublisherFontInventory?=null,
+    publisherFontLoading:Boolean=false,
+    onScanPublisherFonts:()->Unit={},
     onSelectImportedFont: (String) -> Unit = {},
     onDeleteImportedFont: (String) -> Unit = {},
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onExportMetadata: () -> Unit = {},
+    onPickBackground: () -> Unit = {},
+    onUseCoverBackground: (() -> Unit)? = null,
+    backgroundImportRunning: Boolean = false,
+    autoScrollActive: Boolean = false,
+    onToggleAutoScroll: (Boolean) -> Unit = {},
+    onOpenTts: () -> Unit = {},
+    initialTab: Int = 0,
+    onDiagnostics: () -> Unit = {},
+    performanceHudEnabled: Boolean = false,
+    onTogglePerformanceHud: () -> Unit = {},
+    onCopyBenchmark: () -> Unit = {},
+    onExportReadingBackup: () -> Unit = {},
+    onRestoreReadingBackup: () -> Unit = {},
+    onCustomizeToolbars: () -> Unit = {}
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+        val tabs = listOf("Visual", "Themes", "Status", "Focus", "Gestures", "Misc")
+        var selected by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0,5)) }
+        val scrollStates = tabs.map { rememberScrollState() }
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.75f)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Reader options", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("Done") }
+            }
+            ScrollableTabRow(selectedTabIndex = selected, edgePadding = 8.dp) {
+                tabs.forEachIndexed { index, title ->
+                    Tab(selected = index == selected, onClick = { selected = index }, text = { Text(title) })
+                }
+            }
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(scrollStates[selected]).padding(chromeSpace(12,20)),
+                verticalArrangement = Arrangement.spacedBy(chromeSpace(8,14))
+            ) {
+                when (selected) {
+                    0 -> {
+                        ReaderSwitchRow("Use typography for this book", "Keep this book’s typography separate from global reader settings",
+                            readerSettings.bookTypographyEnabled, "reader_book_typography") { enabled ->
+                            onUpdateSettings { it.copy(bookTypographyEnabled = enabled) }
+                        }
+                        ReaderSwitchRow("EPUB default typography", "Use the original font, size, line-height and alignment; reader geometry and custom CSS still apply.",
+                            readerSettings.typography.publisherTypography && readerSettings.usePublisherStyling, "type_publisher_default") { enabled ->
+                            onUpdateSettings { it.copy(usePublisherStyling = if (enabled) true else it.usePublisherStyling,
+                                typography = it.typography.copy(publisherTypography = enabled)) }
+                        }
+                        // Mode and page-turn live at the top of the panel the reader opens most often.
+                        // Switching does not reload the chapter: both surfaces restore from the same
+                        // chapter-ratio, so the place survives the switch.
+                        ReadingModeSection(readerSettings = readerSettings, onUpdateSettings = onUpdateSettings)
+                        HorizontalDivider()
+
+                        // Font Size Slider + Steppers (12sp..36sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Font Size", style = MaterialTheme.typography.titleSmall)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp - 1f).coerceIn(12f, 36f), typography = it.typography.copy(publisherTypography = false, overrideTextSize = true)) }
+                                    },
+                                    modifier = Modifier.testTag("sheet_font_minus")
+                                ) {
+                                    Icon(Icons.Default.Remove, contentDescription = "Decrease Font Size")
+                    }
+                    Text(
+                        text = "${readerSettings.fontSizeSp.roundToInt()} sp",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    IconButton(
+                        onClick = {
+                            onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp + 1f).coerceIn(12f, 36f), typography = it.typography.copy(publisherTypography = false, overrideTextSize = true)) }
+                        },
+                        modifier = Modifier.testTag("sheet_font_plus")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Increase Font Size")
+                    }
+                }
+            }
+            ReaderSettledSlider(
+                value = readerSettings.fontSizeSp.coerceIn(12f, 36f),
+                onValueChange = { sz -> onUpdateSettings { it.copy(fontSizeSp = sz, typography = it.typography.copy(publisherTypography = false, overrideTextSize = true)) } },
+                valueRange = 12f..36f,
+                modifier = Modifier.testTag("sheet_font_size_slider")
+            )
+
+            // Font Family & Custom Font Picker Button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Typography & Layout", style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = onDismiss) {
-                    Text("Done")
+                Text("Story font", style = MaterialTheme.typography.titleSmall)
+                OutlinedButton(
+                    onClick = onPickCustomFont,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("pick_custom_font_button")
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Import font")
                 }
             }
-            // Mode and page-turn live at the top of the panel the reader opens most often.
-            // Switching does not reload the chapter: both surfaces restore from the same
-            // chapter-ratio, so the place survives the switch.
-            ReadingModeSection(readerSettings = readerSettings, onUpdateSettings = onUpdateSettings)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ReaderFontFamily.entries.forEach { family ->
+                    FilterChip(
+                        selected = readerSettings.fontFamily == family,
+                        onClick = { onUpdateSettings { it.copy(fontFamily = family, typography = it.typography.copy(publisherTypography = false)) } },
+                        leadingIcon = if (readerSettings.fontFamily == family) {
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = {
+                            Text(
+                                if (family == ReaderFontFamily.CUSTOM && readerSettings.customFontName.isNotBlank())
+                                    readerSettings.customFontName
+                                else family.label
+                            )
+                        },
+                        modifier = Modifier.testTag("font_family_${family.name.lowercase()}")
+                    )
+                }
+            }
+            if (importedFonts.isNotEmpty()) {
+                Text(
+                    text = "Imported Font Files",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    importedFonts.forEach { fontName ->
+                        val isActiveFont = readerSettings.fontFamily == ReaderFontFamily.CUSTOM &&
+                            readerSettings.customFontName == fontName
+                        FilterChip(
+                            selected = isActiveFont,
+                            onClick = { onSelectImportedFont(fontName) },
+                            label = { Text(fontName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Delete $fontName",
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { onDeleteImportedFont(fontName) }
+                                )
+                            },
+                            modifier = Modifier.testTag("imported_font_chip_$fontName")
+                        )
+                    }
+                }
+            }
+
+            ReaderRoleFontControls(readerSettings, importedFonts, onUpdateSettings)
+            ReaderPublisherFontControls(readerSettings,importedFonts,publisherFontInventory,publisherFontLoading,
+                onScanPublisherFonts,onUpdateSettings)
+
+            // Line Spacing (1.0x..2.2x)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Line Spacing", style = MaterialTheme.typography.titleSmall)
+                Text(String.format(Locale.US, "%.2fx", readerSettings.lineSpacing), style = MaterialTheme.typography.labelLarge)
+            }
+            ReaderSettledSlider(
+                value = readerSettings.lineSpacing.coerceIn(1.0f, 2.2f),
+                onValueChange = { sp -> onUpdateSettings { it.copy(lineSpacing = sp, typography = it.typography.copy(publisherTypography = false)) } },
+                valueRange = 1.0f..2.2f
+            )
+
+            // Paragraph Spacing (0.0em..2.0em)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Paragraph Spacing", style = MaterialTheme.typography.titleSmall)
+                Text(String.format(Locale.US, "%.2f em", readerSettings.paragraphSpacingEm), style = MaterialTheme.typography.labelLarge)
+            }
+            ReaderSettledSlider(
+                value = readerSettings.paragraphSpacingEm.coerceIn(0f, 2.0f),
+                onValueChange = { ps -> onUpdateSettings { it.copy(paragraphSpacingEm = ps, typography = it.typography.copy(publisherTypography = false, overrideParagraphSpacing = true)) } },
+                valueRange = 0.0f..2.0f
+            )
+
+            if (!readerSettings.typography.layout.independentMargins) {
+            // Horizontal Margins (8dp..48dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Horizontal Margins", style = MaterialTheme.typography.titleSmall)
+                Text("${readerSettings.horizontalMarginDp} dp", style = MaterialTheme.typography.labelLarge)
+            }
+            ReaderSettledSlider(
+                value = readerSettings.horizontalMarginDp.toFloat().coerceIn(8f, 48f),
+                onValueChange = { m -> onUpdateSettings { it.copy(horizontalMarginDp = m.roundToInt()) } },
+                valueRange = 8f..48f
+            )
+
+            }
+            ReaderLayoutOptionControls(readerSettings,onUpdateSettings)
+
+            // Text Alignment
+            Text("Text Alignment", style = MaterialTheme.typography.titleSmall)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ReaderTextAlign.entries.forEach { align ->
+                    FilterChip(
+                        selected = readerSettings.textAlign == align,
+                        onClick = { onUpdateSettings { it.copy(textAlign = align, typography = it.typography.copy(publisherTypography = false)) } },
+                        leadingIcon = {
+                            val icon = when (align) {
+                                ReaderTextAlign.JUSTIFY -> Icons.Default.FormatAlignJustify
+                                else -> Icons.AutoMirrored.Filled.FormatAlignLeft
+                            }
+                            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text(align.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+
             HorizontalDivider()
 
-            // Follow Original Book Styling toggle
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth()
+            ReaderAdvancedTypographyControls(readerSettings, onUpdateSettings)
+            // Custom CSS Editor Button
+            OutlinedButton(
+                onClick = onOpenCustomCssDialog,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("reader_open_custom_css_button")
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column {
-                            Text(
-                                text = "Use the book's own formatting",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = "Keep EPUB CSS, embedded fonts, drop caps & tables while adapting theme colors",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                Icon(Icons.Default.Code, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                val hasCss = readerSettings.customCss.isNotBlank()
+                Text(if (hasCss) "Edit Custom CSS (Active)" else "Custom CSS Editor")
+            }
+                    }
+                    1 -> {
+                        // Follow Original Book Styling toggle
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Use the book's own formatting",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = "Keep EPUB CSS, embedded fonts, drop caps & tables while adapting theme colors",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                     }
                     Spacer(Modifier.width(8.dp))
                     Switch(
                         checked = readerSettings.usePublisherStyling,
                         onCheckedChange = { checked ->
-                            onUpdateSettings { it.copy(usePublisherStyling = checked) }
+                            onUpdateSettings { it.copy(usePublisherStyling = checked, typography = if (checked) it.typography else it.typography.copy(publisherTypography = false)) }
                         },
                         modifier = Modifier.testTag("reader_publisher_styling_switch")
                     )
@@ -441,43 +675,6 @@ fun ReaderTypographySheet(
 
 
             HorizontalDivider()
-
-            // Font Size Slider + Steppers (12sp..36sp)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Font Size", style = MaterialTheme.typography.titleSmall)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp - 1f).coerceIn(12f, 36f)) }
-                        },
-                        modifier = Modifier.testTag("sheet_font_minus")
-                    ) {
-                        Icon(Icons.Default.Remove, contentDescription = "Decrease Font Size")
-                    }
-                    Text(
-                        text = "${readerSettings.fontSizeSp.roundToInt()} sp",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    IconButton(
-                        onClick = {
-                            onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp + 1f).coerceIn(12f, 36f)) }
-                        },
-                        modifier = Modifier.testTag("sheet_font_plus")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Increase Font Size")
-                    }
-                }
-            }
-            Slider(
-                value = readerSettings.fontSizeSp.coerceIn(12f, 36f),
-                onValueChange = { sz -> onUpdateSettings { it.copy(fontSizeSp = sz) } },
-                valueRange = 12f..36f,
-                modifier = Modifier.testTag("sheet_font_size_slider")
-            )
 
             // Theme: the seven dots from the old bottom bar, as a 3x2 grid plus a
             // Custom row (8.6). The bottom bar keeps one Display control instead.
@@ -546,200 +743,111 @@ fun ReaderTypographySheet(
             ) {
                 Text("Edit custom theme colours")
             }
+            ReaderThemeDecorControls(readerSettings, onUpdateSettings, onPickBackground, onUseCoverBackground, backgroundImportRunning)
 
-            // Font Family & Custom Font Picker Button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Font Family", style = MaterialTheme.typography.titleSmall)
-                OutlinedButton(
-                    onClick = onPickCustomFont,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("pick_custom_font_button")
-                ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Import .ttf / .otf")
-                }
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ReaderFontFamily.entries.forEach { family ->
-                    FilterChip(
-                        selected = readerSettings.fontFamily == family,
-                        onClick = { onUpdateSettings { it.copy(fontFamily = family) } },
-                        leadingIcon = if (readerSettings.fontFamily == family) {
-                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                        } else null,
-                        label = {
-                            Text(
-                                if (family == ReaderFontFamily.CUSTOM && readerSettings.customFontName.isNotBlank())
-                                    readerSettings.customFontName
-                                else family.label
-                            )
-                        },
-                        modifier = Modifier.testTag("font_family_${family.name.lowercase()}")
-                    )
-                }
-            }
-            if (importedFonts.isNotEmpty()) {
-                Text(
-                    text = "Imported Font Files",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    importedFonts.forEach { fontName ->
-                        val isActiveFont = readerSettings.fontFamily == ReaderFontFamily.CUSTOM &&
-                            readerSettings.customFontName == fontName
-                        FilterChip(
-                            selected = isActiveFont,
-                            onClick = { onSelectImportedFont(fontName) },
-                            label = { Text(fontName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            trailingIcon = {
+                    }
+                    2 -> {
+                        OutlinedButton(onClick=onCustomizeToolbars,modifier=Modifier.fillMaxWidth().testTag("reader_options_toolbars")) {
+                            Icon(Icons.Default.Tune,null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Customize top and bottom bars")
+                        }
+                        ReaderFooterControls(readerSettings.footer) { transform -> onUpdateSettings { it.copy(footer = transform(it.footer)) } }
+                    }
+                    3 -> {
+                        ReaderFocusControls(readerSettings, onUpdateSettings, autoScrollActive, onToggleAutoScroll, onOpenTts)
+                        HorizontalDivider()
+                        // Screen Brightness
+                        val isSystemBrightness = readerSettings.brightnessLevel < 0f
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Delete $fontName",
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { onDeleteImportedFont(fontName) }
+                                    imageVector = if (isSystemBrightness) Icons.Default.BrightnessAuto else Icons.Default.BrightnessHigh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
-                            },
-                            modifier = Modifier.testTag("imported_font_chip_$fontName")
+                                Text("Brightness", style = MaterialTheme.typography.titleSmall)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isSystemBrightness) "System" else "${(readerSettings.brightnessLevel * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                FilterChip(
+                                    selected = isSystemBrightness,
+                                    onClick = {
+                                        onUpdateSettings {
+                                            it.copy(brightnessLevel = if (isSystemBrightness) 0.7f else -1f)
+                                        }
+                                    },
+                                    label = { Text("Auto") }
+                                )
+                            }
+                        }
+                        ReaderSettledSlider(
+                            value = if (isSystemBrightness) 0.7f else readerSettings.brightnessLevel.coerceIn(0.05f, 1.0f),
+                            onValueChange = { b -> onUpdateSettings { it.copy(brightnessLevel = b) } },
+                            valueRange = 0.05f..1.0f
                         )
+
+                        ReaderSwitchRow("Keep Screen Awake", "Stop the screen from sleeping while a book is open",
+                            readerSettings.keepScreenAwake, "reader_misc_keep_awake") { checked ->
+                            onUpdateSettings { it.copy(keepScreenAwake = checked) }
+                        }
+                    }
+                    4 -> {
+                        ReaderSwitchRow("Volume keys turn pages", "Use Volume Down / Up to turn pages or scroll while reading",
+                            readerSettings.volumeKeysTurnPages, "reader_control_volume_keys") { checked ->
+                            onUpdateSettings { it.copy(volumeKeysTurnPages = checked) }
+                        }
+                        ReaderSwitchRow("Page Turn Sound", "A short paper rustle when a page turns",
+                            readerSettings.pageTurnSound, "reader_control_page_turn_sound") { checked ->
+                            onUpdateSettings { it.copy(pageTurnSound = checked) }
+                        }
+                        ReaderSwitchRow("Show System Notification Bar", "Keep the status bar visible while reading",
+                            readerSettings.showSystemStatusBar, "reader_misc_status_bar") { checked ->
+                            onUpdateSettings { it.copy(showSystemStatusBar = checked) }
+                        }
+                        HorizontalDivider()
+                        ReaderGestureOptionsControls(readerSettings, onUpdateSettings)
+                    }
+                    5 -> {
+                        Text("Reading backup", style = MaterialTheme.typography.titleMedium)
+                        Text("Reading progress, bookmarks, notes, text and pronunciation rules, portable display options and book details. Original books, audio and custom assets are not included.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = onExportReadingBackup, modifier = Modifier.fillMaxWidth()
+                            .testTag("reader_export_backup")) { Text("Export reading backup (.json)") }
+                        OutlinedButton(onClick = onRestoreReadingBackup, modifier = Modifier.fillMaxWidth()
+                            .testTag("reader_restore_backup")) { Text("Restore reading backup") }
+                        HorizontalDivider()
+                        Text("Reading files", style = MaterialTheme.typography.titleMedium)
+                        OutlinedButton(onClick = onPickCustomFont, modifier = Modifier.fillMaxWidth()) {
+                            Text("Import custom font (.ttf / .otf / .woff2)")
+                        }
+                        OutlinedButton(onClick = onExportMetadata, modifier = Modifier.fillMaxWidth()) {
+                            Text("Export edited EPUB / metadata")
+                        }
+                        HorizontalDivider()
+                        Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
+                        OutlinedButton(onClick = onDiagnostics, modifier = Modifier.fillMaxWidth()
+                            .testTag("reader_diagnostics")) { Text("Diagnostics & recent exits") }
+                        ReaderSwitchRow("Performance HUD", "Measure actual frame time while reading",
+                            performanceHudEnabled, "reader_misc_performance") { onTogglePerformanceHud() }
+                        OutlinedButton(onClick = onCopyBenchmark,modifier=Modifier.fillMaxWidth().testTag("reader_copy_frame_report")) {
+                            Text("Copy frame report (JSON)")
+                        }
                     }
                 }
-            }
-
-            // Line Spacing (1.0x..2.2x)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Line Spacing", style = MaterialTheme.typography.titleSmall)
-                Text(String.format(Locale.US, "%.2fx", readerSettings.lineSpacing), style = MaterialTheme.typography.labelLarge)
-            }
-            Slider(
-                value = readerSettings.lineSpacing.coerceIn(1.0f, 2.2f),
-                onValueChange = { sp -> onUpdateSettings { it.copy(lineSpacing = sp) } },
-                valueRange = 1.0f..2.2f
-            )
-
-            // Paragraph Spacing (0.0em..2.0em)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Paragraph Spacing", style = MaterialTheme.typography.titleSmall)
-                Text(String.format(Locale.US, "%.2f em", readerSettings.paragraphSpacingEm), style = MaterialTheme.typography.labelLarge)
-            }
-            Slider(
-                value = readerSettings.paragraphSpacingEm.coerceIn(0f, 2.0f),
-                onValueChange = { ps -> onUpdateSettings { it.copy(paragraphSpacingEm = ps) } },
-                valueRange = 0.0f..2.0f
-            )
-
-            // Horizontal Margins (8dp..48dp)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Horizontal Margins", style = MaterialTheme.typography.titleSmall)
-                Text("${readerSettings.horizontalMarginDp} dp", style = MaterialTheme.typography.labelLarge)
-            }
-            Slider(
-                value = readerSettings.horizontalMarginDp.toFloat().coerceIn(8f, 48f),
-                onValueChange = { m -> onUpdateSettings { it.copy(horizontalMarginDp = m.roundToInt()) } },
-                valueRange = 8f..48f
-            )
-
-            // Text Alignment
-            Text("Text Alignment", style = MaterialTheme.typography.titleSmall)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ReaderTextAlign.entries.forEach { align ->
-                    FilterChip(
-                        selected = readerSettings.textAlign == align,
-                        onClick = { onUpdateSettings { it.copy(textAlign = align) } },
-                        leadingIcon = {
-                            val icon = when (align) {
-                                ReaderTextAlign.JUSTIFY -> Icons.Default.FormatAlignJustify
-                                else -> Icons.AutoMirrored.Filled.FormatAlignLeft
-                            }
-                            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text(align.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            HorizontalDivider()
-
-            // Screen Brightness
-            val isSystemBrightness = readerSettings.brightnessLevel < 0f
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isSystemBrightness) Icons.Default.BrightnessAuto else Icons.Default.BrightnessHigh,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text("Brightness", style = MaterialTheme.typography.titleSmall)
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (isSystemBrightness) "System" else "${(readerSettings.brightnessLevel * 100f).roundToInt()}%",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    FilterChip(
-                        selected = isSystemBrightness,
-                        onClick = {
-                            onUpdateSettings {
-                                it.copy(brightnessLevel = if (isSystemBrightness) 0.7f else -1f)
-                            }
-                        },
-                        label = { Text("Auto") }
-                    )
-                }
-            }
-            Slider(
-                value = if (isSystemBrightness) 0.7f else readerSettings.brightnessLevel.coerceIn(0.05f, 1.0f),
-                onValueChange = { b -> onUpdateSettings { it.copy(brightnessLevel = b) } },
-                valueRange = 0.05f..1.0f
-            )
-
-            // Custom CSS Editor Button
-            OutlinedButton(
-                onClick = onOpenCustomCssDialog,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("reader_open_custom_css_button")
-            ) {
-                Icon(Icons.Default.Code, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                val hasCss = readerSettings.customCss.isNotBlank()
-                Text(if (hasCss) "Edit Custom CSS (Active)" else "Custom CSS Editor")
             }
         }
     }
@@ -982,14 +1090,18 @@ fun TextSelectionActionBar(
     onSelectAll: () -> Unit = {},
     onShareSelection: () -> Unit = {},
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    defaultHighlightColor: String = "#FFEB3B"
 ) {
-    val highlightSwatches = listOf(
+    val existingSwatches = listOf(
         "#FFEB3B" to "Yellow",
         "#A5D6A7" to "Green",
         "#90CAF9" to "Blue",
         "#F48FB1" to "Pink"
     )
+    val selectedColor = com.example.data.prefs.readerColorHex(defaultHighlightColor) ?: "#FFEB3B"
+    val defaultSwatch = existingSwatches.firstOrNull { it.first == selectedColor } ?: (selectedColor to "Default")
+    val highlightSwatches = listOf(defaultSwatch) + existingSwatches.filterNot { it.first == selectedColor }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     Surface(
@@ -1006,10 +1118,17 @@ fun TextSelectionActionBar(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(start = chromeSpace(4,8), end = 2.dp, top = 4.dp, bottom = 4.dp)
         ) {
+            // Keep the action strip scrollable, but never scroll the overflow itself.
+            // fill=false lets short strips wrap content instead of expanding to max width.
+            Row(
+                modifier = Modifier.weight(1f, fill = false)
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("selection_scrollable_actions"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
             highlightSwatches.forEach { (hex, label) ->
                 val swatchColor = remember(hex) { Color(android.graphics.Color.parseColor(hex)) }
                 Box(
@@ -1043,7 +1162,7 @@ fun TextSelectionActionBar(
                 // the colour swatches highlight, this one highlights and opens a note.
                 TextButton(
                     onClick = onAddNote,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = chromeSpace(6,8), vertical = 4.dp),
                     modifier = Modifier.testTag("selection_add_note_button")
                 ) {
                     Text("Note", style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -1071,7 +1190,7 @@ fun TextSelectionActionBar(
             if (selectedText.length <= 280) {
                 TextButton(
                     onClick = onDefineSelection,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = chromeSpace(6,8), vertical = 4.dp),
                     modifier = Modifier.testTag("selection_define_button")
                 ) {
                     Text("Define", style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -1079,18 +1198,20 @@ fun TextSelectionActionBar(
 
                 TextButton(
                     onClick = onEditSelectedText ?: onAddPronunciationRule,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = chromeSpace(6,8), vertical = 4.dp),
                     modifier = Modifier.testTag("reader_add_rule_from_selection_button")
                 ) {
                     Text("Edit", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
 
+            } // end scrolling actions
+
             Box {
                 IconButton(
                     onClick = { showMoreMenu = true },
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(48.dp)
                         .testTag("selection_more_button")
                 ) {
                     Icon(
@@ -1136,6 +1257,42 @@ fun TextSelectionActionBar(
                         },
                         modifier = Modifier.testTag("selection_share_item")
                     )
+                    HorizontalDivider()
+                    if (canReadFromHere) {
+                        DropdownMenuItem(text = { Text("Add note") }, onClick = {
+                            showMoreMenu = false
+                            onAddNote()
+                        }, modifier = Modifier.testTag("selection_more_note"))
+                        DropdownMenuItem(text = { Text("Read from here") }, onClick = {
+                            showMoreMenu = false
+                            onReadAloudFromHere()
+                        }, modifier = Modifier.testTag("selection_more_read"))
+                    }
+                    if (selectedText.length <= 280) {
+                        DropdownMenuItem(text = { Text("Define") }, onClick = {
+                            showMoreMenu = false
+                            onDefineSelection()
+                        }, modifier = Modifier.testTag("selection_more_define"))
+                        DropdownMenuItem(text = { Text("Edit") }, onClick = {
+                            showMoreMenu = false
+                            (onEditSelectedText ?: onAddPronunciationRule)()
+                        }, modifier = Modifier.testTag("selection_more_edit"))
+                    }
+                    highlightSwatches.forEach { (hex, label) ->
+                        DropdownMenuItem(
+                            text = { Text("Highlight · $label") },
+                            leadingIcon = {
+                                Box(Modifier.size(20.dp).clip(CircleShape)
+                                    .background(Color(android.graphics.Color.parseColor(hex)))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onHighlightColor(hex)
+                            },
+                            modifier = Modifier.testTag("selection_more_highlight_${label.lowercase()}")
+                        )
+                    }
                 }
             }
         }

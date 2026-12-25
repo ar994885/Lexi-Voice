@@ -25,8 +25,14 @@ object SyncMapMerger {
     fun merge(maps: List<BookSyncMap>): BookSyncMap? {
         if (maps.isEmpty()) return null
 
+        // Renumber each map into the book's chapters BEFORE merging. Two volumes both start
+        // at their own chapter 0, so merging them as they are collides chapter 0 with
+        // chapter 0; and carrying one map's offset onto the merged result moves every other
+        // volume's chapters to where the first volume's belong.
+        val normalized = maps.map { MapIndexConversion.toBookSpace(it) }
+
         val byChapterAndFile = LinkedHashMap<Pair<Int, String>, SyncMapChapterEntry>()
-        for (map in maps) {
+        for (map in normalized) {
             for (chapter in map.chapters) {
                 val key = chapter.chapterIndex to chapter.fileName
                 val existing = byChapterAndFile[key]
@@ -49,6 +55,8 @@ object SyncMapMerger {
             coverPath = maps.asReversed().firstNotNullOfOrNull { it.coverPath },
             sourceEpubKey = maps.asReversed().firstNotNullOfOrNull { it.sourceEpubKey },
             sourceEpubIsDirect = maps.any { it.sourceEpubIsDirect },
+            // No offset on the result: the chapters are already book numbers, so the merged map
+            // is whole-book by construction and a second shift would move them again.
             // Stable sort: the several files of one merged chapter keep the order the maps
             // listed them in, which is the order they play in.
             chapters = byChapterAndFile.values.sortedBy { it.chapterIndex }

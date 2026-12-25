@@ -174,9 +174,7 @@ fun StudioExportEpubScreen(
             return
         }
         val job = app.appScope.launch {
-            // getRulesForExport, not the reader-display variant: the reader applies
-            // WORD-scoped ("this word") terms itself by range, so that accessor strips
-            // them. The exporter applies them by range and needs them present.
+            // Use all visual edits, including exact source anchors, for the separate EPUB copy.
             val rules = if (applyRules) {
                 app.pronunciationRepository.getRulesForExport(book.id)
             } else {

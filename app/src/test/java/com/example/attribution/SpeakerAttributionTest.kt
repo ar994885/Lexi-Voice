@@ -378,7 +378,7 @@ class SpeakerAttributionTest {
     }
 
     @Test
-    fun `sentence alignment gives dialogue sentences to their speaker and the rest to the narrator`() {
+    fun `sentence alignment keeps mixed tags as narrator without losing quote speaker`() {
         val paragraphs = listOf(
             ParagraphNode(0, "Marcus spoke. \u201CWe leave now,\u201D he said.")
         )
@@ -388,7 +388,9 @@ class SpeakerAttributionTest {
         )
         val result = engine.analyzeParagraphs(paragraphs = paragraphs, sentences = sentences)
 
-        assertEquals("Marcus", result.sentenceSpeakers[1]?.speakerName)
+        assertEquals("Marcus", result.quotes.single().speaker)
+        assertEquals("Narrator", result.sentenceSpeakers[1]?.speakerName)
+        assertTrue(result.sentenceSpeakers[1]?.isMixed == true)
         assertEquals("Narrator", result.sentenceSpeakers[0]?.speakerName)
     }
 

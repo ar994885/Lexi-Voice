@@ -472,13 +472,16 @@ class M4bPlaybackService : Service() {
         }
 
         val usePlaylist = entity.isFolderAudiobook && chapterFiles.isNotEmpty()
-        val rawChapters = if (usePlaylist) {
-            if (chapters.size == chapterFiles.size) chapters
-            else chapterFiles.mapIndexed { idx, cf ->
+        // The map's chapters are the navigation list, always. A folder audiobook made of five
+        // .m4b holds 441 chapters inside those five files, and replacing the chapter list with
+        // the file list turned 441 chapters into "five parts" in the player. The files are
+        // still what gets seeked and resumed; they are just not what the user browses.
+        val rawChapters = if (chapters.isNotEmpty()) {
+            chapters
+        } else {
+            chapterFiles.mapIndexed { idx, cf ->
                 AudiobookChapterMeta(idx, cf.title, cf.startMs, cf.endMs)
             }
-        } else {
-            chapters
         }
         val resolvedChapters = SyncAlignmentSerializer.normalizeChapterOrdinals(rawChapters)
         val totalDur = if (usePlaylist) {
@@ -580,9 +583,10 @@ class M4bPlaybackService : Service() {
             player?.apply {
                 if (usePlaylist) {
                     val mediaItems = chapterFiles.map { buildMediaItem(it) }
-                    val startItemIdx = chIdx.coerceIn(0, mediaItems.lastIndex)
-                    val chStart = resolvedChapters.getOrNull(startItemIdx)?.startMs ?: 0L
-                    val offsetInItem = (startPos - chStart).coerceAtLeast(0L)
+                    // chIdx is a chapter index; the media item is the file that chapter lives
+                    // in, and the offset is measured from that file's start.
+                    val startItemIdx = fileIndexForPosition(startPos).coerceIn(0, mediaItems.lastIndex)
+                    val offsetInItem = (startPos - fileStartMs(startItemIdx)).coerceAtLeast(0L)
                     setMediaItems(mediaItems, startItemIdx, offsetInItem)
                 } else {
                     val uri = if (entity.isDirectPath) {
@@ -666,11 +670,9 @@ class M4bPlaybackService : Service() {
         }
 
         val livePos = player?.let { computeGlobalPositionMs(it) } ?: M4bPlayerStateHolder.state.value.currentPositionMs
-        val chIdx = if (usePlaylist && player != null) {
-            player.currentMediaItemIndex.coerceIn(0, (resolvedChapters.size - 1).coerceAtLeast(0))
-        } else {
-            findChapterIndex(resolvedChapters, livePos)
-        }
+        // The media item index is a file; several chapters live in one file, so the chapter is
+        // the one whose span holds the position, in both modes.
+        val chIdx = findChapterIndex(resolvedChapters, livePos)
         val activeSeg = SyncAlignmentSerializer.findSegmentAtPosition(segments, livePos)
 
         M4bPlayerStateHolder.updateState {
@@ -741,11 +743,21 @@ class M4bPlaybackService : Service() {
         updateMediaSessionAndNotification()
     }
 
+    /** The playlist file whose span contains [posMs] in the stacked timeline. */
+    private fun fileIndexForPosition(posMs: Long): Int {
+        if (playlistChapterFiles.isEmpty()) return 0
+        val idx = playlistChapterFiles.indexOfLast { posMs >= it.startMs }
+        return idx.coerceIn(0, playlistChapterFiles.lastIndex)
+    }
+
+    /** Where that file starts in the stacked timeline. */
+    private fun fileStartMs(fileIndex: Int): Long =
+        playlistChapterFiles.getOrNull(fileIndex)?.startMs ?: 0L
+
     private fun computeGlobalPositionMs(player: ExoPlayer): Long {
         if (!isPlaylistMode) return player.currentPosition.coerceAtLeast(0L)
-        val idx = player.currentMediaItemIndex.coerceIn(0, (playlistChapters.size - 1).coerceAtLeast(0))
-        val chStart = playlistChapters.getOrNull(idx)?.startMs ?: 0L
-        return chStart + player.currentPosition.coerceAtLeast(0L)
+        val idx = player.currentMediaItemIndex.coerceIn(0, (playlistChapterFiles.size - 1).coerceAtLeast(0))
+        return fileStartMs(idx) + player.currentPosition.coerceAtLeast(0L)
     }
 
     private fun seekToGlobal(posMs: Long) {
@@ -757,11 +769,10 @@ class M4bPlaybackService : Service() {
             player.duration.takeIf { it > 0L } ?: M4bPlayerStateHolder.state.value.durationMs
         }
         val clamped = posMs.coerceIn(0L, dur.coerceAtLeast(posMs))
-        if (isPlaylistMode && playlistChapters.isNotEmpty()) {
+        if (isPlaylistMode && playlistChapterFiles.isNotEmpty()) {
             val maxItemIdx = (player.mediaItemCount - 1).coerceAtLeast(0)
-            val targetIdx = findChapterIndex(playlistChapters, clamped).coerceIn(0, maxItemIdx)
-            val chStart = playlistChapters.getOrNull(targetIdx)?.startMs ?: 0L
-            val offsetInItem = (clamped - chStart).coerceAtLeast(0L)
+            val targetIdx = fileIndexForPosition(clamped).coerceIn(0, maxItemIdx)
+            val offsetInItem = (clamped - fileStartMs(targetIdx)).coerceAtLeast(0L)
             player.seekTo(targetIdx, offsetInItem)
         } else {
             player.seekTo(clamped)
@@ -823,8 +834,10 @@ class M4bPlaybackService : Service() {
         val target = chapters[clampedIdx]
         val player = exoPlayer
         if (isPlaylistMode) {
-            val itemIdx = clampedIdx.coerceIn(0, ((player?.mediaItemCount ?: 1) - 1).coerceAtLeast(0))
-            player?.seekTo(itemIdx, 0L)
+            val itemIdx = fileIndexForPosition(target.startMs)
+                .coerceIn(0, ((player?.mediaItemCount ?: 1) - 1).coerceAtLeast(0))
+            val offsetInItem = (target.startMs - fileStartMs(itemIdx)).coerceAtLeast(0L)
+            player?.seekTo(itemIdx, offsetInItem)
             if (player != null && (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED)) {
                 player.prepare()
             }
@@ -913,12 +926,8 @@ class M4bPlaybackService : Service() {
 
     private fun refreshPositionAndSync(posMs: Long) {
         val st = M4bPlayerStateHolder.state.value
-        val chIdx = if (isPlaylistMode) {
-            exoPlayer?.currentMediaItemIndex?.coerceIn(0, (st.chapters.size - 1).coerceAtLeast(0))
-                ?: findChapterIndex(st.chapters, posMs)
-        } else {
-            findChapterIndex(st.chapters, posMs)
-        }
+        // Not currentMediaItemIndex: that names a file, and a file holds many chapters.
+        val chIdx = findChapterIndex(st.chapters, posMs)
         val segments = M4bPlayerStateHolder.syncSegments
         val seg = SyncAlignmentSerializer.findSegmentAtPosition(segments, posMs)
 
@@ -946,21 +955,37 @@ class M4bPlaybackService : Service() {
         if (id <= 0L) return
         val syncTs = System.currentTimeMillis()
         val epubKey = st.sourceEpubKey
-        val activeSeg = SyncAlignmentSerializer.findSegmentAtPosition(M4bPlayerStateHolder.syncSegments, pos)
-        val targetCh = activeSeg?.chapterIndex ?: st.currentChapterIndex
-        val targetSent = activeSeg?.sentenceIndex ?: st.activeSyncSentenceIndex.coerceAtLeast(0)
+        // Strict on purpose: findSegmentAtPosition answers with the nearest earlier sentence,
+        // which is what the subtitle box wants through an intro or a gap and what a bookmark
+        // must not use — it would record a line that has not started yet.
+        val activeSeg = SyncAlignmentSerializer.findSegmentContaining(
+            M4bPlayerStateHolder.syncSegments,
+            pos
+        )
         val fallbackTotalChapters = st.chapters.size
 
         val app = applicationContext as LexiVoiceApplication
         serviceScope.launch(Dispatchers.IO) {
             app.audiobookRepository.updatePlaybackProgress(id, pos, syncTs)
-            if (!epubKey.isNullOrBlank()) {
+            // Same place as the position, so the finished badge cannot drift from it: at the
+            // end of this volume it flips on, and it flips back off if the user rewinds.
+            app.audiobookRepository.updateFinishedFromPosition(
+                id = id,
+                positionMs = pos,
+                durationMs = st.durationMs
+            )
+            // The book's place is written only from a matched sentence. Without one — a map
+            // re-imported with no timings, or a position outside every segment — the only
+            // number available is the audiobook's own chapter index, and writing that moves
+            // the reader's bookmark to a chapter it never reached. The link and the
+            // audiobook's own progress are kept; only the book's place is left alone.
+            if (!epubKey.isNullOrBlank() && activeSeg != null) {
                 val book = app.libraryRepository.getBookByFileKey(epubKey)
                 if (book != null) {
                     app.libraryRepository.updateReadingProgress(
                         bookId = book.id,
-                        chapterIndex = targetCh,
-                        sentenceIndex = targetSent,
+                        chapterIndex = activeSeg.chapterIndex,
+                        sentenceIndex = activeSeg.sentenceIndex,
                         scrollOffset = 0,
                         totalChapters = book.chapterCount.coerceAtLeast(fallbackTotalChapters).coerceAtLeast(1),
                         syncedAt = syncTs

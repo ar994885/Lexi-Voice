@@ -14,7 +14,7 @@ class CharacterCastJsonStore(private val baseDir: File) {
     private val castDir: File
         get() = File(baseDir, "character_casts").apply { if (!exists()) mkdirs() }
 
-    private fun fileForBook(bookId: Long): File = snapshotFile(baseDir, bookId)
+    private fun fileForBook(bookId: Long): File = File(castDir, "book_${bookId}_character_cast.json")
 
     private fun scanFileForBook(bookId: Long): File = File(castDir, "book_${bookId}_whole_book_scan.json")
 
@@ -118,6 +118,12 @@ class CharacterCastJsonStore(private val baseDir: File) {
         val root = JSONObject(json)
         val cfgObj = root.optJSONObject("narrativeConfig")
         val narrativeConfig = if (cfgObj != null) {
+            fun readStringList(key: String): List<String> {
+                val arr = cfgObj.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i, "").trim().takeIf { it.isNotEmpty() }
+                }.distinct()
+            }
             CastNarrativeConfig(
                 narratorGender = runCatching {
                     Gender.valueOf(cfgObj.optString("narratorGender", "NEUTRAL"))
@@ -125,7 +131,11 @@ class CharacterCastJsonStore(private val baseDir: File) {
                 firstPersonProtagonistName = cfgObj.optString("firstPersonProtagonistName", "").trim(),
                 firstPersonProtagonistGender = runCatching {
                     Gender.valueOf(cfgObj.optString("firstPersonProtagonistGender", "NEUTRAL"))
-                }.getOrDefault(Gender.NEUTRAL)
+                }.getOrDefault(Gender.NEUTRAL),
+                unifyMaleVoices = cfgObj.optBoolean("unifyMaleVoices", false),
+                selectedMaleVoiceKeys = readStringList("selectedMaleVoiceKeys"),
+                unifyFemaleVoices = cfgObj.optBoolean("unifyFemaleVoices", false),
+                selectedFemaleVoiceKeys = readStringList("selectedFemaleVoiceKeys")
             )
         } else {
             CastNarrativeConfig()
@@ -140,17 +150,23 @@ class CharacterCastJsonStore(private val baseDir: File) {
             val aliases = (0 until aliasesArr.length()).mapNotNull { aIdx ->
                 aliasesArr.optString(aIdx, "").trim().takeIf { it.isNotEmpty() }
             }
+            val snippetsArr = o.optJSONArray("evidenceSnippets") ?: JSONArray()
+            val snippets = (0 until snippetsArr.length()).mapNotNull { sIdx ->
+                snippetsArr.optString(sIdx, "").trim().takeIf { it.isNotEmpty() }
+            }.take(5)
             CharacterProfile(
                 canonicalName = name,
                 aliases = aliases,
                 gender = runCatching { Gender.valueOf(o.optString("gender", "NEUTRAL")) }.getOrDefault(Gender.NEUTRAL),
                 confidence = o.optDouble("confidence", 0.5).toFloat().coerceIn(0f, 1f),
                 mentionCount = o.optInt("mentionCount", 0).coerceAtLeast(0),
+                speechTagHits = o.optInt("speechTagHits", 0).coerceAtLeast(0),
                 archetype = o.optString("archetype", ""),
                 assignedVoiceId = o.optString("assignedVoiceId", ""),
                 assignedEnginePackage = o.optString("assignedEnginePackage", ""),
                 assignedLocaleTag = o.optString("assignedLocaleTag", ""),
-                colorHex = o.optString("colorHex", "#C96528")
+                colorHex = o.optString("colorHex", "#C96528"),
+                evidenceSnippets = snippets
             )
         }
         val ignoredArr = root.optJSONArray("ignoredNames") ?: JSONArray()
@@ -183,6 +199,10 @@ class CharacterCastJsonStore(private val baseDir: File) {
                         put("narratorGender", cast.narrativeConfig.narratorGender.name)
                         put("firstPersonProtagonistName", cast.narrativeConfig.firstPersonProtagonistName)
                         put("firstPersonProtagonistGender", cast.narrativeConfig.firstPersonProtagonistGender.name)
+                        put("unifyMaleVoices", cast.narrativeConfig.unifyMaleVoices)
+                        put("selectedMaleVoiceKeys", JSONArray(cast.narrativeConfig.selectedMaleVoiceKeys))
+                        put("unifyFemaleVoices", cast.narrativeConfig.unifyFemaleVoices)
+                        put("selectedFemaleVoiceKeys", JSONArray(cast.narrativeConfig.selectedFemaleVoiceKeys))
                     }
                 )
                 put("ignoredNames", JSONArray(cast.ignoredNames))
@@ -195,11 +215,17 @@ class CharacterCastJsonStore(private val baseDir: File) {
                             put("gender", profile.gender.name)
                             put("confidence", profile.confidence.toDouble())
                             put("mentionCount", profile.mentionCount)
+                            if (profile.speechTagHits > 0) {
+                                put("speechTagHits", profile.speechTagHits)
+                            }
                             put("archetype", profile.archetype)
                             put("assignedVoiceId", profile.assignedVoiceId)
                             put("assignedEnginePackage", profile.assignedEnginePackage)
                             put("assignedLocaleTag", profile.assignedLocaleTag)
                             put("colorHex", profile.colorHex)
+                            if (profile.evidenceSnippets.isNotEmpty()) {
+                                put("evidenceSnippets", JSONArray(profile.evidenceSnippets.take(5)))
+                            }
                         }
                     )
                 }

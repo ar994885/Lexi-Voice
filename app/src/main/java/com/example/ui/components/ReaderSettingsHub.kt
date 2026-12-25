@@ -179,7 +179,7 @@ fun ReadingModeSection(
                     modifier = Modifier.weight(1f)
                 )
             }
-            Slider(
+            ReaderSettledSlider(
                 value = readerSettings.pageTurnSpeedMs.toFloat(),
                 onValueChange = { ms ->
                     onUpdateSettings { it.copy(pageTurnSpeedMs = ms.roundToInt().coerceIn(150, 600)) }
@@ -274,7 +274,7 @@ fun ReaderMiscSheet(
 }
 
 @Composable
-private fun ReaderSwitchRow(
+internal fun ReaderSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,

@@ -287,9 +287,14 @@ class AudioExportService : Service() {
                         val useMultiVoiceCast = config.multiVoiceEnabled && matchedBookId != null
                         val chapterScriptAssignments: Map<Int, SentenceSpeakerAssignment> =
                             if (useMultiVoiceCast && matchedBookId != null) {
+                                val expectedHash = com.example.attribution.ChapterScriptSupport
+                                    .computeChapterContentFingerprint(sentences)
                                 app.characterVoiceRepository.getSavedChapterScriptOrNull(
                                     bookId = matchedBookId,
-                                    chapterIndex = chapterReq.index
+                                    chapterIndex = chapterReq.index,
+                                    expectedContentHash = expectedHash,
+                                    expectedLegacyContentHash = com.example.attribution.ChapterScriptSupport
+                                        .computeLegacyChapterFingerprint(sentences)
                                 )?.assignments.orEmpty()
                             } else {
                                 emptyMap()

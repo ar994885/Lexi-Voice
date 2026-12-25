@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.chromeSpace
+
 import android.net.Uri
 import android.text.format.Formatter
 import androidx.compose.foundation.clickable
@@ -61,6 +63,7 @@ import com.example.R
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
 import com.example.data.db.ShelfEntity
+import com.example.audiobook.VolumeProgressRules
 import com.example.ui.LibraryViewModel
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiEmptyState
@@ -94,6 +97,8 @@ fun BookScreen(
     onCreateAudiobook: (BookEntity) -> Unit,
     onExportEditedBook: (BookEntity) -> Unit,
     onOpenBookFolders: () -> Unit = {},
+    onOpenPronunciationRules:(Long)->Unit,
+    onOpenBookmarks:(Long)->Unit,
     initialAction: String? = null,
     onActionConsumed: () -> Unit = {}
 ) {
@@ -101,11 +106,13 @@ fun BookScreen(
     val bookFlow = remember(bookId) { viewModel.observeBook(bookId) }
     val bookState = bookFlow.collectAsStateWithLifecycle(initialValue = null)
     val book = bookState.value
+    val localProfile by remember(bookId) { viewModel.observeReaderBookProfile(bookId) }
+        .collectAsStateWithLifecycle(initialValue = null)
     val audiobooks by viewModel.audiobooks.collectAsStateWithLifecycle()
     val shelves by viewModel.shelves.collectAsStateWithLifecycle()
     val bookmarkCount by remember(bookId) { viewModel.observeBookmarkCount(bookId) }
         .collectAsStateWithLifecycle(initialValue = 0)
-    val ruleCounts by remember(bookId) { viewModel.observeRuleCounts(bookId) }
+    val ruleCounts by remember(bookId) { viewModel.observePronunciationCounts(bookId) }
         .collectAsStateWithLifecycle(initialValue = 0 to 0)
 
     // A null book means "still loading" or "gone". Room always emits once for this
@@ -121,12 +128,28 @@ fun BookScreen(
     var showShelfPicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val linkedAudiobook = remember(audiobooks, book?.fileKey) {
+    // A book can have one audiobook per volume. Take the one whose chapter range holds the
+    // chapter the book is open at, falling back to the one played most recently — not simply
+    // the first, which opened volume 1 of a book sitting at chapter 103.
+    val linkedAudiobook = remember(audiobooks, book?.fileKey, book?.currentChapterIndex) {
         val key = book?.fileKey
         if (key.isNullOrBlank()) {
             null
         } else {
-            audiobooks.firstOrNull { it.sourceEpubKey == key }
+            val linked = audiobooks.filter { it.sourceEpubKey == key }
+            val chosen = VolumeProgressRules.activeVolume(
+                volumes = linked.map {
+                    VolumeProgressRules.VolumeRef(
+                        id = it.id,
+                        chapterOffset = it.chapterOffset,
+                        chapterCount = it.chapterCount,
+                        lastPlayedAt = it.lastPlayedAt,
+                        isFinished = it.isFinished
+                    )
+                },
+                bookChapterIndex = book?.currentChapterIndex ?: 0
+            )
+            linked.firstOrNull { it.id == chosen?.id }
         }
     }
 
@@ -155,6 +178,10 @@ fun BookScreen(
         when {
             current != null -> BookContent(
                 book = current,
+                readerProfile = localProfile ?: com.example.data.db.ReaderBookProfile(current.id),
+                onFavorite = { viewModel.setReaderFavorite(current.id,it) },
+                onRate = { viewModel.setReaderRating(current.id,it) },
+                onOrganization = { category,series,tags -> viewModel.setReaderOrganization(current.id,category,series,tags) },
                 linkedAudiobook = linkedAudiobook,
                 bookmarkCount = bookmarkCount,
                 ruleCounts = ruleCounts,
@@ -165,6 +192,8 @@ fun BookScreen(
                 onCreateAudiobook = onCreateAudiobook,
                 onExportEditedBook = onExportEditedBook,
                 onOpenBookFolders = onOpenBookFolders,
+                onOpenPronunciationRules=onOpenPronunciationRules,
+                onOpenBookmarks=onOpenBookmarks,
                 shelfName = shelves.firstOrNull { it.id == book.shelfId }?.name,
                 onAddToShelf = { showShelfPicker = true },
                 onToggleFinished = {
@@ -296,6 +325,10 @@ fun BookScreen(
 @Composable
 private fun BookContent(
     book: BookEntity,
+    readerProfile: com.example.data.db.ReaderBookProfile,
+    onFavorite:(Boolean)->Unit,
+    onRate:(Int)->Unit,
+    onOrganization:(String,String,String)->Unit,
     linkedAudiobook: AudiobookEntity?,
     bookmarkCount: Int,
     ruleCounts: Pair<Int, Int>,
@@ -306,6 +339,8 @@ private fun BookContent(
     onCreateAudiobook: (BookEntity) -> Unit,
     onExportEditedBook: (BookEntity) -> Unit,
     onOpenBookFolders: () -> Unit,
+    onOpenPronunciationRules:(Long)->Unit,
+    onOpenBookmarks:(Long)->Unit,
     shelfName: String?,
     onAddToShelf: () -> Unit,
     onToggleFinished: () -> Unit,
@@ -323,7 +358,7 @@ private fun BookContent(
             .padding(contentPadding)
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .padding(chromeSpace(10,16))
     ) {
         // 1. Header
         Row {
@@ -332,8 +367,8 @@ private fun BookContent(
                 title = book.title,
                 isFinished = book.isFinished,
                 modifier = Modifier
-                    .width(96.dp)
-                    .height(144.dp)
+                    .width(chromeSpace(79,96))
+                    .height(chromeSpace(118,144))
                     .clip(RoundedCornerShape(12.dp))
             )
             Spacer(Modifier.width(16.dp))
@@ -363,10 +398,12 @@ private fun BookContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (book.language.isNotBlank()) Text("Language: ${book.language.uppercase(Locale.ROOT)}",
+                    style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(chromeSpace(8,16)))
 
         // 2. Progress card
         LexiCard {
@@ -406,7 +443,7 @@ private fun BookContent(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(chromeSpace(8,16)))
 
         // 3. Primary actions: Read, Listen or Create audiobook, Export
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -468,16 +505,19 @@ private fun BookContent(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(chromeSpace(8,16)))
         HorizontalDivider()
+
+        com.example.ui.components.ReaderBookProfileCard(readerProfile,onFavorite,onRate,onOrganization)
+        Spacer(Modifier.height(chromeSpace(8,16)))
 
         // 4. Book sections, each with a real count
         LexiSettingRow(
-            title = "Text & pronunciation rules (${ruleCounts.first})",
+            title = "Pronunciation rules (${ruleCounts.first})",
             explanation = "${ruleCounts.second} for this book",
             icon = Icons.Filled.RecordVoiceOver,
             showChevron = true,
-            onClick = { onOpenBookFolders },
+            onClick = { onOpenPronunciationRules(book.id) },
             modifier = Modifier.testTag("book_row_rules")
         )
         LexiSettingRow(
@@ -485,7 +525,7 @@ private fun BookContent(
             explanation = "Saved places and highlighted passages",
             icon = Icons.Filled.Bookmarks,
             showChevron = true,
-            onClick = { onOpenReader(book.id) },
+            onClick = { onOpenBookmarks(book.id) },
             modifier = Modifier.testTag("book_row_highlights")
         )
         LexiSettingRow(

@@ -1,5 +1,8 @@
 package com.example.ui.theme
 
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.data.prefs.AppUiDensity
+
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,6 +68,7 @@ val LexiShapes = Shapes(
 fun LexiVoiceTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    uiDensity: AppUiDensity = AppUiDensity.COMPACT,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
@@ -76,10 +80,12 @@ fun LexiVoiceTheme(
         else -> LightColorScheme
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AppTypography,
-        shapes = LexiShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalAppUiDensity provides uiDensity) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = if (uiDensity == AppUiDensity.COMPACT) CompactAppTypography else AppTypography,
+            shapes = LexiShapes,
+            content = content
+        )
+    }
 }

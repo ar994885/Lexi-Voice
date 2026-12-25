@@ -2,6 +2,7 @@ package com.example.tts
 
 import com.example.data.db.PronunciationRuleEntity
 import com.example.data.db.PronunciationScope
+import com.example.epub.ReaderParagraphEdits
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
@@ -47,7 +48,7 @@ object PronunciationProcessor {
         rules: List<PronunciationRuleEntity>,
         bookId: Long? = null
     ): String {
-        val activeOrdered = filterAndOrder(rules, bookId) { it.applyToReaderText }
+        val activeOrdered = filterAndOrder(rules, bookId) { it.applyToReaderText && !ReaderParagraphEdits.isLocalRule(it) }
         return applyCompiled(rawText, compileRules(activeOrdered))
     }
 
@@ -59,14 +60,16 @@ object PronunciationProcessor {
         root: Node,
         rules: List<PronunciationRuleEntity>,
         bookId: Long? = null,
-        skipTags: Set<String> = setOf("script", "style", "svg", "title", "noscript", "rt", "rp")
+        skipTags: Set<String> = setOf("script", "style", "svg", "title", "noscript", "rt", "rp"),
+        protectLocationEdits:Boolean = false
     ) {
-        val activeOrdered = filterAndOrder(rules, bookId) { it.applyToReaderText }
+        val activeOrdered = filterAndOrder(rules, bookId) { it.applyToReaderText && !ReaderParagraphEdits.isLocalRule(it) }
         if (activeOrdered.isEmpty()) return
         val compiled = compileRules(activeOrdered)
 
         fun walk(node: Node) {
-            if (node is Element && node.tagName().lowercase(Locale.ROOT) in skipTags) return
+            if (node is Element && (node.tagName().lowercase(Locale.ROOT) in skipTags ||
+                protectLocationEdits && (node.hasAttr(ReaderParagraphEdits.LOCAL_MARKER) || node.hasAttr(ReaderParagraphEdits.EDITED)))) return
             if (node is TextNode) {
                 val whole = node.wholeText
                 if (whole.isNotBlank()) {
@@ -92,7 +95,8 @@ object PronunciationProcessor {
     ): List<PronunciationRuleEntity> {
         if (rules.isEmpty()) return emptyList()
         return rules.asSequence()
-            .filter { it.isEnabled && it.findText.isNotEmpty() && targetPredicate(it) }
+            .filter { it.isEnabled && it.findText.isNotEmpty() && targetPredicate(it) &&
+                !ReaderParagraphEdits.isLocationRule(it) }
             .filter { rule ->
                 when (rule.scope) {
                     PronunciationScope.GLOBAL -> true
@@ -144,6 +148,10 @@ object PronunciationProcessor {
         val activeOrdered = filterAndOrder(rules, bookId) { it.applyToAudio }
         return compileRules(activeOrdered).map { MappingRule(it.regex, it.literal) }
     }
+
+    fun readerMappingRulesFor(rules:List<PronunciationRuleEntity>,bookId:Long?):List<MappingRule> =
+        compileRules(filterAndOrder(rules,bookId){it.applyToReaderText && !ReaderParagraphEdits.isLocalRule(it)})
+            .map{MappingRule(it.regex,it.literal)}
 
     private fun applyCompiled(rawText: String, compiled: List<CompiledRule>): String {
         if (rawText.isBlank() || compiled.isEmpty()) return rawText

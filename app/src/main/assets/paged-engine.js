@@ -115,6 +115,11 @@
     speedMs: 300,
     // Horizontal margin in px for column-width / column-gap rules.
     marginPx: 20,
+    marginLeftPx: null,
+    marginRightPx: null,
+    marginTopPx: 14,
+    marginBottomPx: 14,
+    wideSpread: false,
     // progress = |dx| / (viewportWidth * dragGain).
     dragGain: 0.85,
     // Draw the mirrored ghost of the page on the back of the flap.
@@ -145,12 +150,18 @@
     clones: null,
     turn: null,
     raf: null,
+    pendingLayoutRefresh: false,
+    neighborLayoutDirty: false,
+    styleAnchor: null,
+    holdingChapter: false,
+    chapterHoldSequence: 0,
     neighbors: { next: null, prev: null },
     chapters: { hasPrev: null, hasNext: null },
     suppressClickUntil: 0,
-    pendingRatio: null,
-    pendingRatioUntil: 0,
-    pendingRatioTimer: null,
+    // A restore destination is a durable intent, not an index in a provisional
+    // column measurement. Retain it until an actual navigation replaces it.
+    restoreRatio: null,
+    speechFollowSuppressed: false,
     bg: null,
     vh: 0,
     paper: null,
@@ -176,7 +187,26 @@
   /**
    * Exact column-width + column-gap measurement from computed style on <body>.
    */
+  // Keep one viewport-wide turn even in a two-column spread.
+  // The gap equals left + right; each column step is W / columns.
+  function layoutGeometry(width, height, cfg) {
+    width = Math.max(1, width || 1);
+    height = Math.max(1, height || 1);
+    var sideMax = Math.min(64, Math.floor(width / 4));
+    var vMax = Math.min(96, Math.floor(height / 4));
+    var legacy = Math.max(8, Math.min(64, Math.round(cfg.marginPx || 20)));
+    var left = Math.max(0, Math.min(sideMax, cfg.marginLeftPx == null ? legacy : cfg.marginLeftPx));
+    var right = Math.max(0, Math.min(sideMax, cfg.marginRightPx == null ? legacy : cfg.marginRightPx));
+    var top = Math.max(0, Math.min(vMax, cfg.marginTopPx == null ? 14 : cfg.marginTopPx));
+    var bottom = Math.max(0, Math.min(vMax, cfg.marginBottomPx == null ? 14 : cfg.marginBottomPx));
+    var columns = cfg.wideSpread && width >= 660 ? 2 : 1;
+    var gap = left + right;
+    return {left:left,right:right,top:top,bottom:bottom,columns:columns,gap:gap,columnWidth:width/columns-gap,pageWidth:width};
+  }
+
   function pageStep() {
+    if (CFG.wideSpread && viewportW() >= 660) return viewportW();
+
     var body = document.body;
     if (body) {
       var cs = global.getComputedStyle(body);
@@ -230,45 +260,54 @@
       el = document.createElement('style');
       el.id = STYLE_ID;
     }
-    var m = Math.max(8, Math.min(64, Math.round(CFG.marginPx || 20)));
-    var gap = m * 2;
-    el.textContent = S.enabled
+    var g = layoutGeometry(viewportW(), (document.documentElement && document.documentElement.clientHeight) || global.innerHeight || 1, CFG);
+    var gap = g.gap;
+    var columnVw = g.columns === 2 ? '50vw' : '100vw';
+    var vertical = g.top + g.bottom;
+    var pad = '0 ' + g.right + 'px 0 ' + g.left + 'px';
+    var margin = g.top + 'px 0 ' + g.bottom + 'px 0';
+    var modeCss = S.enabled
       ? 'html{position:relative!important;overflow:hidden!important;overflow-x:hidden!important;overflow-y:hidden!important;' +
         'touch-action:none!important;height:100%!important;width:100vw!important;margin:0!important;padding:0!important;' +
         'scrollbar-width:none!important;box-sizing:border-box!important;}' +
         'html::-webkit-scrollbar{display:none!important;}' +
         'html,body{overscroll-behavior:none!important;}' +
         'html>body{position:absolute!important;left:0!important;top:0!important;' +
-        'width:100vw!important;height:calc(100vh - 28px)!important;margin:14px 0!important;' +
-        'padding:0 ' + m + 'px!important;box-sizing:border-box!important;' +
+        'width:100vw!important;height:calc(100vh - ' + vertical + 'px)!important;margin:' + margin + '!important;' +
+        'padding:' + pad + '!important;box-sizing:border-box!important;' +
         'overflow:visible!important;overflow-x:visible!important;overflow-y:visible!important;' +
         'touch-action:none!important;-ms-touch-action:none!important;' +
-        'column-width:calc(100vw - ' + gap + 'px)!important;' +
-        '-webkit-column-width:calc(100vw - ' + gap + 'px)!important;' +
+        'column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
+        '-webkit-column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
         'column-gap:' + gap + 'px!important;-webkit-column-gap:' + gap + 'px!important;' +
         'column-fill:auto!important;-webkit-column-fill:auto!important;' +
         'transform-origin:0 0!important;' +
         'word-wrap:break-word!important;overflow-wrap:break-word!important;}' +
         'figure,img,svg,table,pre,h1,h2,h3,h4,h5,h6{break-inside:avoid-column;-webkit-column-break-inside:avoid;}' +
         'p,li,blockquote{orphans:2;widows:2;}' +
-        'img,svg,video,figure{max-width:100%!important;max-height:calc(100vh - 56px)!important;' +
+        'img,svg,video,figure{max-width:100%!important;max-height:calc(100vh - ' + (vertical + 28) + 'px)!important;' +
         'height:auto!important;object-fit:contain!important;}' +
         '#lexi-turn-stage{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147480000;' +
         'pointer-events:none;overflow:hidden;display:none;}' +
         '#lexi-turn-stage.lexi-on{display:block;}' +
         '#lexi-turn-stage .lexi-layer{position:absolute;left:0;top:0;right:0;bottom:0;overflow:hidden;}' +
+        // The copies are temporary page surfaces, not a second live document.
+        // Prevent publisher marquees/keyframes from animating all offscreen clones.
+        '#lexi-turn-stage .lexi-clone,#lexi-turn-stage .lexi-clone *{' +
+        'animation-play-state:paused!important;-webkit-animation-play-state:paused!important;}' +
         '#lexi-turn-stage .lexi-clone{position:absolute;left:0;top:0;' +
-        'height:calc(100vh - 28px)!important;margin:14px 0!important;' +
-        'padding:0 ' + m + 'px!important;box-sizing:border-box!important;' +
-        'column-width:calc(100vw - ' + gap + 'px)!important;' +
-        '-webkit-column-width:calc(100vw - ' + gap + 'px)!important;' +
+        'height:calc(100vh - ' + vertical + 'px)!important;margin:' + margin + '!important;' +
+        'padding:' + pad + '!important;box-sizing:border-box!important;' +
+        'column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
+        '-webkit-column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
         'column-gap:' + gap + 'px!important;-webkit-column-gap:' + gap + 'px!important;' +
         'column-fill:auto!important;-webkit-column-fill:auto!important;' +
         'overflow:visible!important;overflow-x:visible!important;overflow-y:visible!important;}'
       : '';
     // Keep paged engine styles at the end of <head> so they always override
     // `html, body { overflow-x: hidden !important }` from #lexi-theme-style.
-    if (parent) parent.appendChild(el);
+    if (el.textContent !== modeCss) el.textContent = modeCss;
+    if (parent && (el.parentNode !== parent || parent.lastChild !== el)) parent.appendChild(el);
   }
 
   /* ====================================================================== */
@@ -373,10 +412,79 @@
     } catch (e) {}
   }
 
+  // Internal positioning does not clear the saved ratio. Public goToPage
+  // and committed gestures do, so an explicit jump always takes precedence.
+  function moveToPage(idx, animate) {
+    var target = clamp(Math.round(idx || 0), 0, S.total - 1);
+    if (target === S.index) {
+      jumpTo(target, false);
+      notifyPageState();
+      return API;
+    }
+    if (animate && Math.abs(target - S.index) === 1) {
+      flip(target > S.index ? 1 : -1);
+      return API;
+    }
+    S.index = target;
+    jumpTo(target, false);
+    notifyPageState();
+    return API;
+  }
+
+  // A sentence may straddle columns: use its individual line rectangles,
+  // not a union bounding box that starts on an earlier page.
+  function visibleRect(rect) {
+    return rect && rect.right > 0 && rect.left < viewportW() &&
+      rect.bottom > 0 && rect.top < viewportH() &&
+      rect.right > rect.left && rect.bottom > rect.top;
+  }
+
+  function sentenceRects(el) {
+    return el.getClientRects ? el.getClientRects() : [el.getBoundingClientRect()];
+  }
+
+  function visibleSentenceIndex() {
+    var nodes = document.body ? document.body.querySelectorAll('.lexi-s[data-idx]') : [];
+    var lastBefore = -1, firstAfter = -1;
+    for (var i = 0; i < nodes.length; i++) {
+      var idx = parseInt(nodes[i].getAttribute('data-idx'), 10);
+      if (!isFinite(idx) || idx < 0) continue;
+      var rects = sentenceRects(nodes[i]);
+      for (var j = 0; j < rects.length; j++) {
+        var rect = rects[j];
+        if (visibleRect(rect)) return idx;
+        if (rect.right <= 0 && rect.right > rect.left) lastBefore = idx;
+        if (rect.left >= viewportW() && rect.right > rect.left && firstAfter < 0) firstAfter = idx;
+      }
+    }
+    // An ornamental final page can have no speech. Prefer the next readable
+    // sentence if there is one; at chapter end use the last real sentence.
+    return firstAfter >= 0 ? firstAfter : lastBefore;
+  }
+
+  function userPageNavigation() {
+    S.styleAnchor = null;
+    // Suppress locally before the asynchronous Kotlin callback, so a new
+    // spoken sentence cannot undo a swipe that is already underway.
+    S.speechFollowSuppressed = true;
+    callBridge('onUserPageNavigation');
+  }
+
   function notifyPageState() {
     global.__lexiCurrentPage = S.index;
     global.__lexiTotalPages = S.total;
-    callBridge('onPageStateChanged', S.index, S.total);
+    // Report the actual visible page separately from the saved destination.
+    // A provisional reflow must never quantize the persisted chapter ratio.
+    var b = bridge();
+    if (b && typeof b.onPagedPositionChanged === 'function') {
+      try {
+        var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+        var token = marker ? marker.getAttribute('content') : '';
+        b.onPagedPositionChanged(S.index, S.total, API.getSavedRatio(), visibleSentenceIndex(), token);
+      } catch (e) {}
+    } else {
+      callBridge('onPageStateChanged', S.index, S.total);
+    }
   }
 
   /* ====================================================================== */
@@ -440,10 +548,16 @@
     for (var i = 0; i < live.length; i++) {
       var idx = live[i].getAttribute('data-idx');
       var bg = live[i].style && live[i].style.backgroundColor;
+      var annotation = live[i].getAttribute('data-lexi-annotation');
+      var annotationColor = live[i].style && live[i].style.getPropertyValue('--lexi-user-annotation-color');
       for (var j = 0; j < cloneSpans.length; j++) {
         if (cloneSpans[j].getAttribute('data-idx') === idx) {
           cloneSpans[j].classList.add('lexi-user-hl');
           if (bg) cloneSpans[j].style.backgroundColor = bg;
+          if (annotation) {
+            cloneSpans[j].setAttribute('data-lexi-annotation', annotation);
+            cloneSpans[j].style.setProperty('--lexi-user-annotation-color',annotationColor);
+          }
         }
       }
     }
@@ -466,7 +580,10 @@
     el.setAttribute('data-lexi-clone', 'neighbor-' + kind);
     prepareClone(el);
     el.innerHTML = neighborData.bodyHtml;
+    if(global.lexiApplyPublisherFontsTo)global.lexiApplyPublisherFontsTo(el);
     stripIds(el);
+    if (global.lexiApplyReadingAidsTo && global.__lexiReadingAids)
+      global.lexiApplyReadingAidsTo(el, global.__lexiReadingAids.bionic, global.__lexiReadingAids.firstWord);
     el.style.display = 'none';
     return el;
   }
@@ -822,16 +939,38 @@
     renderTurn(S.turn);
   }
 
+  // Re-measure real document geometry only once a drag/animation settles.
+  function flushPendingLayout() {
+    if (S.pendingLayoutRefresh && S.enabled && !S.turn && !S.holdingChapter) {
+      API.recalc();
+      return true;
+    }
+    return false;
+  }
+
   function commitTurn(turn) {
     var kind = turn.targetKind;
     var page = turn.targetPageIndex;
+    // Only a committed turn supersedes the restored location. A cancelled
+    // drag must leave that intent intact for late font/image measurements.
+    S.restoreRatio = null;
+    // Only real user turn commits reach this function; layout measurements
+    // and speech/page restores do not create tactile feedback.
+    callBridge('onPageTurnCommitted');
 
     if (kind === 'next-chapter' || kind === 'prev-chapter') {
       S.turn = null;
+      S.holdingChapter = true;
+      var holdSequence = ++S.chapterHoldSequence;
       // Keep the revealed neighbor chapter page visible while Kotlin loads the new chapter,
       // with a safety timer to hide the stage if chapter navigation is declined.
       setTimeout(function () {
-        if (!S.turn) hideStage();
+        if (holdSequence !== S.chapterHoldSequence) return;
+        S.holdingChapter = false;
+        if (!S.turn) {
+          hideStage();
+          flushPendingLayout();
+        }
       }, 1500);
       callBridge('onPageBoundaryReached', kind === 'next-chapter' ? 1 : -1);
       return;
@@ -844,7 +983,7 @@
     // The turn worked on clones. They are detached now, so the paint has to be rebuilt
     // against the live nodes or the lit word is left on a page that no longer exists.
     if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
-    notifyPageState();
+    if (!flushPendingLayout()) notifyPageState();
   }
 
   function hideStage() {
@@ -866,6 +1005,7 @@
       else {
         hideStage();
         S.turn = null;
+        flushPendingLayout();
       }
       return;
     }
@@ -893,6 +1033,7 @@
         else {
           hideStage();
           S.turn = null;
+          flushPendingLayout();
         }
       }
     }
@@ -924,6 +1065,7 @@
       try { global.lexiTurnSound(); } catch (e) {}
     }
 
+    userPageNavigation();
     startTurn(dir, target, fingerYRatio);
     if (S.turn) animateTurn(S.turn, true);
     return true;
@@ -1026,6 +1168,7 @@
       }
       G.mode = 'curl';
       G.dragged = true;
+      userPageNavigation();
       startTurn(dir, target, clamp(y / viewportH(), 0.05, 0.95));
       if (!S.turn) {
         G.active = false;
@@ -1120,6 +1263,7 @@
         if (S.turn && !S.turn.animating) {
           hideStage();
           S.turn = null;
+          flushPendingLayout();
         }
       }, true);
       return;
@@ -1201,9 +1345,13 @@
         probe.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;';
         prepareClone(probe);
         probe.innerHTML = cleanBodyHtml;
+        if(global.lexiApplyPublisherFontsTo)global.lexiApplyPublisherFontsTo(probe);
+        if(global.lexiApplyReadingAidsTo && global.__lexiReadingAids)
+          global.lexiApplyReadingAidsTo(probe,global.__lexiReadingAids.bionic,global.__lexiReadingAids.firstWord);
         document.documentElement.appendChild(probe);
         pages = Math.max(1, Math.ceil((probe.scrollWidth - 2) / Math.max(1, S.pageW)));
         document.documentElement.removeChild(probe);
+        S.neighborLayoutDirty=false;
       } catch (e) {}
     }
 
@@ -1225,6 +1373,7 @@
   /* ====================================================================== */
 
   var API = {
+    layoutGeometry: layoutGeometry,
     installed: true,
     version: S.version,
 
@@ -1238,11 +1387,9 @@
      * so pages land blank or half off-screen. Re-appending puts this sheet last, where
      * `overflow: hidden` wins again.
      */
-    reassertStyles: function () {
-      var el = document.getElementById(STYLE_ID);
-      if (el && el.parentNode) el.parentNode.appendChild(el);
+    reassertStyles: function (remeasure) {
       applyModeStyles();
-      if (S.enabled) API.recalc();
+      if (S.enabled && remeasure !== false) API.recalc();
       return API;
     },
 
@@ -1259,13 +1406,21 @@
       if (typeof opts.speedMs === 'number' && opts.speedMs > 0) {
         CFG.speedMs = clamp(Math.round(opts.speedMs), 150, 600);
       }
-      if (typeof opts.marginPx === 'number' && opts.marginPx > 0) {
-        var nextMargin = clamp(Math.round(opts.marginPx), 8, 64);
-        if (nextMargin !== CFG.marginPx) {
-          CFG.marginPx = nextMargin;
-          applyModeStyles();
-        }
+      var layoutChanged = false;
+      function setLayoutOption(key, value) {
+        if (CFG[key] !== value) { CFG[key] = value; layoutChanged = true; }
       }
+      if (typeof opts.marginPx === 'number' && opts.marginPx > 0) {
+        setLayoutOption('marginPx', clamp(Math.round(opts.marginPx), 8, 64));
+        if (typeof opts.marginLeftPx !== 'number') setLayoutOption('marginLeftPx', null);
+        if (typeof opts.marginRightPx !== 'number') setLayoutOption('marginRightPx', null);
+      }
+      ['marginLeftPx','marginRightPx','marginTopPx','marginBottomPx'].forEach(function(key){
+        if (typeof opts[key] === 'number' && isFinite(opts[key]))
+          setLayoutOption(key, clamp(Math.round(opts[key]), 0, key === 'marginTopPx' || key === 'marginBottomPx' ? 96 : 64));
+      });
+      if (typeof opts.wideSpread === 'boolean') setLayoutOption('wideSpread', opts.wideSpread);
+      if (layoutChanged) { S.stageStale = true; S.neighborLayoutDirty=true; applyModeStyles(); }
       if (typeof opts.dragGain === 'number' && opts.dragGain > 0) CFG.dragGain = opts.dragGain;
       if (typeof opts.ghostText === 'boolean') {
         CFG.ghostText = opts.ghostText;
@@ -1295,8 +1450,11 @@
     setMarginPx: function (px) {
       if (typeof px === 'number' && px > 0) {
         var clamped = clamp(Math.round(px), 8, 64);
-        if (clamped !== CFG.marginPx) {
+        if (clamped !== CFG.marginPx || CFG.marginLeftPx !== null || CFG.marginRightPx !== null) {
           CFG.marginPx = clamped;
+          CFG.marginLeftPx = null;
+          CFG.marginRightPx = null;
+          S.neighborLayoutDirty=true;
           applyModeStyles();
           API.recalc();
         }
@@ -1318,6 +1476,9 @@
           S.raf = null;
         }
         S.turn = null;
+        S.pendingLayoutRefresh = false;
+        S.holdingChapter = false;
+        ++S.chapterHoldSequence;
         destroyStage();
         if (document.body) document.body.style.transform = '';
       }
@@ -1328,12 +1489,63 @@
       return S.enabled;
     },
 
+    /** Capture a visible text fragment before styles change. No capture during
+     * an active gesture or chapter handoff: explicit navigation always wins. */
+    captureStyleAnchor: function () {
+      S.styleAnchor = null;
+      // A font change can alter the previous chapter's page count without
+      // changing the viewport width. Refresh its single probe on the final recalc.
+      S.neighborLayoutDirty=true;
+      if (!S.enabled || S.turn || S.holdingChapter || !document.body) return API;
+      var nodes = document.body.querySelectorAll('.lexi-s[data-idx]');
+      for (var i = 0; i < nodes.length; i++) {
+        var rects = sentenceRects(nodes[i]);
+        for (var j = 0; j < rects.length; j++) {
+          var rect = rects[j];
+          if (!visibleRect(rect)) continue;
+          var range = null;
+          // On WebViews with caretRangeFromPoint, preserve a real character
+          // position even if a long sentence spans two pages.
+          try {
+            if (document.caretRangeFromPoint) {
+              var x = Math.max(1, Math.min(viewportW() - 1, rect.left + 2));
+              var y = Math.max(1, Math.min(viewportH() - 1, (rect.top + rect.bottom) / 2));
+              var caret = document.caretRangeFromPoint(x, y);
+              if (caret && nodes[i].contains(caret.startContainer)) {
+                range = caret.cloneRange();
+                if (range.startContainer.nodeType === 3 &&
+                    range.startOffset < range.startContainer.length)
+                  range.setEnd(range.startContainer, range.startOffset + 1);
+              }
+            }
+          } catch (e) {}
+          S.styleAnchor = { element: nodes[i], range: range, relativeLine: j / Math.max(1, rects.length) };
+          return API;
+        }
+      }
+      return API;
+    },
+
     /**
      * Exact page-count calculation (`column-width + column-gap`).
-     * Respects an active 220 ms debounced pending ratio lock so late font/image
-     * measurements re-snap to the user's restored chapter ratio instead of yanking to page 0.
+     * Retains the saved ratio through late measurements, even after the first
+     * visible frame. Only explicit navigation replaces the destination.
      */
     recalc: function (jumpToPage) {
+      // Background image/font/viewport/style refreshes must not destroy an
+      // active turn (which otherwise snaps back to the original page). A
+      // numeric explicit navigation request still takes precedence.
+      if ((S.turn || S.holdingChapter) && typeof jumpToPage !== 'number') {
+        S.pendingLayoutRefresh = true;
+        return API;
+      }
+      S.pendingLayoutRefresh = false;
+      if (typeof jumpToPage === 'number') {
+        S.styleAnchor = null;
+        S.holdingChapter = false;
+        ++S.chapterHoldSequence;
+        S.restoreRatio = jumpToPage === -1 ? 1 : null;
+      }
       if (typeof global.__lexiPagedMode === 'boolean' && global.__lexiPagedMode !== S.enabled) {
         S.enabled = global.__lexiPagedMode;
       }
@@ -1343,23 +1555,48 @@
       var total = measureTotal();
       S.total = total;
 
-      // Re-measure preloaded previous chapter page count only if pageW actually changed
-      if (prevPageW !== S.pageW && S.neighbors.prev && S.neighbors.prev.bodyHtml) {
+      // Previous reveal must use the same typography, even when width is unchanged.
+      // One probe per explicit geometry change, never on paint-only changes or every turn.
+      if ((prevPageW !== S.pageW || S.neighborLayoutDirty) && S.neighbors.prev && S.neighbors.prev.bodyHtml) {
         try {
           var probe = document.createElement('body');
           probe.className = 'lexi-clone';
           probe.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;';
           prepareClone(probe);
           probe.innerHTML = S.neighbors.prev.bodyHtml;
+          if(global.lexiApplyPublisherFontsTo)global.lexiApplyPublisherFontsTo(probe);
+          if (global.lexiApplyReadingAidsTo && global.__lexiReadingAids)
+            global.lexiApplyReadingAidsTo(probe, global.__lexiReadingAids.bionic, global.__lexiReadingAids.firstWord);
           document.documentElement.appendChild(probe);
           S.neighbors.prev.pages = Math.max(1, Math.ceil((probe.scrollWidth - 2) / Math.max(1, S.pageW)));
           document.documentElement.removeChild(probe);
+          S.neighborLayoutDirty=false;
         } catch (e) {}
-      }
+      } else if(!S.neighbors.prev) S.neighborLayoutDirty=false;
 
       var target;
-      if (S.pendingRatio != null && now() <= S.pendingRatioUntil) {
-        target = Math.round(clamp(S.pendingRatio, 0, 1) * Math.max(0, total - 1));
+      var styleAnchorPage = null;
+      var anchor = S.styleAnchor;
+      S.styleAnchor = null;
+      if (anchor && typeof jumpToPage !== 'number') {
+        try {
+          var rect = anchor.range ? anchor.range.getBoundingClientRect() : null;
+          if (!rect || rect.right <= rect.left) {
+            var rects = sentenceRects(anchor.element);
+            rect = rects[Math.min(rects.length - 1, Math.floor(anchor.relativeLine * rects.length))];
+          }
+          if (rect && rect.right > rect.left) {
+            // The old resting translation is still applied during this read.
+            styleAnchorPage = clamp(Math.floor((rect.left + S.index * prevPageW + 4) / Math.max(1, S.pageW)), 0, total - 1);
+            // Replace the old fraction only for a deliberate typography change.
+            S.restoreRatio = null;
+          }
+        } catch (e) {}
+      }
+      if (styleAnchorPage != null) {
+        target = styleAnchorPage;
+      } else if (S.restoreRatio != null) {
+        target = Math.round(clamp(S.restoreRatio, 0, 1) * Math.max(0, total - 1));
       } else if (jumpToPage === -1) {
         target = total - 1;
       } else if (typeof jumpToPage === 'number' && jumpToPage >= 0) {
@@ -1390,50 +1627,27 @@
 
     goToPage: function (idx, animate) {
       if (!S.enabled) return API;
-      var target = clamp(Math.round(idx || 0), 0, S.total - 1);
-      if (target === S.index) {
-        jumpTo(target, false);
-        notifyPageState();
-        return API;
-      }
-      if (animate) {
-        var steps = Math.abs(target - S.index);
-        if (steps === 1) {
-          flip(target > S.index ? 1 : -1);
-          return API;
-        }
-      }
-      S.index = target;
-      jumpTo(target, false);
-      notifyPageState();
-      return API;
+      S.styleAnchor = null;
+      S.restoreRatio = null;
+      return moveToPage(idx, animate);
     },
 
-    /** 0..1 position inside the chapter. */
+    /** 0..1 of the currently visible page. */
     getRatio: function () {
       return S.total <= 1 ? 0 : S.index / Math.max(1, S.total - 1);
     },
 
-    /**
-     * Restores a 0..1 chapter progress ratio with a 220 ms debounce lock so
-     * multi-pass measurements (mount, 80 ms, image load, fonts.ready) preserve
-     * the target ratio instead of resetting to page 0.
-     */
+    /** Unquantized resume intent, until the reader actually navigates. */
+    getSavedRatio: function () {
+      return S.restoreRatio == null ? API.getRatio() : S.restoreRatio;
+    },
+
+    /** Restore without letting a temporary page count overwrite the bookmark. */
     goToRatio: function (ratio, animate) {
-      var r = clamp(typeof ratio === 'number' ? ratio : 0, 0, 1);
-      S.pendingRatio = r;
-      S.pendingRatioUntil = now() + 220;
-      if (S.pendingRatioTimer) clearTimeout(S.pendingRatioTimer);
-      S.pendingRatioTimer = setTimeout(function () {
-        if (S.pendingRatio != null) {
-          var finalPage = Math.round(clamp(S.pendingRatio, 0, 1) * Math.max(0, S.total - 1));
-          S.pendingRatio = null;
-          S.pendingRatioUntil = 0;
-          API.goToPage(finalPage, false);
-        }
-      }, 220);
-      var page = Math.round(r * Math.max(0, S.total - 1));
-      return API.goToPage(page, animate);
+      if (!S.enabled) return API;
+      S.styleAnchor = null;
+      S.restoreRatio = clamp(typeof ratio === 'number' && isFinite(ratio) ? ratio : 0, 0, 1);
+      return moveToPage(Math.round(S.restoreRatio * Math.max(0, S.total - 1)), animate);
     },
 
     flip: function (delta, fingerYRatio) {
@@ -1452,12 +1666,26 @@
       return clamp(Math.floor((unshiftedX + 4) / W), 0, Math.max(0, S.total - 1));
     },
 
+    getVisibleSentenceIndex: visibleSentenceIndex,
+
+    setSpeechFollow: function (enabled) {
+      S.speechFollowSuppressed = !enabled;
+      return API;
+    },
+
+    /** Explicit slider jumps are user navigation, unlike sentence following. */
+    goToUserPage: function (idx) {
+      userPageNavigation();
+      return API.goToPage(idx, false);
+    },
+
     getState: function () {
       return {
         enabled: S.enabled,
         page: S.index,
         total: S.total,
         ratio: API.getRatio(),
+        savedRatio: API.getSavedRatio(),
         pageW: S.pageW,
         style: CFG.pageAnimation,
         speedMs: CFG.speedMs,
@@ -1479,6 +1707,17 @@
 
     setNeighbor: function (kind, html, baseUrl) {
       if (kind === 'next' || kind === 'prev') setNeighbor(kind, html, baseUrl);
+      return API;
+    },
+
+    /** Palette or texture change: no page remeasurement, no reported position
+     * change, and never discard a stage in the middle of a turn. */
+    refreshPaint: function () {
+      S.bg = null;
+      S.vh = 0;
+      S.paper = null;
+      S.stageStale = true;
+      if (!S.turn && !S.holdingChapter) destroyStage();
       return API;
     },
 
@@ -1651,7 +1890,7 @@
       global.CSS.highlights.set('lexi-tts-word', hl);
     };
 
-    global.lexiHighlightSentence = function (idx, shouldScroll) {
+    global.lexiHighlightSentence = function (idx, shouldScroll, forceJump) {
       var prev = document.querySelectorAll('.lexi-s.lexi-active');
       for (var i = 0; i < prev.length; i++) {
         prev[i].classList.remove('lexi-active');
@@ -1677,8 +1916,19 @@
           }
         } catch (e) {}
       };
-      if (shouldScroll && targets.length > 0) {
-        var targetPage = API.pageForElement(targets[0]);
+      if (shouldScroll && targets.length > 0 && !S.turn &&
+          (forceJump || !S.speechFollowSuppressed)) {
+        // If the spoken sentence continues onto the current page, do not
+        // snap back to the column containing its first line.
+        var liveTargets = document.body.querySelectorAll('.lexi-s[data-idx="' + idx + '"]');
+        var onCurrent = false;
+        for (var k = 0; k < liveTargets.length && !onCurrent; k++) {
+          var rects = sentenceRects(liveTargets[k]);
+          for (var r = 0; r < rects.length; r++) {
+            if (visibleRect(rects[r])) { onCurrent = true; break; }
+          }
+        }
+        var targetPage = liveTargets.length === 0 || (onCurrent && !forceJump) ? S.index : API.pageForElement(liveTargets[0]);
         if (targetPage !== S.index) {
           API.goToPage(targetPage, false);
         }
@@ -1723,7 +1973,11 @@
     document.addEventListener('load', function (ev) {
       var t = ev && ev.target;
       if (t && (t.tagName === 'IMG' || t.tagName === 'SVG' || t.tagName === 'IMAGE')) {
-        if (S.enabled) API.recalc();
+        // Capturing load sees copied image nodes in the turn stage and
+        // hidden neighbor-measurement probes too. Neither changed the live
+        // chapter geometry. In particular, creating clones must not cancel
+        // the animation that created them.
+        if (S.enabled && document.body && document.body.contains(t)) API.recalc();
       }
     }, true);
 
@@ -1731,7 +1985,7 @@
     try {
       if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
         document.fonts.ready.then(function () {
-          if (S.enabled) API.recalc();
+          if (S.enabled) {S.neighborLayoutDirty=true;API.recalc();}
         });
       }
     } catch (e) {}

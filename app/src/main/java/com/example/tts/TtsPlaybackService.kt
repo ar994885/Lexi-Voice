@@ -137,11 +137,8 @@ class TtsPlaybackService : Service() {
     /** Next sentence index to submit; never the audible sentence. */
     private var queueCursor: Int = 0
 
-    /** The sentence the engine is actually speaking. */
-    private var audibleSentenceIndex: Int = -1
-
-    /** Where RESUME starts: the sentence that was speaking when playback paused. */
-    private var resumeSentenceIndex: Int = -1
+    /** Audible and resume positions move together on an explicit transport seek. */
+    private val queuedResumePosition = QueuedResumePosition()
 
     /**
      * Set when playback parked on a chapter boundary because the sleep timer is
@@ -182,6 +179,7 @@ class TtsPlaybackService : Service() {
     private var cachedAssignments: Map<Int, SentenceSpeakerAssignment> = emptyMap()
     private var cachedCastBookId: Long = -1L
     private var cachedCastChapter: Int = -1
+    private var cachedCastVersion: Long = -1L
     /** One initialised engine per package, so a character on another engine does not stall. */
     private var multiEnginePool: MultiEngineTtsPool? = null
 
@@ -485,6 +483,7 @@ class TtsPlaybackService : Service() {
                 if (enabled) {
                     cachedCastBookId = -1L
                     cachedCastChapter = -1
+                    cachedCastVersion = -1L
                     cachedAssignments = emptyMap()
                     cachedCast = emptyList()
                 }
@@ -505,8 +504,10 @@ class TtsPlaybackService : Service() {
             ACTION_RELOAD_CAST -> {
                 cachedCastBookId = -1L
                 cachedCastChapter = -1
+                cachedCastVersion = -1L
                 cachedAssignments = emptyMap()
                 cachedCast = emptyList()
+                if (TtsFeatureFlags.gaplessQueueEnabled(this)) invalidateQueueForSeek()
                 if (TtsStateHolder.state.value.isPlaying) speakCurrentSentence()
             }
             ACTION_SET_SLEEP_TIMER -> {
@@ -915,6 +916,7 @@ class TtsPlaybackService : Service() {
         if (session.sentences.isEmpty()) return
 
         val clampedIdx = sentenceIndex.coerceIn(0, session.sentences.lastIndex)
+        queuedResumePosition.reposition(clampedIdx)
         val sentence = session.sentences[clampedIdx]
         val paragraphText = session.paragraphs.getOrNull(sentence.paragraphIndex)?.text ?: sentence.text
         val chapterTitle = session.chapters.getOrNull(session.currentChapterIndex)?.title
@@ -1348,8 +1350,7 @@ class TtsPlaybackService : Service() {
         tts?.stop()
 
         queueCursor = startIndex.coerceIn(0, session.sentences.lastIndex)
-        audibleSentenceIndex = -1
-        resumeSentenceIndex = queueCursor
+        queuedResumePosition.reposition(queueCursor)
         // Any run that actually starts clears the boundary marker: the reader has moved
         // somewhere on purpose, so the next Play must not jump a chapter.
         pausedAtEndOfChapter = false
@@ -1565,8 +1566,7 @@ class TtsPlaybackService : Service() {
         val session = TtsStateHolder.sessionContent ?: return
         val sentence = session.sentences.getOrNull(record.sentenceIndex) ?: return
 
-        audibleSentenceIndex = record.sentenceIndex
-        resumeSentenceIndex = record.sentenceIndex
+        queuedResumePosition.started(record.sentenceIndex)
         val paragraphText = session.paragraphs.getOrNull(sentence.paragraphIndex)?.text
             ?: sentence.text
         TtsStateHolder.updateState {
@@ -1597,7 +1597,7 @@ class TtsPlaybackService : Service() {
         val record = liveQueue.markFinished(utteranceId) ?: return
         queuedRecords.remove(utteranceId)
         paintRecords.remove(utteranceId)
-        if (record.sentenceIndex == audibleSentenceIndex) {
+        if (record.sentenceIndex == queuedResumePosition.audibleIndex) {
             cancelWordPaint()
         }
         if (liveQueue.outstanding() > 0) {
@@ -1641,7 +1641,7 @@ class TtsPlaybackService : Service() {
             // that chapter stops playback again until the user turns it off.
             //
             // Remember that the pause happened at the boundary. Without this flag the
-            // next Play resumed on resumeSentenceIndex, which is the chapter's LAST
+            // next Play resumed on the resume cursor, which is the chapter's LAST
             // sentence, so it replayed the final line and immediately parked again —
             // the button looked dead. The audiobook player does not have the problem
             // because ExoPlayer holds the whole book as one playlist and simply carries
@@ -1918,6 +1918,10 @@ class TtsPlaybackService : Service() {
                 return@launch
             }
             val startSentence = if (startAtEnd) content.sentences.lastIndex else 0
+            // A chapter skip while paused never calls beginQueuePlayback. Reset the
+            // private resume cursor BEFORE publishing the new chapter, or its old
+            // audible sentence index will be mistaken for a position in the new text.
+            queuedResumePosition.reposition(startSentence)
             TtsStateHolder.setSessionContent(
                 session.copy(
                     currentChapterIndex = targetChapterIdx,
@@ -1950,8 +1954,7 @@ class TtsPlaybackService : Service() {
         if (TtsFeatureFlags.gaplessQueueEnabled(this)) {
             // Remember the sentence that was actually speaking, not the refill cursor:
             // four sentences are queued and only one of them is audible.
-            val audible = liveQueue.activeSentenceIndex() ?: audibleSentenceIndex
-            if (audible >= 0) resumeSentenceIndex = audible
+            queuedResumePosition.capturePause(liveQueue.activeSentenceIndex())
             playbackGeneration++
             queueFillJob?.cancel()
             queueFillJob = null
@@ -2027,13 +2030,13 @@ class TtsPlaybackService : Service() {
         // Resume where the audible sentence was, but only in the book and chapter it was recorded
         // in. Mid-sentence resume is not supported and is not being added here.
         //
-        // Only the queued path refreshes resumeSentenceIndex on pause, so with gapless off the
+        // Only the queued path refreshes the resume cursor on pause, so with gapless off the
         // published sentence index is the position — the queued index would be stale.
         val resumeAt = com.example.ui.TtsResumeRules.resumeSentence(
             pausedBookId = published.bookId,
             pausedChapterIndex = published.chapterIndex,
             pausedSentenceIndex = if (gapless) {
-                resumeSentenceIndex.takeIf { it >= 0 } ?: published.sentenceIndex
+                queuedResumePosition.resumeIndex.takeIf { it >= 0 } ?: published.sentenceIndex
             } else {
                 published.sentenceIndex
             },
@@ -2064,7 +2067,7 @@ class TtsPlaybackService : Service() {
         val next = st.sentenceIndex + 1
         if (next < session.sentences.size) {
             TtsStateHolder.updateState { it.copy(sentenceIndex = next) }
-            resumeSentenceIndex = next
+            queuedResumePosition.reposition(next)
             if (st.isPlaying) {
                 speakCurrentSentence()
             } else {
@@ -2096,7 +2099,7 @@ class TtsPlaybackService : Service() {
         val prev = st.sentenceIndex - 1
         if (prev >= 0) {
             TtsStateHolder.updateState { it.copy(sentenceIndex = prev) }
-            resumeSentenceIndex = prev
+            queuedResumePosition.reposition(prev)
             if (st.isPlaying) {
                 speakCurrentSentence()
             } else {
@@ -2239,15 +2242,33 @@ class TtsPlaybackService : Service() {
         val bookId = session.bookId
         val chapter = session.currentChapterIndex
         if (bookId <= 0L) return false
-        if (cachedCastBookId == bookId && cachedCastChapter == chapter && cachedAssignments.isNotEmpty()) {
+        val currentVersion = app.characterVoiceRepository.scriptCacheVersion
+        if (cachedCastBookId == bookId &&
+            cachedCastChapter == chapter &&
+            cachedCastVersion == currentVersion &&
+            cachedAssignments.isNotEmpty()
+        ) {
             return true
         }
+        val expectedHash = if (session.sentences.isNotEmpty()) {
+            com.example.attribution.ChapterScriptSupport.computeChapterContentFingerprint(session.sentences)
+        } else {
+            null
+        }
         val loaded = withContext(Dispatchers.IO) {
-            val ready = app.characterVoiceRepository.getSavedChapterScriptOrNull(bookId, chapter)
+            val ready = app.characterVoiceRepository.getSavedChapterScriptOrNull(
+                bookId = bookId,
+                chapterIndex = chapter,
+                expectedContentHash = expectedHash,
+                expectedLegacyContentHash = if (expectedHash != null) {
+                    com.example.attribution.ChapterScriptSupport.computeLegacyChapterFingerprint(session.sentences)
+                } else null
+            )
             ready to app.characterVoiceRepository.getCharactersForBook(bookId)
         }
         cachedCastBookId = bookId
         cachedCastChapter = chapter
+        cachedCastVersion = currentVersion
         cachedAssignments = loaded.first?.assignments.orEmpty()
         cachedCast = loaded.second
         if (multiEnginePool == null) {

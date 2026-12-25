@@ -101,3 +101,11 @@ val AppTypography = Typography(
         lineHeight = 14.sp
     )
 )
+
+/** The same typefaces, weights and body text; less oversized screen headings. */
+val CompactAppTypography = AppTypography.copy(
+    displaySmall = AppTypography.displaySmall.copy(fontSize = 28.sp, lineHeight = 36.sp),
+    headlineMedium = AppTypography.headlineMedium.copy(fontSize = 23.sp, lineHeight = 29.sp),
+    headlineSmall = AppTypography.headlineSmall.copy(fontSize = 19.sp, lineHeight = 25.sp),
+    titleLarge = AppTypography.titleLarge.copy(fontSize = 17.sp, lineHeight = 23.sp)
+)

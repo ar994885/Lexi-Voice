@@ -94,8 +94,8 @@ import java.util.Locale
 
 private enum class RuleFilterTab(val label: String) {
     ALL("All"),
-    GLOBAL("Global Rules"),
-    BOOK("Current Book Rules")
+    GLOBAL("Global"),
+    BOOK("Book")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -158,6 +158,12 @@ fun SpeakingTextProcessScreen(
 
     var editingRule by remember { mutableStateOf<PronunciationRuleEntity?>(null) }
     var showEditorDialog by remember { mutableStateOf(false) }
+    var legacyDisplayMode by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val separateRules=remember(allRules,legacyDisplayMode){
+        allRules.filter{it.kind!="TERM" && it.applyToReaderText==legacyDisplayMode}
+    }
+    val legacyCount=remember(allRules){allRules.count{it.kind!="TERM"&&it.applyToReaderText}}
 
     val selectedBook = remember(allBooks, selectedBookId) {
         allBooks.firstOrNull { it.id == selectedBookId }
@@ -167,21 +173,22 @@ fun SpeakingTextProcessScreen(
     }
 
     val activeTab = RuleFilterTab.entries[activeTabIdx]
-    val filteredRules = remember(allRules, activeTab, selectedBookId) {
+    val filteredRules = remember(separateRules, activeTab, selectedBookId,query) {
+        val visibleRules=separateRules.filter{query.isBlank()||it.findText.contains(query,true)||it.replaceWith.contains(query,true)}
         when (activeTab) {
             RuleFilterTab.ALL -> {
                 if (selectedBookId != null) {
-                    allRules.filter { it.scope == PronunciationScope.GLOBAL || it.bookId == selectedBookId }
+                    visibleRules.filter { it.scope == PronunciationScope.GLOBAL || it.bookId == selectedBookId }
                 } else {
-                    allRules
+                    visibleRules
                 }
             }
-            RuleFilterTab.GLOBAL -> allRules.filter { it.scope == PronunciationScope.GLOBAL }
+            RuleFilterTab.GLOBAL -> visibleRules.filter { it.scope == PronunciationScope.GLOBAL }
             RuleFilterTab.BOOK -> {
                 if (selectedBookId != null) {
-                    allRules.filter { it.scope == PronunciationScope.BOOK && it.bookId == selectedBookId }
+                    visibleRules.filter { it.scope == PronunciationScope.BOOK && it.bookId == selectedBookId }
                 } else {
-                    allRules.filter { it.scope == PronunciationScope.BOOK }
+                    visibleRules.filter { it.scope == PronunciationScope.BOOK }
                 }
             }
         }
@@ -198,8 +205,8 @@ fun SpeakingTextProcessScreen(
     // same word must not stop being duplicates just because the view is narrowed. The
     // value says whether the twin is on screen, so the note can word it honestly.
     // Display only: nothing is merged or deleted automatically.
-    val duplicateTwinVisible: Map<Long, Boolean> = remember(allRules, filteredRules) {
-        val enabled = allRules.filter { it.isEnabled }
+    val duplicateTwinVisible: Map<Long, Boolean> = remember(separateRules, filteredRules) {
+        val enabled = separateRules.filter { it.isEnabled }
         val visibleIds = filteredRules.map { it.id }.toSet()
         val result = mutableMapOf<Long, Boolean>()
         for (rule in enabled) {
@@ -242,9 +249,9 @@ fun SpeakingTextProcessScreen(
                 },
                 title = {
                     Column {
-                        Text("Text & pronunciation rules", style = MaterialTheme.typography.titleLarge)
+                        Text(if(legacyDisplayMode)"Previous display rules"else"Pronunciation rules", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = selectedBook?.title?.let { "Book: $it" } ?: "Global & Book Text/Pronunciation Rules",
+                            text = selectedBook?.title?.let { "Book: $it" } ?: if(legacyDisplayMode)"Existing text changes only"else"Change speech, not book text",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -255,7 +262,7 @@ fun SpeakingTextProcessScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
+            if(!legacyDisplayMode) FloatingActionButton(
                 onClick = {
                     editingRule = null
                     showEditorDialog = true
@@ -284,35 +291,15 @@ fun SpeakingTextProcessScreen(
                 }
             }
 
-            // 8.15: the scope selector belongs at the top, not buried in a field that
-            // reads like a setting. Only shown when a book is actually in context.
-            if (initialBookId > 0L) {
-                val thisBookOnly = selectedBookId == initialBookId
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                ) {
-                    SegmentedButton(
-                        selected = !thisBookOnly,
-                        onClick = { selectedBookId = null },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        modifier = Modifier.testTag("rule_scope_all")
-                    ) {
-                        Text("Any book")
-                    }
-                    SegmentedButton(
-                        selected = thisBookOnly,
-                        onClick = { selectedBookId = initialBookId },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        modifier = Modifier.testTag("rule_scope_this_book")
-                    ) {
-                        Text("This book only")
-                    }
+            if(legacyCount>0 || legacyDisplayMode) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                Text(if(legacyDisplayMode)"Existing rules may affect both displayed text and speech."else"Pronunciation changes speech only.",
+                    modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                TextButton(onClick={legacyDisplayMode=!legacyDisplayMode;query=""}) {
+                    Text(if(legacyDisplayMode)"Pronunciation"else"Previous display rules ($legacyCount)")
                 }
             }
-
-            if (allBooks.isNotEmpty() && (initialBookId <= 0L || activeTab == RuleFilterTab.BOOK)) {
+            if (allBooks.isNotEmpty() && activeTab != RuleFilterTab.GLOBAL) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -323,10 +310,10 @@ fun SpeakingTextProcessScreen(
                         onExpandedChange = { bookDropdownExpanded = !bookDropdownExpanded }
                     ) {
                         OutlinedTextField(
-                            value = selectedBook?.title ?: "All Books (No Single-Book Filter)",
+                            value = selectedBook?.title ?: "All books",
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Showing") },
+                            label = { Text("Filter by book") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = bookDropdownExpanded) },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -365,7 +352,7 @@ fun SpeakingTextProcessScreen(
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Text(
-                    text = "Target TTS/Audio and/or EPUB Reader Display per rule. Reader Display rules also rewrite text when exporting an edited EPUB. Single-Book rules run before Global rules.",
+                    text = if(legacyDisplayMode) "Existing display rules are kept unchanged. Use Edit book text in the reader for new visual edits." else "Pronunciation affects live TTS and new audio exports. Book rules run before global rules.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -400,6 +387,8 @@ fun SpeakingTextProcessScreen(
                 }
             }
 
+            OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,label={Text("Search rules")},
+                modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp))
             if (filteredRules.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -416,19 +405,19 @@ fun SpeakingTextProcessScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "No rules yet",
+                            text = if(query.isNotBlank())"No matching rules"else"No rules yet",
                             style = MaterialTheme.typography.titleMedium,
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Add a rule to change how a word is spoken, how it is shown in the reader, or both.",
+                            text = if(legacyDisplayMode)"No previous display rules in this view." else "Add a word or phrase and how you want it spoken.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(14.dp))
-                        Button(
+                        if(!legacyDisplayMode) Button(
                             onClick = {
                                 editingRule = null
                                 showEditorDialog = true
@@ -451,12 +440,13 @@ fun SpeakingTextProcessScreen(
                             rule = rule,
                             bookTitle = rule.bookId?.let { bookTitleMap[it] },
                             duplicateTwinVisible = duplicateTwinVisible[rule.id],
+                            legacyDisplayMode=legacyDisplayMode,
                             onEdit = {
                                 editingRule = rule
                                 showEditorDialog = true
                             },
                             onToggleEnabled = { enabled ->
-                                scope.launch { repo.setRuleEnabled(rule.id, enabled) }
+                                scope.launch { if(!legacyDisplayMode && enabled && !rule.applyToAudio)repo.saveRuleFrom(rule.copy(isEnabled=true,applyToAudio=true)) else repo.setRuleEnabled(rule.id, enabled) }
                             },
                             onToggleSpoken = { spoken ->
                                 scope.launch { repo.saveRuleFrom(rule.copy(applyToAudio = spoken)) }
@@ -483,6 +473,7 @@ fun SpeakingTextProcessScreen(
     if (showEditorDialog) {
         PronunciationRuleEditorDialog(
             existingRule = editingRule,
+            legacyDisplayMode=legacyDisplayMode,
             defaultFindText = "",
             defaultBookId = selectedBookId,
             availableBooks = allBooks,
@@ -539,6 +530,7 @@ private fun PronunciationRuleCard(
     rule: PronunciationRuleEntity,
     bookTitle: String?,
     duplicateTwinVisible: Boolean?,
+    legacyDisplayMode:Boolean,
     onEdit: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleSpoken: (Boolean) -> Unit,
@@ -592,18 +584,11 @@ private fun PronunciationRuleCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        RuleFlagSwitch(
-                            label = "Spoken",
-                            checked = rule.applyToAudio,
-                            onCheckedChange = onToggleSpoken,
-                            testTag = "rule_spoken_switch_${rule.id}"
-                        )
-                        RuleFlagSwitch(
-                            label = "Shown",
-                            checked = rule.applyToReaderText,
-                            onCheckedChange = onToggleShown,
-                            testTag = "rule_shown_switch_${rule.id}"
-                        )
+                        if(legacyDisplayMode) {
+                            RuleFlagSwitch("Spoken",rule.applyToAudio,onToggleSpoken,"rule_spoken_switch_${rule.id}")
+                            RuleFlagSwitch("Shown",rule.applyToReaderText,onToggleShown,"rule_shown_switch_${rule.id}")
+                        } else Text(if(rule.applyToAudio)"Speech only"else"Legacy rule · not spoken",
+                            style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (duplicateTwinVisible != null) {
                         Spacer(Modifier.height(6.dp))
@@ -701,7 +686,7 @@ private fun PronunciationRuleCard(
                 // word pair the width instead.
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Switch(
-                        checked = rule.isEnabled,
+                        checked = rule.isEnabled && (legacyDisplayMode || rule.applyToAudio),
                         onCheckedChange = onToggleEnabled
                     )
                     Row {
@@ -738,6 +723,7 @@ private fun PronunciationRuleCard(
 @Composable
 fun PronunciationRuleEditorDialog(
     existingRule: PronunciationRuleEntity? = null,
+    legacyDisplayMode:Boolean=false,
     defaultFindText: String = "",
     defaultBookId: Long? = null,
     availableBooks: List<BookEntity> = emptyList(),
@@ -775,8 +761,8 @@ fun PronunciationRuleEditorDialog(
     }
     var matchCase by remember(existingRule) { mutableStateOf(existingRule?.matchCase ?: false) }
     var wholeWordOnly by remember(existingRule) { mutableStateOf(existingRule?.wholeWordOnly ?: true) }
-    var applyToAudio by remember(existingRule) { mutableStateOf(existingRule?.applyToAudio ?: true) }
-    var applyToReaderText by remember(existingRule) { mutableStateOf(existingRule?.applyToReaderText ?: false) }
+    var applyToAudio by remember(existingRule) { mutableStateOf(if(legacyDisplayMode)existingRule?.applyToAudio ?: true else true) }
+    var applyToReaderText by remember(existingRule) { mutableStateOf(legacyDisplayMode && existingRule?.applyToReaderText==true) }
     var bookMenuExpanded by remember { mutableStateOf(false) }
 
     val selectedBookTitle = remember(targetBookId, availableBooks) {
@@ -787,7 +773,7 @@ fun PronunciationRuleEditorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(if (existingRule == null) "Add Text / Pronunciation Rule" else "Edit Text / Pronunciation Rule")
+            Text(if(legacyDisplayMode)"Edit previous display rule"else if(existingRule==null)"Add pronunciation"else"Edit pronunciation")
         },
         text = {
             Column(
@@ -799,7 +785,7 @@ fun PronunciationRuleEditorDialog(
                 OutlinedTextField(
                     value = findText,
                     onValueChange = { findText = it },
-                    label = { Text("Original Text") },
+                    label = { Text("Original word or phrase") },
                     placeholder = { Text("e.g., martial arts or character name") },
                     singleLine = true,
                     modifier = Modifier
@@ -810,7 +796,7 @@ fun PronunciationRuleEditorDialog(
                 OutlinedTextField(
                     value = replaceWith,
                     onValueChange = { replaceWith = it },
-                    label = { Text("Replacement") },
+                    label = { Text(if(legacyDisplayMode)"Replacement"else"Speak as") },
                     placeholder = { Text("e.g., maartial arts") },
                     singleLine = true,
                     modifier = Modifier
@@ -839,6 +825,7 @@ fun PronunciationRuleEditorDialog(
 
                 HorizontalDivider()
 
+                if(legacyDisplayMode) {
                 Text("What it changes", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -880,7 +867,10 @@ fun PronunciationRuleEditorDialog(
                 }
                 HorizontalDivider()
 
-                Text("Rule Scope", style = MaterialTheme.typography.labelLarge)
+                } else Text("Changes speech only; the book text stays unchanged.",
+                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider()
+                Text("Apply to", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = scopeChoice == PronunciationScope.GLOBAL,

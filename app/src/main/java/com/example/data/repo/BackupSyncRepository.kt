@@ -10,6 +10,7 @@ import com.example.data.db.LexiDatabase
 import com.example.data.db.PronunciationRuleEntity
 import com.example.data.db.PronunciationScope
 import com.example.data.prefs.PreferencesRepository
+import com.example.data.prefs.ReaderOptionsRestoreSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +31,10 @@ data class ImportBackupSummary(
     val skippedBookmarks: Int = 0,
     val restoredReadingPositions: Int = 0,
     val restoredAudiobookPositions: Int = 0,
-    val skippedBookRules: Int = 0
+    val skippedBookRules: Int = 0,
+    val readerOptions: ReaderOptionsRestoreSummary = ReaderOptionsRestoreSummary(),
+    val restoredReaderDetails: Int = 0,
+    val skippedReadingPositions:Int=0
 )
 
 class BackupSyncRepository(
@@ -41,7 +45,7 @@ class BackupSyncRepository(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mirrorMutex = Mutex()
 
-    suspend fun exportToJsonString(): String = withContext(Dispatchers.IO) {
+    suspend fun exportToJsonString(includeReaderOptions: Boolean = false): String = withContext(Dispatchers.IO) {
         val books = database.bookDao().getAllBooksOnce()
         val booksById = books.associateBy { it.id }
         val rules = database.pronunciationRuleDao().getAllRulesOnce()
@@ -73,6 +77,10 @@ class BackupSyncRepository(
                         put("endOffset", rule.endOffset)
                         put("chapterKey", rule.chapterKey)
                         put("occurrenceIndex", rule.occurrenceIndex)
+                        if (includeReaderOptions || rule.kind == "TERM" && rule.termScope in setOf("PARAGRAPH","RANGE")) {
+                            put("bookAuthor", matchedBook?.author ?: "")
+                            put("bookFileSize", matchedBook?.fileSizeBytes ?: 0L)
+                        }
                     }
                 )
             }
@@ -85,6 +93,10 @@ class BackupSyncRepository(
                     JSONObject().apply {
                         put("bookTitle", matchedBook?.title ?: "")
                         put("bookFileKey", matchedBook?.fileKey ?: "")
+                        if(includeReaderOptions){
+                            put("bookAuthor",matchedBook?.author.orEmpty())
+                            put("bookFileSize",matchedBook?.fileSizeBytes?:0L)
+                        }
                         put("chapterIndex", bm.chapterIndex)
                         put("sentenceIndex", bm.sentenceIndex)
                         put("selectedText", bm.selectedText)
@@ -95,6 +107,7 @@ class BackupSyncRepository(
                         put("startOffset", bm.startOffset)
                         put("endOffset", bm.endOffset)
                         put("highlightAll", bm.highlightAll)
+                        put("highlightStyle", bm.highlightStyle)
                         // A downscaled JPEG as base64: around 20-40 KB, so a whole
                         // notebook of images still fits in the JSON.
                         put("noteImage", bm.noteImage)
@@ -116,6 +129,10 @@ class BackupSyncRepository(
                     JSONObject().apply {
                         put("title", book.title)
                         put("fileKey", book.fileKey)
+                        if(includeReaderOptions){
+                            put("bookAuthor",book.author)
+                            put("bookFileSize",book.fileSizeBytes)
+                        }
                         put("chapterIndex", book.currentChapterIndex)
                         put("sentenceIndex", book.currentSentenceIndex)
                         put("scrollOffset", book.scrollOffset)
@@ -147,10 +164,22 @@ class BackupSyncRepository(
             }
             put("audiobookProgress", audioProgressArr)
         }
+        if (includeReaderOptions) {
+            root.put("readerOptions", preferencesRepository.exportReaderOptions(books))
+            val details=JSONArray()
+            database.readerBookProfileDao().all().forEach { profile ->
+                val book=booksById[profile.bookId] ?: return@forEach
+                details.put(JSONObject().put("book",com.example.data.prefs.ReaderOptionsBackup.identity(book))
+                    .put("favorite",profile.favorite).put("rating",profile.rating)
+                    .put("category",profile.category).put("series",profile.series).put("tags",profile.tags)
+                    .put("readingMillis",profile.readingMillis))
+            }
+            root.put("readerBookDetails",details)
+        }
         root.toString(2)
     }
 
-    suspend fun importFromJsonString(rawJson: String): ImportBackupSummary = withContext(Dispatchers.IO) {
+    suspend fun importFromJsonString(rawJson: String, restoreReaderOptions: Boolean = false,strictBookIdentity:Boolean=false): ImportBackupSummary = withContext(Dispatchers.IO) {
         val root = JSONObject(rawJson)
         val books = database.bookDao().getAllBooksOnce()
         val booksByFileKey = books.associateBy { it.fileKey }
@@ -175,6 +204,21 @@ class BackupSyncRepository(
             return null
         }
 
+        val paragraphBookResolver = com.example.data.prefs.ReaderOptionsBackup.BookResolver(books)
+        // The new reader restore uses strict identity, not the old Settings import's
+        // first matching title. Legacy backups can still restore their exact file.
+        // A moved legacy book needs a unique agreement of both title and filename.
+        fun resolveReaderBook(obj:JSONObject,key:String?,title:String?):Long? {
+            val identity=JSONObject().put("fileKey",key.orEmpty()).put("title",title.orEmpty())
+                .put("author",obj.optString("bookAuthor")).put("size",obj.optLong("bookFileSize"))
+            paragraphBookResolver.resolve(identity)?.let{return it}
+            if(obj.optLong("bookFileSize")>0L || key.isNullOrBlank() || title.isNullOrBlank())return null
+            val candidates=booksByTitleLower[title.trim().lowercase()].orEmpty()
+                .filter{it.fileKey.substringAfterLast('/').equals(key.substringAfterLast('/'),true)}
+            // Never fall back if the original path exists but is a different title/edition.
+            if(booksByFileKey.containsKey(key))return null
+            return candidates.singleOrNull()?.id
+        }
         var addedRules = 0
         var skippedRules = 0
         var skippedBookRules = 0
@@ -183,7 +227,7 @@ class BackupSyncRepository(
         for (i in 0 until rulesArr.length()) {
             val obj = rulesArr.optJSONObject(i) ?: continue
             val findText = obj.optString("findText").trim()
-            val replaceWith = obj.optString("replaceWith").trim()
+            val replaceWith = obj.optString("replaceWith").let{ if(obj.optString("kind")=="TERM"&&obj.optString("termScope")=="RANGE")it else it.trim() }
             // An empty replacement is a real rule: it deletes the matched text before
             // the engine sees it. Only the find side has to be non-empty.
             if (findText.isEmpty()) {
@@ -195,8 +239,13 @@ class BackupSyncRepository(
             }.getOrDefault(PronunciationScope.GLOBAL)
             val bookFileKey = obj.optString("bookFileKey").takeIf { it.isNotBlank() && it != "null" }
             val bookTitle = obj.optString("bookTitle").takeIf { it.isNotBlank() && it != "null" }
+            val isParagraph = obj.optString("kind") == "TERM" && obj.optString("termScope") in setOf("PARAGRAPH","RANGE")
             val resolvedBookId = if (scope == PronunciationScope.BOOK) {
-                resolveBookId(bookFileKey, bookTitle)
+                if (isParagraph) paragraphBookResolver.resolve(JSONObject()
+                    .put("fileKey", bookFileKey.orEmpty()).put("title",bookTitle.orEmpty())
+                    .put("author",obj.optString("bookAuthor")).put("size",obj.optLong("bookFileSize")))
+                else if(strictBookIdentity)resolveReaderBook(obj,bookFileKey,bookTitle)
+                else resolveBookId(bookFileKey, bookTitle)
             } else {
                 null
             }
@@ -217,15 +266,34 @@ class BackupSyncRepository(
             val chapterKey = obj.optString("chapterKey", "")
             val occurrenceIndex = obj.optInt("occurrenceIndex", 0)
 
+            if (isParagraph && (scope != PronunciationScope.BOOK || resolvedBookId == null ||
+                    chapterKey.isBlank() || occurrenceIndex < 0 || (termScope=="PARAGRAPH" && replaceWith.isBlank()) ||
+                    (termScope=="RANGE" && !com.example.epub.ReaderParagraphEdits.validRange(findText,startOffset,endOffset)) ||
+                    replaceWith.length > 20_000 || findText.length > 20_000)) {
+                skippedRules++
+                continue
+            }
             val isDup = existingRules.any { existing ->
+                if (isParagraph) {
+                    existing.kind=="TERM" && existing.termScope in setOf("PARAGRAPH","RANGE") &&
+                        existing.bookId==resolvedBookId && existing.chapterKey==chapterKey &&
+                        existing.occurrenceIndex==occurrenceIndex &&
+                        (termScope=="PARAGRAPH" || existing.termScope=="PARAGRAPH" ||
+                            existing.startOffset<endOffset && startOffset<existing.endOffset)
+                } else if(kind=="TERM"&&termScope=="WORD") {
+                    existing.kind=="TERM"&&existing.termScope=="WORD"&&existing.bookId==resolvedBookId&&
+                        existing.chapterKey==chapterKey&&existing.sentenceIndex==sentenceIndex&&
+                        existing.startOffset==startOffset&&existing.endOffset==endOffset
+                } else
+                !(existing.kind=="TERM"&&existing.termScope!="BOOK") &&
                 existing.findText == findText &&
-                    existing.replaceWith == replaceWith &&
-                    existing.scope == scope &&
-                    existing.bookId == resolvedBookId &&
-                    existing.matchCase == matchCase &&
-                    existing.wholeWordOnly == wholeWordOnly &&
-                    existing.applyToAudio == applyToAudio &&
-                    existing.applyToReaderText == applyToReaderText
+                existing.replaceWith == replaceWith &&
+                existing.scope == scope &&
+                existing.bookId == resolvedBookId &&
+                existing.matchCase == matchCase &&
+                existing.wholeWordOnly == wholeWordOnly &&
+                existing.applyToAudio == applyToAudio &&
+                existing.applyToReaderText == applyToReaderText
             }
             if (isDup) {
                 skippedRules++
@@ -236,11 +304,11 @@ class BackupSyncRepository(
                 replaceWith = replaceWith,
                 scope = scope,
                 bookId = resolvedBookId,
-                matchCase = matchCase,
-                wholeWordOnly = wholeWordOnly,
+                matchCase = if (isParagraph) true else matchCase,
+                wholeWordOnly = if (isParagraph) false else wholeWordOnly,
                 isEnabled = isEnabled,
-                applyToAudio = applyToAudio,
-                applyToReaderText = applyToReaderText,
+                applyToAudio = if (isParagraph) false else applyToAudio,
+                applyToReaderText = if (isParagraph) true else applyToReaderText,
                 kind = kind,
                 termScope = termScope,
                 sentenceIndex = sentenceIndex,
@@ -262,7 +330,7 @@ class BackupSyncRepository(
             val obj = bookmarksArr.optJSONObject(i) ?: continue
             val bookFileKey = obj.optString("bookFileKey").takeIf { it.isNotBlank() && it != "null" }
             val bookTitle = obj.optString("bookTitle").takeIf { it.isNotBlank() && it != "null" }
-            val resolvedBookId = resolveBookId(bookFileKey, bookTitle)
+            val resolvedBookId = if(strictBookIdentity)resolveReaderBook(obj,bookFileKey,bookTitle)else resolveBookId(bookFileKey, bookTitle)
             if (resolvedBookId == null) {
                 skippedBookmarks++
                 continue
@@ -277,6 +345,7 @@ class BackupSyncRepository(
             val startOffset = obj.optInt("startOffset", 0)
             val endOffset = obj.optInt("endOffset", 0)
             val highlightAll = obj.optBoolean("highlightAll", false)
+            val highlightStyle = com.example.data.prefs.ReaderAnnotationStyle.fromStored(obj.optString("highlightStyle")).name
             val noteImage = obj.optString("noteImage", "")
 
             val isDup = existingBookmarks.any { existing ->
@@ -303,7 +372,8 @@ class BackupSyncRepository(
                 startOffset = startOffset,
                 endOffset = endOffset,
                 noteImage = noteImage,
-                highlightAll = highlightAll
+                highlightAll = highlightAll,
+                highlightStyle = highlightStyle
             )
             val insertedId = database.bookmarkDao().insertBookmark(entity)
             existingBookmarks.add(entity.copy(id = insertedId))
@@ -318,30 +388,46 @@ class BackupSyncRepository(
         // this device, so importing an older file never rewinds a book. Files written
         // by schema v1 have neither array and simply restore nothing here.
         var restoredReadingPositions = 0
+        var skippedReadingPositions=0
+        val progressBooks=books.associateBy{it.id}.toMutableMap()
         val progressArr = root.optJSONArray("readingProgress") ?: JSONArray()
         for (i in 0 until progressArr.length()) {
             val obj = progressArr.optJSONObject(i) ?: continue
-            val bookId = resolveBookId(obj.optString("fileKey"), obj.optString("title")) ?: continue
-            val local = books.firstOrNull { it.id == bookId } ?: continue
+            val bookId = (if(strictBookIdentity)resolveReaderBook(obj,obj.optString("fileKey"),obj.optString("title"))
+                else resolveBookId(obj.optString("fileKey"),obj.optString("title")))
+            if(bookId==null){skippedReadingPositions++;continue}
+            val local=progressBooks[bookId] ?: continue
             val backupPercent = obj.optDouble("progressPercent", 0.0).toFloat()
             val backupChapter = obj.optInt("chapterIndex", 0)
-            val backupAhead = backupPercent > local.progressPercent ||
+            if(strictBookIdentity && (!backupPercent.isFinite()||backupPercent !in 0f..1f||backupChapter<0||
+                    (local.chapterCount>0&&backupChapter>=local.chapterCount)||
+                    obj.optInt("sentenceIndex",0)<0||obj.optInt("scrollOffset",0)<0)){
+                skippedReadingPositions++;continue
+            }
+            val backupRatio = obj.optDouble("pagedRatio", -1.0).toFloat()
+            val backupSentence=obj.optInt("sentenceIndex",0)
+            val backupOffset=obj.optInt("scrollOffset",0)
+            val backupAhead = if(strictBookIdentity)
+                com.example.data.prefs.ReaderBackupProgress.isAhead(local,backupChapter,backupSentence,backupOffset,backupRatio)
+            else backupPercent > local.progressPercent ||
                 (backupPercent >= local.progressPercent && backupChapter > local.currentChapterIndex)
             if (!backupAhead) continue
             database.bookDao().updateReadingProgress(
                 bookId = bookId,
                 chapterIndex = backupChapter,
-                sentenceIndex = obj.optInt("sentenceIndex", 0),
-                scrollOffset = obj.optInt("scrollOffset", 0),
+                sentenceIndex = backupSentence,
+                scrollOffset = backupOffset,
                 progressPercent = backupPercent,
                 lastOpenedAt = obj.optLong("lastOpenedAt", local.lastOpenedAt)
             )
             // Backups written before this field existed carry no value; -1f leaves the
             // local position alone rather than resetting it.
-            val backupRatio = obj.optDouble("pagedRatio", -1.0).toFloat()
             if (backupRatio in 0f..1f) {
                 database.bookDao().updatePagedRatio(bookId, backupRatio)
             }
+            if(strictBookIdentity)progressBooks[bookId]=local.copy(progressPercent=backupPercent,currentChapterIndex=backupChapter,
+                currentSentenceIndex=backupSentence,scrollOffset=backupOffset,
+                pagedRatio=if(backupRatio in 0f..1f)backupRatio else local.pagedRatio)
             restoredReadingPositions++
         }
 
@@ -353,6 +439,7 @@ class BackupSyncRepository(
             if (fileUri.isBlank()) continue
             val local = database.audiobookDao().getAudiobookByUri(fileUri) ?: continue
             val positionMs = obj.optLong("positionMs", 0L)
+            if (strictBookIdentity && (positionMs<0L || local.durationMs>0L && positionMs>local.durationMs))continue
             if (positionMs <= local.lastPositionMs) continue
             database.audiobookDao().updatePlaybackProgress(
                 id = local.id,
@@ -362,6 +449,23 @@ class BackupSyncRepository(
             restoredAudiobookPositions++
         }
 
+        var restoredReaderDetails=0
+        if (restoreReaderOptions) {
+            val details = root.optJSONArray("readerBookDetails") ?: JSONArray()
+            val resolved=mutableListOf<Pair<Long,JSONObject>>()
+            for (i in 0 until minOf(details.length(),10000)) {
+                val entry=details.optJSONObject(i) ?: continue
+                val id=entry.optJSONObject("book")?.let(paragraphBookResolver::resolve) ?: continue
+                resolved.add(id to entry)
+            }
+            for ((id,entry) in resolved.groupBy{it.first}.values.mapNotNull{it.singleOrNull()}) {
+                database.readerBookProfileDao().restoreProfile(com.example.data.db.ReaderBookProfile(
+                    bookId=id,favorite=entry.optBoolean("favorite"),rating=entry.optInt("rating"),
+                    category=entry.optString("category"),series=entry.optString("series"),tags=entry.optString("tags"),
+                    readingMillis=entry.optLong("readingMillis")),applyOrganization=true)
+                restoredReaderDetails++
+            }
+        }
         ImportBackupSummary(
             addedRules = addedRules,
             skippedRules = skippedRules,
@@ -369,13 +473,18 @@ class BackupSyncRepository(
             skippedBookmarks = skippedBookmarks,
             restoredReadingPositions = restoredReadingPositions,
             restoredAudiobookPositions = restoredAudiobookPositions,
-            skippedBookRules = skippedBookRules
+            skippedBookRules = skippedBookRules,
+            readerOptions = if (restoreReaderOptions) root.optJSONObject("readerOptions")?.let {
+                preferencesRepository.restoreReaderOptions(it, books)
+            } ?: ReaderOptionsRestoreSummary() else ReaderOptionsRestoreSummary(),
+            restoredReaderDetails = restoredReaderDetails,
+            skippedReadingPositions = skippedReadingPositions
         )
     }
 
-    suspend fun exportToUri(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+    suspend fun exportToUri(uri: Uri, includeReaderOptions: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val json = exportToJsonString()
+            val json = exportToJsonString(includeReaderOptions)
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                 out.write(json.toByteArray(StandardCharsets.UTF_8))
                 out.flush()
@@ -387,12 +496,12 @@ class BackupSyncRepository(
         }.getOrDefault(false)
     }
 
-    suspend fun importFromUri(uri: Uri): Result<ImportBackupSummary> = withContext(Dispatchers.IO) {
+    suspend fun importFromUri(uri: Uri, restoreReaderOptions: Boolean = false,strictBookIdentity:Boolean=false): Result<ImportBackupSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val json = context.contentResolver.openInputStream(uri)?.use { input ->
                 input.bufferedReader(StandardCharsets.UTF_8).readText()
             } ?: throw IllegalStateException("Cannot read selected backup file")
-            importFromJsonString(json)
+            importFromJsonString(json, restoreReaderOptions, strictBookIdentity)
         }
     }
 

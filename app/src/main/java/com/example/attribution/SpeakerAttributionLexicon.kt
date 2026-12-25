@@ -54,6 +54,30 @@ internal object SpeakerLexicon {
 
     val SPEECH_VERB_SET: Set<String> = SPEECH_VERBS.toSet()
 
+    /**
+     * Ordinary narration verbs whose subject is a person: `Xiao Doubao spoke`, `Lin Feng took the
+     * cup`, `Elena set it down`. Not speech, not a gesture — just the plainest way a book says a
+     * name is somebody who does things.
+     *
+     * This exists to answer one question: does the text ever use this word as a person? A place,
+     * an adjective or a common noun is named, described and owned, but it is never the subject of
+     * a verb. `Chinese medicine` and `Buddhist concept` fail here; `Xiao Doubao spoke` passes.
+     */
+    val NARRATION_VERBS: Set<String> = setOf(
+        "spoke", "speak", "speaks", "talk", "talks", "talked", "moved", "moves", "ran", "run",
+        "runs", "stopped", "stops", "waited", "waits", "knew", "knows", "saw", "see", "sees",
+        "heard", "hears", "felt", "feels", "took", "takes", "gave", "gives", "held", "holds",
+        "kept", "keeps", "left", "leaves", "came", "comes", "went", "goes", "got", "gets",
+        "made", "makes", "did", "does", "opened", "opens", "closed", "closes", "entered",
+        "enters", "reached", "reaches", "put", "puts", "let", "lets", "set", "sets", "started",
+        "starts", "arrived", "arrives", "returned", "returns", "stayed", "stays", "decided",
+        "decides", "wanted", "wants", "needed", "needs", "tried", "tries", "watched", "watches",
+        "noticed", "notices", "remembered", "remembers", "understood", "understands", "believed",
+        "believes", "hoped", "hopes", "prayed", "prays", "counted", "counts", "carried",
+        "carries", "wore", "wears", "lay", "lies", "slept", "sits", "rose", "fell", "grew",
+        "became", "seemed", "looked", "turned", "walked", "stood", "nodded", "smiled"
+    )
+
     /** Alternation body for the tag regexes; every entry is a whole word. */
     val SPEECH_VERB_ALT: String = SPEECH_VERBS.sortedByDescending { it.length }.joinToString("|")
 
@@ -98,6 +122,15 @@ internal object SpeakerLexicon {
     )
 
     /**
+     * Every verb that makes the word before or after it a person doing something.
+     *
+     * Declared after the three lists it joins: a property initialised from a later one reads as
+     * empty, which would silently switch this test off.
+     */
+    val PERSON_VERB_SET: Set<String> = SPEECH_VERB_SET + ACTION_BEAT_VERBS.toSet() +
+        REACTION_BEAT_VERBS + NARRATION_VERBS
+
+    /**
      * Optional title prefix for a name phrase. Covers English titles, rank, and the xianxia /
      * wuxia / progression-fantasy vocabulary that the target books are full of.
      */
@@ -106,10 +139,12 @@ internal object SpeakerLexicon {
             "Sect|Clan|Hall|Peak|Pavilion|Supreme|Heavenly|Demon|Immortal|Divine|Royal|Crown|" +
             "Vice|Inner|Outer|Core|Elder|Deputy|Acting)\\s+)?" +
             "(?:Elder|Master|Sister|Brother|Uncle|Aunt|Nephew|Niece|Patriarch|Matriarch|Ancestor|" +
-            "Leader|Lord|Lady|Sir|Madam|Madame|Dame|Duke|Duchess|Count|Countess|Baron|Baroness|" +
+            "Leader|Lord|Lady|Sir|Madam|Madame|Dame|Granny|Grandma|Grandpa|Nanny|Matron|Abbess|" +
+            "Duke|Duchess|Count|Countess|Baron|Baroness|Marquis|Viscount|Dowager|" +
             "Prince|Princess|King|Queen|Emperor|Empress|Consort|Concubine|General|Captain|" +
-            "Commander|Lieutenant|Sergeant|Officer|Doctor|Dr\\.|Professor|Prof\\.|Mr\\.|Mrs\\.|" +
-            "Ms\\.|Miss|Father|Mother|Saint|Saintess|Fairy|Disciple|Senior|Junior)"
+            "Commander|Lieutenant|Sergeant|Officer|Prefect|Governor|Protector|Doctor|Dr\\.|" +
+            "Professor|Prof\\.|Mr\\.|Mrs\\.|Ms\\.|Miss|Father|Mother|Saint|Saintess|Fairy|" +
+            "Abbot|Monk|Daoist|Taoist|Disciple|Senior|Junior)"
 
     /** A name phrase: optional title prefix plus one to three capitalised words. */
     val NAME_PHRASE_PATTERN: String =
@@ -222,7 +257,59 @@ internal object SpeakerLexicon {
         "however", "therefore", "moreover", "besides", "instead", "otherwise",
         "inside", "outside", "behind", "beside", "beyond", "above", "below",
         "under", "over", "across", "through", "toward", "towards", "upon",
-        "with", "without", "from", "into", "onto", "only", "just"
+        "with", "without", "from", "into", "onto", "only", "just",
+        // Determiners, quantifiers and sentence-initial adverbs. Every English sentence starts
+        // on a capital, so a run of capitalised tokens picks these up and glues them to the name
+        // that follows: `Despite Ji-won` and `Several Pujis` were whole characters, each with
+        // its own voice and half of a real character's lines.
+        "despite", "several", "another", "having", "many", "most", "some", "any",
+        "each", "every", "both", "either", "neither", "once", "twice", "later",
+        "soon", "again", "almost", "likely", "clearly", "obviously", "perhaps",
+        "maybe", "rather", "unlike", "against", "among", "during", "within",
+        "along", "around", "past", "according", "regarding", "considering",
+        "whether", "whereas", "whilst", "via", "plus", "versus", "near",
+        "throughout", "whose",
+        // Gerunds. `Allowing Inanna to speak` put "Allowing Inanna" in the cast of a real book,
+        // beside "Inanna St" and with a third of her lines. A participle is narration, so it is
+        // dropped and the name behind it is kept.
+        "allowing", "letting", "noticing", "watching", "seeing", "hearing", "finding",
+        "leaving", "keeping", "holding", "taking", "making", "giving", "getting", "turning",
+        "looking", "smiling", "sighing", "shaking", "nodding", "pausing", "stopping",
+        "starting", "continuing", "realising", "realizing", "deciding", "thinking", "feeling",
+        "knowing", "wanting", "trying", "asking", "saying", "replying", "answering", "adding",
+        "laughing", "crying", "shouting", "whispering", "muttering", "rising", "standing",
+        "sitting", "walking", "running", "moving", "opening", "closing", "reaching", "pulling",
+        "pushing", "drawing", "glancing", "staring", "frowning", "grinning", "shrugging",
+        "blinking", "leaning", "bowing", "sensing", "ignoring"
+    )
+
+    /**
+     * Counting words. A bare number or an ordinal label is a slot, a rank or a clone number —
+     * `Twelve`, `Number Four` — and never a name. They are offered for review, not voiced.
+     */
+    val NUMBER_WORDS: Set<String> = setOf(
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+        "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty",
+        "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand",
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth",
+        "ninth", "tenth", "eleventh", "twelfth", "dozen", "number", "no"
+    )
+
+    /**
+     * Words that put a name inside a prepositional phrase: `in Japan`, `to Kyoto`, `from Sinuiju`.
+     *
+     * A person is named as the subject of a sentence and beside a speech verb; a place is named
+     * as the object of a preposition. Counting the two is how a place is told from a person
+     * without a gazetteer of every town in every book.
+     */
+    val PREPOSITIONS: Set<String> = setOf(
+        "in", "on", "at", "to", "from", "into", "onto", "of", "for", "with", "by",
+        "near", "across", "around", "through", "throughout", "toward", "towards", "via",
+        "over", "under", "beneath", "beyond", "behind", "between", "among", "against",
+        "inside", "outside", "within", "without", "along", "past", "off", "about",
+        "after", "before", "during", "since", "until", "per", "despite", "upon",
+        "above", "below", "beside", "besides"
     )
 
     val TRAILING_STOPWORDS: Set<String> = setOf(
@@ -254,6 +341,12 @@ internal object SpeakerLexicon {
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
         "january", "february", "march", "april", "may", "june", "july", "august",
         "september", "october", "november", "december",
+        // Interjections. A capitalised one opens a line and reads as a name: `Hmm,` and `Anyway,`
+        // each held a whole speaking role in a real book, with fourteen and twenty-eight lines.
+        "hmm", "hmmm", "huh", "mm", "mmm", "um", "uh", "ah", "ahh", "ahhh", "oh", "ohh", "eh",
+        "hey", "hello", "hi", "yeah", "yep", "nope", "okay", "ok", "alright", "anyway", "anyways",
+        "well", "wow", "whoa", "alas", "ugh", "hmph", "pfft", "ha", "haha", "ahem", "hush",
+        "shh", "tsk", "phew", "oops", "yikes", "hooray",
         "everyone", "everybody", "someone", "somebody", "anyone", "anybody",
         "nobody", "nothing", "everything", "something", "anything",
         "one", "two", "three", "four", "five", "first", "second", "third",
@@ -307,12 +400,15 @@ internal object SpeakerLexicon {
     val SINGLE_WORD_HONORIFICS: Set<String> = setOf(
         "mr", "mrs", "ms", "miss", "mx", "dr", "doctor", "prof", "professor",
         "sir", "madam", "madame", "dame", "lord", "lady", "duke", "duchess",
-        "count", "countess", "earl", "viscount", "baron", "baroness",
+        "count", "countess", "earl", "viscount", "baron", "baroness", "marquis",
+        "dowager", "granny", "grandma", "grandmother", "grandpa", "grandfather",
+        "nanny", "matron", "abbess", "abbot", "priestess", "mistress",
         "king", "queen", "prince", "princess", "emperor", "empress", "consort",
-        "elder", "master", "patriarch", "matriarch", "ancestor",
+        "concubine", "elder", "master", "patriarch", "matriarch", "ancestor",
         "brother", "sister", "uncle", "aunt", "father", "mother",
         "captain", "general", "commander", "lieutenant", "sergeant", "admiral",
-        "colonel", "major", "saint", "saintess", "fairy"
+        "colonel", "major", "prefect", "governor", "protector", "saint", "saintess",
+        "fairy", "monk", "daoist", "taoist"
     )
 
     /**
@@ -409,25 +505,63 @@ internal object SpeakerLexicon {
      */
     val FEMALE_HONORIFICS: List<String> = listOf(
         "senior sister", "junior sister", "martial sister", "martial aunt", "martial niece",
-        "young miss", "young lady", "old madam", "crown princess", "imperial consort",
-        "mrs.", "mrs", "ms.", "ms", "miss", "madam", "madame", "dame", "lady",
+        "young miss", "young lady", "old madam", "old woman", "crown princess", "imperial consort",
+        "empress dowager", "mrs.", "mrs", "ms.", "ms", "miss", "madam", "madame", "dame", "lady",
+        "mistress", "granny", "grandma", "grandmother", "nanny", "matron", "abbess", "priestess",
         "duchess", "countess", "baroness", "queen", "princess", "empress", "consort",
         "concubine", "matriarch", "saintess", "fairy", "sister", "aunt", "mother",
-        "goddess", "girl", "daughter", "wife", "widow"
+        "goddess", "girl", "daughter", "wife", "widow", "maiden", "damsel", "dowager"
     )
 
     val MALE_HONORIFICS: List<String> = listOf(
         "senior brother", "junior brother", "martial brother", "martial uncle",
-        "martial nephew", "young master", "young lord", "old master", "crown prince",
-        "mr.", "mr", "sir", "lord", "duke", "count", "earl", "viscount", "baron",
+        "martial nephew", "young master", "young lord", "old master", "old man", "crown prince",
+        "mr.", "mr", "sir", "lord", "duke", "count", "earl", "viscount", "baron", "marquis",
+        "grandpa", "grandfather", "abbot", "monk",
         "king", "prince", "emperor", "patriarch", "brother", "uncle", "father",
         "boy", "son", "husband", "widower"
     )
 
     /**
-     * Given names with a strong, well-known gender in English and romanised Chinese. Used as a
-     * name prior only when the narrative pronouns said nothing — a name is much weaker evidence
-     * than "she" appearing six times next to it.
+     * Common romanised Chinese surnames. In *Surname Given* order, the first token is the surname
+     * and carries NO gender signal — treating `"Lin"` in `"Lin Qingyi"` as male biased every female
+     * character of that family toward `MALE`.
+     */
+    val CHINESE_SURNAMES: Set<String> = setOf(
+        "bai", "cai", "cao", "chen", "cheng", "cui", "deng", "ding", "dong", "du", "duan",
+        "fan", "fang", "feng", "fu", "gao", "gu", "guo", "han", "he", "hong", "hou", "hu",
+        "huang", "ji", "jia", "jiang", "jin", "kang", "kong", "lai", "lan", "lei", "li",
+        "liang", "liao", "lin", "liu", "long", "lu", "luo", "ma", "mao", "meng", "mo", "mu",
+        "ni", "ning", "ou", "pan", "peng", "qi", "qian", "qiao", "qin", "qiu", "qu", "ren",
+        "ruan", "shao", "shen", "shi", "song", "su", "sun", "tan", "tang", "tao", "tian",
+        "tong", "wan", "wang", "wei", "wen", "wu", "xia", "xiang", "xiao", "xie", "xin",
+        "xiong", "xu", "xue", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yu", "yuan",
+        "yue", "zeng", "zhang", "zhao", "zheng", "zhong", "zhou", "zhu", "zhuang", "zou"
+    )
+
+    /**
+     * Generic unnamed role labels that should stay in review candidates rather than being
+     * auto-promoted into the speaking cast as if they were unique individuals.
+     */
+    val GENERIC_ROLE_NAMES: Set<String> = setOf(
+        "imperial guard", "royal guard", "city guard", "palace guard", "guard", "guards",
+        "old man", "old woman", "old beggar", "old monk", "old taoist", "old daoist",
+        "blind old man", "blind man", "blind woman", "beggar", "young miss", "young master",
+        "young lady", "young man", "young woman", "martial saint", "martial artist",
+        "taoist", "daoist", "monk", "priest", "priestess", "prefect", "protector",
+        "commander", "general", "captain", "elder", "master", "sect leader", "sect master",
+        "clan leader", "servant", "maid", "butler", "steward", "soldier", "bandit",
+        "assassin", "spy", "messenger", "scout", "doctor", "physician", "shopkeeper",
+        "innkeeper", "waiter", "driver", "coachman", "merchant", "villager", "bystander",
+        "passerby", "onlooker", "stranger", "youth", "disciple", "narrator", "marquis",
+        "duke", "prince", "princess", "emperor", "empress", "king", "queen", "minister",
+        "official", "scholar", "hunter", "farmer", "fisherman", "child", "boy", "girl"
+    )
+
+    /**
+     * Unambiguously gendered given names (Western + strongly gendered romanised names).
+     * Common surnames and unisex tokens are deliberately excluded so surname-first names are never
+     * mis-gendered.
      */
     val FEMALE_NAME_LEXICON: Set<String> = setOf(
         "elena", "elaina", "aria", "mei", "lyra", "claire", "clara", "sarah", "sara",
@@ -440,14 +574,13 @@ internal object SpeakerLexicon {
         "skylar", "lucy", "paisley", "everly", "anna", "caroline", "nova", "genesis",
         "emilia", "kennedy", "samantha", "maya", "willow", "kinsley", "naomi", "aaliyah",
         "alice", "rachel", "rebecca", "jessica", "jennifer", "amanda",
-        "melissa", "nicole", "michelle", "kim", "amy", "angela", "helen", "diana",
-        "ruth", "rose", "iris", "ivy", "jade", "ruby", "pearl", "qing", "xue", "yan",
-        "yao", "wan", "ning", "rou", "lan", "ying", "fei", "yu", "zi", "ling", "yun",
+        "melissa", "nicole", "michelle", "amy", "angela", "helen", "diana",
+        "ruth", "rose", "iris", "ivy", "jade", "ruby", "pearl",
         "catherine", "katherine", "kate", "mary", "margaret", "anne", "jane", "susan"
     )
 
     val MALE_NAME_LEXICON: Set<String> = setOf(
-        "marcus", "chen", "lin", "feng", "arthur", "john", "james", "robert", "michael",
+        "marcus", "arthur", "john", "james", "robert", "michael",
         "william", "david", "richard", "joseph", "thomas", "charles", "christopher",
         "daniel", "matthew", "anthony", "mark", "donald", "steven", "paul", "andrew",
         "joshua", "kenneth", "kevin", "brian", "george", "edward", "ronald", "timothy",
@@ -459,8 +592,7 @@ internal object SpeakerLexicon {
         "noah", "gerald", "carl", "terry", "sean", "austin", "lucas", "liam",
         "mason", "logan", "oliver", "elijah", "aiden", "jackson", "sebastian", "mateo",
         "owen", "wyatt", "luke", "jayden", "dylan", "grayson", "levi", "isaac", "gabriel",
-        "julian", "leo", "jaxon", "lincoln", "hao", "long", "wei", "jian", "xuan",
-        "tian", "ming", "han", "zhao", "kai", "yang", "victor", "vincent", "leon", "roland"
+        "julian", "leo", "jaxon", "lincoln", "victor", "vincent", "leon", "roland"
     )
 }
 
@@ -537,6 +669,12 @@ internal object NameLexicon {
         // Realm". These outrank most of the cast by mention count, so frequency cannot catch them.
         // Refused as a character, still offered for review.
         if (trimmedTokens.last().lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.THING_HEAD_NOUNS) {
+            return CleanedCandidate(candidate, namesAThing = true)
+        }
+
+        // A counting word names a slot, a rank or a clone number, never a person: `Twelve`,
+        // `Number Four`. Refused as a character, still offered for review.
+        if (trimmedTokens.all { it.lowercase(Locale.ROOT).trimEnd('.') in SpeakerLexicon.NUMBER_WORDS }) {
             return CleanedCandidate(candidate, namesAThing = true)
         }
 
@@ -708,10 +846,42 @@ internal object NameLexicon {
         return null
     }
 
-    /** The given name used for the lexicon and morphology priors. */
+    /**
+     * The given name used for the lexicon and morphology priors.
+     *
+     * For two-word names starting with a common Chinese surname (e.g. `Lin Qingyi`), returns the
+     * second token rather than the surname so surnames never bias gender.
+     */
     fun extractGivenNameToken(name: String): String {
         val stripped = stripLeadingHonorific(name)
-        return stripped.split(WHITESPACE).firstOrNull().orEmpty()
+        val tokens = stripped.split(WHITESPACE).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return ""
+        val firstLower = tokens.first().lowercase(Locale.ROOT).trimEnd('.')
+        if (tokens.size >= 2 && firstLower in SpeakerLexicon.CHINESE_SURNAMES) {
+            return tokens[1]
+        }
+        return tokens.first()
+    }
+
+    /** True when [name] is a bare unnamed role label like `Imperial Guard` or `Old Beggar`. */
+    fun isGenericRoleName(name: String): Boolean {
+        val normalized = name.trim().lowercase(Locale.ROOT).replace(WHITESPACE, " ")
+        if (normalized in SpeakerLexicon.GENERIC_ROLE_NAMES) return true
+        val tokens = normalized.split(' ').filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return true
+        // Single-word honorific/role without a proper name
+        if (tokens.size == 1 && (tokens[0] in SpeakerLexicon.HONORIFIC_ONLY_WORDS || tokens[0] in SpeakerLexicon.GENERIC_ROLE_NAMES)) {
+            return true
+        }
+        return false
+    }
+
+    /** True when [name] is purely `<Title> <Surname>` (e.g. `General Shen`, `Brother Bai`, `Emperor Ji`). */
+    fun isTitlePlusSingleToken(name: String): Boolean {
+        val honorific = extractLeadingHonorific(name) ?: return false
+        val stripped = stripLeadingHonorific(name)
+        val tokens = stripped.split(WHITESPACE).filter { it.isNotBlank() }
+        return honorific.isNotBlank() && tokens.size == 1
     }
 
     /** Whole-word, case-insensitive containment. `sister` must not match `stepsister`. */
@@ -746,5 +916,278 @@ internal object NameLexicon {
     }
 
     /** `Elena` and `elena` are the same character; so are `Dr. Chen` and `Dr Chen`. */
-    fun key(name: String): String = name.trim().lowercase(Locale.ROOT).replace(WHITESPACE, " ")
+    fun key(name: String): String = foldForNames(name).trim().lowercase(Locale.ROOT).replace(WHITESPACE, " ")
+
+    // ---------------------------------------------------------------------------------------
+    // Text folding: one name must not become two
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Folds the characters that split one name in two before any name is read.
+     *
+     * Three kinds, all of them present in real books: zero-width characters (U+200B, U+200C,
+     * U+200D, U+2060, U+FEFF, and the soft hyphen) sitting inside a word and breaking the token;
+     * the non-breaking hyphen (U+2011) and its relatives, which are not the ASCII hyphen the name
+     * pattern expects, so `Ji-won` and `Ji‑won` are two different characters; and Cyrillic or
+     * Greek letters that look like Latin ones in a copy that swapped them.
+     *
+     * Homoglyphs are folded only inside a token that already holds a Latin letter, so a genuinely
+     * Cyrillic or Greek name is left exactly as the book wrote it. En and em dashes are left
+     * alone: they mark dialogue, and folding them would change how quotes are read.
+     */
+    fun foldForNames(text: String): String {
+        if (text.isEmpty()) return text
+        var needsFolding = false
+        for (ch in text) {
+            if (ch in FOLD_AWAY || ch in HYPHEN_VARIANTS) {
+                needsFolding = true
+                break
+            }
+        }
+        if (!needsFolding && text.none { it in HOMOGLYPHS }) return text
+
+        val stripped = StringBuilder(text.length)
+        for (ch in text) {
+            when (ch) {
+                in FOLD_AWAY -> Unit
+                in HYPHEN_VARIANTS -> stripped.append('-')
+                else -> stripped.append(ch)
+            }
+        }
+        if (stripped.none { it in HOMOGLYPHS }) return stripped.toString()
+
+        val out = StringBuilder(stripped.length)
+        var i = 0
+        while (i < stripped.length) {
+            val ch = stripped[i]
+            if (ch.isLetter()) {
+                var end = i
+                while (end < stripped.length && stripped[end].isLetter()) end++
+                val token = stripped.substring(i, end)
+                out.append(if (token.any { it.isLatinLetter() }) foldHomoglyphs(token) else token)
+                i = end
+            } else {
+                out.append(ch)
+                i++
+            }
+        }
+        return out.toString()
+    }
+
+    private fun foldHomoglyphs(token: String): String {
+        if (token.none { it in HOMOGLYPHS }) return token
+        val out = StringBuilder(token.length)
+        for (ch in token) out.append(HOMOGLYPHS[ch] ?: ch)
+        return out.toString()
+    }
+
+    private fun Char.isLatinLetter(): Boolean = this in 'a'..'z' || this in 'A'..'Z'
+
+    private val FOLD_AWAY: Set<Char> = setOf(
+        '\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF', '\u00AD'
+    )
+
+    /** Hyphen variants that are a hyphen inside a name. En and em dashes are punctuation here. */
+    private val HYPHEN_VARIANTS: Set<Char> = setOf('\u2010', '\u2011', '\u2012')
+
+    /** Cyrillic and Greek letters that render as Latin ones, and the Latin letter each stands for. */
+    private val HOMOGLYPHS: Map<Char, Char> = mapOf(
+        // Cyrillic capitals
+        '\u0410' to 'A', '\u0412' to 'B', '\u0415' to 'E', '\u041A' to 'K', '\u041C' to 'M',
+        '\u041D' to 'H', '\u041E' to 'O', '\u0420' to 'P', '\u0421' to 'C', '\u0422' to 'T',
+        '\u0423' to 'Y', '\u0425' to 'X', '\u0405' to 'S', '\u0406' to 'I', '\u0408' to 'J',
+        // Cyrillic lowercase
+        '\u0430' to 'a', '\u0435' to 'e', '\u043E' to 'o', '\u0440' to 'p', '\u0441' to 'c',
+        '\u0443' to 'y', '\u0445' to 'x', '\u0456' to 'i', '\u0455' to 's', '\u0501' to 'd',
+        '\u04BB' to 'h', '\u04CF' to 'l', '\u0458' to 'j', '\u051B' to 'q', '\u051D' to 'w',
+        // Greek
+        '\u0391' to 'A', '\u0392' to 'B', '\u0395' to 'E', '\u0396' to 'Z', '\u0397' to 'H',
+        '\u0399' to 'I', '\u039A' to 'K', '\u039C' to 'M', '\u039D' to 'N', '\u039F' to 'O',
+        '\u03A1' to 'P', '\u03A4' to 'T', '\u03A5' to 'Y', '\u03A7' to 'X',
+        '\u03B1' to 'a', '\u03B5' to 'e', '\u03B9' to 'i', '\u03BA' to 'k', '\u03BD' to 'v',
+        '\u03BF' to 'o', '\u03C1' to 'p', '\u03C5' to 'u', '\u03C7' to 'x'
+    )
+
+    // ---------------------------------------------------------------------------------------
+    // How a name is used in its sentence: as a person, or as the object of a preposition
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * Counts how [name] is used in [text]: after a preposition (`in Japan`), or standing on its
+     * own (`Japan's ports`, `Japan is large`).
+     *
+     * A place is named almost only as the object of a preposition; a person is not. This is the
+     * noun test the review asked for — a count of uses, not a gazetteer of place names, so it
+     * carries to the next book unchanged.
+     */
+    fun countUses(text: String, name: String): NameUses {
+        if (name.isBlank() || text.isEmpty()) return NameUses()
+        val words = wordSpans(text)
+        var prepositional = 0
+        var bare = 0
+        var verbAdjacent = 0
+        var possessor = 0
+        var addressed = 0
+        var from = 0
+        while (true) {
+            val idx = text.indexOf(name, from, ignoreCase = true)
+            if (idx < 0) break
+            val end = idx + name.length
+            val before = wordEndingBefore(text, words, idx)?.lowercase(Locale.ROOT)
+            val afterSpan = words.firstOrNull { it.first >= end }
+            val after = afterSpan?.let { text.substring(it).lowercase(Locale.ROOT) }
+
+            if (before != null && before in SpeakerLexicon.PREPOSITIONS) prepositional++ else bare++
+            // A person is the subject or object of a verb; `Tiger's Roar` is neither.
+            if ((before != null && before in SpeakerLexicon.PERSON_VERB_SET) ||
+                (after != null && after in SpeakerLexicon.PERSON_VERB_SET)
+            ) {
+                verbAdjacent++
+            }
+            // `Xiao Doubao's mother`: the name owns something, which a name does and a noun
+            // inside a compound (`Tiger's Roar`) does not.
+            if (text.startsWith("'s", end) || text.startsWith("\u2019s", end)) possessor++
+            // `Stand aside, Elena.` Somebody is being spoken to, which only a person is. A lone
+            // `Roar!` is an interjection: it has no comma in front of it and is never addressed.
+            if (isAddressedAt(text, idx, end)) addressed++
+            from = end
+        }
+        return NameUses(
+            prepositional = prepositional,
+            bare = bare,
+            verbAdjacent = verbAdjacent,
+            possessor = possessor,
+            addressed = addressed
+        )
+    }
+
+    /**
+     * True when the text uses [name] as a person at least once: doing a verb, owning something,
+     * or carrying a title.
+     *
+     * The one question a cast cannot answer by counting: `Chinese medicine`, `Buddhist concept`
+     * and `Tiger's Roar` are named constantly and never do anything. A name that fails this is
+     * not voiced on the strength of a decoder guess alone — it is offered for review instead,
+     * where one tap adds it.
+     */
+    fun isUsedAsAPerson(uses: NameUses, name: String): Boolean =
+        uses.verbAdjacent > 0 || uses.possessor > 0 || uses.addressed > 0 || hasTitleToken(name)
+
+    /** True when somebody addresses [name] in [text]: `Stand aside, Elena.` */
+    fun isAddressedIn(text: String, name: String): Boolean {
+        if (name.isBlank() || text.isEmpty()) return false
+        var from = 0
+        while (true) {
+            val idx = text.indexOf(name, from, ignoreCase = true)
+            if (idx < 0) return false
+            if (isAddressedAt(text, idx, idx + name.length)) return true
+            from = idx + name.length
+        }
+    }
+
+    /**
+     * `, Elena.` or `Elena, listen` — the two ways a book addresses somebody.
+     *
+     * A comma on the inside edge and a sentence end (or a lowercase word) on the other. That is
+     * enough to tell `Cripple, you've come again?` from `Japan, Kyoto, and Osaka` (the next word
+     * is a name, not a sentence) and from `Huh?` (no comma at all).
+     */
+    private fun isAddressedAt(text: String, start: Int, end: Int): Boolean {
+        var after = end
+        while (after < text.length && text[after] == ' ') after++
+        val commaAfter = after < text.length && text[after] == ','
+        if (commaAfter) {
+            var k = after + 1
+            while (k < text.length && text[k] == ' ') k++
+            if (k < text.length && (text[k].isLowerCase() || text[k] == '\u201C')) return true
+        }
+        var before = start - 1
+        while (before >= 0 && text[before] == ' ') before--
+        if (before < 0 || text[before] != ',') return false
+        return after < text.length && text[after] in ".!?\u2026\"\u201D"
+    }
+
+    /**
+     * True when [name] is the subject or the object of a speech verb: `Japan said`, `said Japan`.
+     *
+     * Stricter than [isSpeechAdjacent] on purpose. That one reads three words either side, which
+     * is right for deciding whether a name is a speaker and wrong for deciding whether a thing is
+     * one: in `"We leave for Japan tomorrow," Kenji said`, the verb belongs to Kenji, three words
+     * past Japan, and adjacency counted it as Japan speaking.
+     */
+    fun isSpeechSubject(text: String, name: String): Boolean {
+        if (name.isBlank() || text.isEmpty()) return false
+        val words = wordSpans(text)
+        var from = 0
+        while (true) {
+            val idx = text.indexOf(name, from)
+            if (idx < 0) return false
+            val end = (idx + name.length).coerceAtMost(text.length)
+            val before = words.lastOrNull { it.last < idx }
+            val after = words.firstOrNull { it.first >= end }
+            val afterNext = after?.let { first -> words.firstOrNull { it.first >= first.last + 1 } }
+            val beforePrevious = before?.let { last -> words.lastOrNull { it.last < last.first } }
+
+            val verbAfter = after?.let { text.substring(it).lowercase(Locale.ROOT) }
+                ?.let { it in SpeakerLexicon.SPEECH_VERB_SET } == true ||
+                (after != null && afterNext != null &&
+                    text.substring(after).lowercase(Locale.ROOT).endsWith("ly") &&
+                    text.substring(afterNext).lowercase(Locale.ROOT) in SpeakerLexicon.SPEECH_VERB_SET)
+            val verbBefore = before?.let { text.substring(it).lowercase(Locale.ROOT) }
+                ?.let { it in SpeakerLexicon.SPEECH_VERB_SET } == true ||
+                (before != null && beforePrevious != null &&
+                    text.substring(beforePrevious).lowercase(Locale.ROOT) in
+                    SpeakerLexicon.SPEECH_VERB_SET &&
+                    text.substring(before).lowercase(Locale.ROOT).endsWith("ly"))
+            if (verbAfter || verbBefore) return true
+            from = idx + 1
+        }
+    }
+
+    /** The character ranges of every word in [text], in order, for the two counters above. */
+    private fun wordSpans(text: String): List<IntRange> = WORD.findAll(text).map { it.range }.toList()
+
+    /** The word that ends just before [index], if there is one. */
+    private fun wordEndingBefore(text: String, words: List<IntRange>, index: Int): String? {
+        val span = words.lastOrNull { it.last < index } ?: return null
+        return text.substring(span)
+    }
+
+    /**
+     * The singular behind a plural-looking name, or null when [name] is not plural-shaped.
+     *
+     * `Dang Seo-rins` -> `dang seo-rin`, `Tieflings` -> `tiefling`. Used only when the singular is
+     * itself a candidate in the same book, so a name that genuinely ends in `s` is never cut.
+     */
+    fun pluralStem(name: String): String? {
+        val lower = name.trim().lowercase(Locale.ROOT)
+        if (lower.length < 4 || !lower.endsWith("s")) return null
+        if (lower.endsWith("'s")) return lower.dropLast(2).takeIf { it.isNotEmpty() }
+        if (lower.endsWith("ies") && lower.length > 5) return lower.dropLast(3) + "y"
+        if (lower.endsWith("es") && lower.length > 5) return lower.dropLast(2)
+        return lower.dropLast(1)
+    }
+}
+
+/** How a name is used in a span of text: after a preposition, or standing on its own. */
+internal data class NameUses(
+    val prepositional: Int = 0,
+    val bare: Int = 0,
+    /** Times a person-verb sat immediately before or after the name. */
+    val verbAdjacent: Int = 0,
+    /** Times the name owned something: `Xiao Doubao's mother`. */
+    val possessor: Int = 0,
+    /** Times somebody addressed the name: `Stand aside, Elena.` */
+    val addressed: Int = 0
+) {
+    val total: Int get() = prepositional + bare
+
+    /** True when the name is used mostly as the object of a preposition. */
+    val mostlyPrepositional: Boolean
+        get() = prepositional >= MIN_PREPOSITIONAL_USES && prepositional > bare
+
+    private companion object {
+        /** One prepositional use is a coincidence; two is how the book writes this word. */
+        const val MIN_PREPOSITIONAL_USES = 2
+    }
 }

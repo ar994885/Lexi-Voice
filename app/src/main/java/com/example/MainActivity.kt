@@ -1,5 +1,20 @@
 package com.example
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import com.example.data.prefs.AppUiDensity
+import com.example.ui.theme.LocalAppUiDensity
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,6 +29,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -112,13 +128,13 @@ object Routes {
     const val RECENT_EXPORTS = "recent_exports"
     const val BOOK = "book/{bookId}"
     const val EXPORT_EPUB = "export_epub/{bookId}"
-    const val READER = "reader/{bookId}"
+    const val READER = "reader/{bookId}?marks={marks}"
     const val M4B_PLAYER = "m4b_player/{audiobookId}"
     const val PRONUNCIATION_RULES = "pronunciation_rules?bookId={bookId}"
 
     fun bookRoute(bookId: Long): String = "book/$bookId"
     fun exportEpubRoute(bookId: Long): String = "export_epub/$bookId"
-    fun readerRoute(bookId: Long): String = "reader/$bookId"
+    fun readerRoute(bookId: Long,marks:Boolean=false): String = if(marks)"reader/$bookId?marks=true" else "reader/$bookId"
     fun m4bPlayerRoute(audiobookId: Long): String = "m4b_player/$audiobookId"
     fun pronunciationRulesRoute(bookId: Long = -1L): String = "pronunciation_rules?bookId=$bookId"
 }
@@ -171,6 +187,15 @@ private val BAR_ITEMS = listOf(
         testTag = "tab_settings"
     )
 )
+
+// Apply navigation-bar space in the destination, never around NavHost.
+// A fullscreen destination keeps its viewport throughout enter/exit transitions.
+@Composable
+private fun BarPaddedDestination(padding: PaddingValues, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
+        content()
+    }
+}
 
 /**
  * Screens that are not top level, so the bar hides on them: the reader, the player, the
@@ -240,7 +265,10 @@ class MainActivity : ComponentActivity() {
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.DARK -> true
             }
-            LexiVoiceTheme(darkTheme = darkTheme) {
+            val uiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(
+                initialValue = AppUiDensity.COMPACT
+            )
+            LexiVoiceTheme(darkTheme = darkTheme, uiDensity = uiDensity) {
                 LexiVoiceAppRoot(
                     deepLinkFlow = deepLinkFlow,
                     onConsumeDeepLink = { deepLinkFlow.value = null },
@@ -376,7 +404,11 @@ private fun LexiVoiceAppRoot(
             }
             UnifiedOverlaySource.TTS -> {
                 if (bookId > 0L) {
-                    readerViewModel.requestJumpToLocation(bookId, chapterIndex, sentenceIndex)
+                    val entry = navController.currentBackStackEntry
+                    val alreadyReading = entry?.destination?.route == Routes.READER &&
+                        entry?.arguments?.getLong("bookId") == bookId
+                    readerViewModel.requestJumpToLocation(bookId, chapterIndex, sentenceIndex,
+                        deferUntilOpen = !alreadyReading)
                     navController.navigate(Routes.readerRoute(bookId)) {
                         launchSingleTop = true
                     }
@@ -498,102 +530,109 @@ private fun LexiVoiceAppRoot(
             }
         }
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = innerPadding.calculateBottomPadding())
-        ) {
+        // The NavHost itself must keep a constant full-window viewport. An
+        // outgoing reader is still composed while the Library bar appears.
+        // Padding that parent shrinks its WebView during the exit animation.
+        Box(modifier = Modifier.fillMaxSize()) {
             NavHost(
                 navController = navController,
                 startDestination = Routes.LIBRARY,
                 modifier = Modifier.fillMaxSize()
             ) {
                 composable(Routes.LIBRARY) {
-                    LibraryScreen(
-                        viewModel = libraryViewModel,
-                        onOpenBook = { bookId ->
-                            navController.navigate(Routes.readerRoute(bookId))
-                        },
-                        onNavigateToFolders = { navigateTopLevel(Routes.FOLDERS) },
-                        onOpenBookDetails = { id ->
-                            navController.navigate(Routes.bookRoute(id)) {
-                                launchSingleTop = true
+                    BarPaddedDestination(innerPadding) {
+                        LibraryScreen(
+                            viewModel = libraryViewModel,
+                            onOpenBook = { bookId ->
+                                navController.navigate(Routes.readerRoute(bookId))
+                            },
+                            onNavigateToFolders = { navigateTopLevel(Routes.FOLDERS) },
+                            onOpenBookDetails = { id ->
+                                navController.navigate(Routes.bookRoute(id)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenAudiobook = { id ->
+                                forceReadAlongTrigger = System.currentTimeMillis()
+                                navController.navigate(Routes.m4bPlayerRoute(id)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onCreateAudiobook = { book ->
+                                ExportChaptersActivity.launchForBook(
+                                    context = context,
+                                    title = book.title,
+                                    author = book.author,
+                                    fileKey = book.fileKey,
+                                    isDirectPath = book.isDirectPath,
+                                    coverPath = book.coverPath
+                                )
+                            },
+                            onExportEditedBook = { id ->
+                                navController.navigate(Routes.exportEpubRoute(id)) {
+                                    launchSingleTop = true
+                                }
                             }
-                        },
-                        onOpenAudiobook = { id ->
-                            forceReadAlongTrigger = System.currentTimeMillis()
-                            navController.navigate(Routes.m4bPlayerRoute(id)) {
-                                launchSingleTop = true
-                            }
-                        },
-                        onCreateAudiobook = { book ->
-                            ExportChaptersActivity.launchForBook(
-                                context = context,
-                                title = book.title,
-                                author = book.author,
-                                fileKey = book.fileKey,
-                                isDirectPath = book.isDirectPath,
-                                coverPath = book.coverPath
-                            )
-                        },
-                        onExportEditedBook = { id ->
-                            navController.navigate(Routes.exportEpubRoute(id)) {
-                                launchSingleTop = true
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 composable(Routes.AUDIOBOOKS) {
-                    AudiobooksScreen(
-                        viewModel = audiobooksViewModel,
-                        books = studioBooks,
-                        onOpenPlayer = { audiobookId ->
-                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
-                        },
-                        onOpenQuickListen = { navigateTopLevel(Routes.PASTE_SPEAK) },
-                        onOpenStudio = { navigateTopLevel(Routes.STUDIO) },
-                        onOpenBookDetails = { bookId ->
-                            navController.navigate(Routes.bookRoute(bookId)) {
-                                launchSingleTop = true
+                    BarPaddedDestination(innerPadding) {
+                        AudiobooksScreen(
+                            viewModel = audiobooksViewModel,
+                            books = studioBooks,
+                            onOpenPlayer = { audiobookId ->
+                                navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                            },
+                            onOpenQuickListen = { navigateTopLevel(Routes.PASTE_SPEAK) },
+                            onOpenStudio = { navigateTopLevel(Routes.STUDIO) },
+                            onOpenBookDetails = { bookId ->
+                                navController.navigate(Routes.bookRoute(bookId)) {
+                                    launchSingleTop = true
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 composable(Routes.STUDIO) {
-                    StudioScreen(
-                        books = studioBooks,
-                        onOpenBook = { bookId, action ->
-                            pendingBookAction = action
-                            navController.navigate(Routes.bookRoute(bookId)) {
-                                launchSingleTop = true
+                    BarPaddedDestination(innerPadding) {
+                        StudioScreen(
+                            books = studioBooks,
+                            onOpenBook = { bookId, action ->
+                                pendingBookAction = action
+                                navController.navigate(Routes.bookRoute(bookId)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBuildFromAudio = { navigateTopLevel(Routes.M4B_BUILDER) },
+                            onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
+                            onOpenRecentExports = {
+                                navController.navigate(Routes.RECENT_EXPORTS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenPlayer = { audiobookId ->
+                                navController.navigate(Routes.m4bPlayerRoute(audiobookId))
                             }
-                        },
-                        onBuildFromAudio = { navigateTopLevel(Routes.M4B_BUILDER) },
-                        onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
-                        onOpenRecentExports = {
-                            navController.navigate(Routes.RECENT_EXPORTS) {
-                                launchSingleTop = true
-                            }
-                        },
-                        onOpenPlayer = { audiobookId ->
-                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
-                        }
-                    )
+                        )
+                    }
                 }
 
                 composable(Routes.RECENT_EXPORTS) {
-                    RecentExportsScreen(
-                        onBack = {
-                            if (!navController.popBackStack()) {
-                                navigateTopLevel(Routes.STUDIO)
+                    BarPaddedDestination(innerPadding) {
+                        RecentExportsScreen(
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTopLevel(Routes.STUDIO)
+                                }
+                            },
+                            onOpenPlayer = { audiobookId ->
+                                navController.navigate(Routes.m4bPlayerRoute(audiobookId))
                             }
-                        },
-                        onOpenPlayer = { audiobookId ->
-                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
-                        }
-                    )
+                        )
+                    }
                 }
 
                 composable(Routes.M4B_BUILDER) {
@@ -615,24 +654,30 @@ private fun LexiVoiceAppRoot(
                 }
 
                 composable(Routes.PASTE_SPEAK) {
-                    PasteAndSpeakScreen()
+                    BarPaddedDestination(innerPadding) {
+                        PasteAndSpeakScreen()
+                    }
                 }
 
                 composable(Routes.FOLDERS) {
-                    FoldersAndPermissionsScreen(
-                        viewModel = libraryViewModel,
-                        onNavigateToSettings = { navigateTopLevel(Routes.SETTINGS) }
-                    )
+                    BarPaddedDestination(innerPadding) {
+                        FoldersAndPermissionsScreen(
+                            viewModel = libraryViewModel,
+                            onNavigateToSettings = { navigateTopLevel(Routes.SETTINGS) }
+                        )
+                    }
                 }
 
                 composable(Routes.SETTINGS) {
-                    SettingsScreen(
-                        onOpenPronunciationRules = {
-                            navController.navigate(Routes.pronunciationRulesRoute()) {
-                                launchSingleTop = true
+                    BarPaddedDestination(innerPadding) {
+                        SettingsScreen(
+                            onOpenPronunciationRules = {
+                                navController.navigate(Routes.pronunciationRulesRoute()) {
+                                    launchSingleTop = true
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 composable(
@@ -669,6 +714,12 @@ private fun LexiVoiceAppRoot(
                             navController.navigate(Routes.exportEpubRoute(book.id)) {
                                 launchSingleTop = true
                             }
+                        },
+                        onOpenPronunciationRules={ id->
+                            navController.navigate(Routes.pronunciationRulesRoute(id)){launchSingleTop=true}
+                        },
+                        onOpenBookmarks={ id->
+                            navController.navigate(Routes.readerRoute(id,marks=true)){launchSingleTop=true}
                         },
                         onOpenBookFolders = { navigateTopLevel(Routes.FOLDERS) },
                         initialAction = pendingBookAction,
@@ -716,11 +767,13 @@ private fun LexiVoiceAppRoot(
 
                 composable(
                     route = Routes.READER,
-                    arguments = listOf(navArgument("bookId") { type = NavType.LongType })
+                    arguments = listOf(navArgument("bookId") { type = NavType.LongType },
+                        navArgument("marks"){type=NavType.BoolType;defaultValue=false})
                 ) { entry ->
                     val bookId = entry.arguments?.getLong("bookId") ?: -1L
                     ReaderScreen(
                         bookId = bookId,
+                        initialBookmarks=entry.arguments?.getBoolean("marks") ?: false,
                         viewModel = readerViewModel,
                         onBack = { navController.popBackStack() },
                         onOpenBookDetails = { id ->
@@ -778,18 +831,20 @@ private fun LexiVoiceAppRoot(
             // So the popup is mounted unconditionally and decides nothing about routes. Its
             // position is its own remembered offset — never anchored to the bottom-end,
             // where the mini bar sits.
-            InAppFloatingTtsPopup(
-                overlayState = overlayState,
-                onTapSentence = { state ->
-                    executeJump(
-                        source = state.activeSource,
-                        bookId = state.bookId,
-                        audiobookId = state.audiobookId,
-                        chapterIndex = state.chapterIndex,
-                        sentenceIndex = state.sentenceIndex
-                    )
-                }
-            )
+            BarPaddedDestination(innerPadding) {
+                InAppFloatingTtsPopup(
+                    overlayState = overlayState,
+                    onTapSentence = { state ->
+                        executeJump(
+                            source = state.activeSource,
+                            bookId = state.bookId,
+                            audiobookId = state.audiobookId,
+                            chapterIndex = state.chapterIndex,
+                            sentenceIndex = state.sentenceIndex
+                        )
+                    }
+                )
+            }
         }
     }
 
@@ -818,6 +873,48 @@ private fun LexiBottomBar(
     onSelect: (String) -> Unit
 ) {
     val selectedTab = selectedTabFor(currentRoute)
+    // Use a short, accessible navigation row only in Compact. The roomy native
+    // Material3 bar is preserved for Comfortable and large system text.
+    if (LocalAppUiDensity.current == AppUiDensity.COMPACT && LocalDensity.current.fontScale <= 1.3f) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Row(
+                Modifier.fillMaxWidth().windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BAR_ITEMS.forEach { item ->
+                    val selected = selectedTab == item.route
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 56.dp)
+                            .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(item.route) })
+                            .testTag(item.testTag).padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            Modifier.background(
+                                if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                RoundedCornerShape(50)
+                            ).padding(horizontal = 14.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (selected) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = null,
+                                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        return
+    }
     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
         BAR_ITEMS.forEach { item ->
             val selected = selectedTab == item.route

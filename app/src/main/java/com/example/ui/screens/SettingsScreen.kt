@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.data.prefs.AppUiDensity
+import com.example.ui.theme.chromeSpace
+import com.example.ui.theme.chromeAppBarHeight
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -187,6 +191,8 @@ fun SettingsScreen(
         initialValue = AppThemeMode.SYSTEM
     )
 
+    val appUiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(initialValue = AppUiDensity.COMPACT)
+
     var settingsQuery by remember { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
     var showTtsSheet by remember { mutableStateOf(false) }
@@ -303,6 +309,7 @@ fun SettingsScreen(
             // Settings is a top-level destination with its own tab, so it has no drawer
             // button (8.17).
             TopAppBar(
+                expandedHeight = chromeAppBarHeight(),
                 modifier = Modifier.statusBarsPadding(),
                 title = { Text("Settings") }
             )
@@ -322,7 +329,7 @@ fun SettingsScreen(
         )
         val show_listening = groupMatches(
             "Listening & voices", "Engine, language, voice, speed and pitch",
-            "Voice and engine", "Text & pronunciation rules", "Default Engine, Language & Voice"
+            "Voice and engine", "Pronunciation rules", "Default Engine, Language & Voice"
         )
         val show_playback = groupMatches(
             "Playback", "How far the skip buttons jump in the audiobook player",
@@ -330,7 +337,8 @@ fun SettingsScreen(
         )
         val show_appearance = groupMatches(
             "Appearance", "How LexiVoice looks, including the floating player",
-            "Show the floating player", "floating", "bubble", "overlay", "theme", "colour", "color"
+            "Show the floating player", "floating", "bubble", "overlay", "theme", "colour", "color",
+            "layout density", "compact", "comfortable", "size", "spacing"
         )
         val show_library = groupMatches(
             "Library & folders", "What the Library screen shows",
@@ -362,8 +370,8 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(chromeSpace(10,16)),
+            verticalArrangement = Arrangement.spacedBy(chromeSpace(6,12))
         ) {
             item {
                 OutlinedTextField(
@@ -492,7 +500,7 @@ fun SettingsScreen(
                             scope.launch { prefsRepo.updateReaderSettings { next } }
                             readerSettings
                         },
-                        modifier = Modifier.padding(14.dp)
+                        modifier = Modifier.padding(chromeSpace(10,14))
                     )
                 }
             }
@@ -504,7 +512,7 @@ fun SettingsScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(modifier = Modifier.padding(chromeSpace(10,14)), verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10))) {
                         // No appearance controls here on purpose: font size, spacing, theme
                         // and margins are edited in the reader's own sheet, with a live
                         // preview. Two editors for one preference is how the shelf, the mini
@@ -557,7 +565,7 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
+                            .padding(chromeSpace(10,14)),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -600,13 +608,13 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
+                            .padding(chromeSpace(10,14)),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Default.Spellcheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Text & pronunciation rules", style = MaterialTheme.typography.titleSmall)
+                            Text("Pronunciation rules", style = MaterialTheme.typography.titleSmall)
                             Text(
                                 text = "Custom pronunciation & word replacement rules for TTS and audio export",
                                 style = MaterialTheme.typography.bodySmall,
@@ -639,8 +647,8 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(chromeSpace(10,14)),
+                        verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10))
                     ) {
                         SettingsStepperRow(
                             title = "Rewind",
@@ -684,9 +692,28 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(chromeSpace(10,14)),
+                        verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10))
                     ) {
+                        Column {
+                            Text("Interface density", style = MaterialTheme.typography.titleSmall)
+                            Text("Controls and panels only; book typography and phone text size are unchanged.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AppUiDensity.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = appUiDensity == mode,
+                                        onClick = { scope.launch { prefsRepo.setAppUiDensity(mode) } },
+                                        label = { Text(mode.label) },
+                                        modifier = Modifier.testTag("settings_ui_density_${mode.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            Text(appUiDensity.description, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        HorizontalDivider()
                         Column {
                             Text("Theme", style = MaterialTheme.typography.titleSmall)
                             Text(
@@ -749,7 +776,7 @@ fun SettingsScreen(
                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(modifier = Modifier.padding(chromeSpace(10,14)), verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10))) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -972,8 +999,8 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(chromeSpace(10,14)),
+                        verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10))
                     ) {
                         Text(
                             text = "LexiVoice automatically mirrors ${BackupSyncRepository.AUTO_MIRROR_FILENAME} to your configured audio export folder whenever rules, bookmarks, or highlights change.",
@@ -1034,7 +1061,7 @@ fun SettingsScreen(
                         .testTag("settings_about_row")
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(chromeSpace(10,14)),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(text = "About LexiVoice", style = MaterialTheme.typography.titleSmall)
@@ -1057,8 +1084,8 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(chromeSpace(10,14)),
+                        verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10))
                     ) {
                         Text(
                             text = "Installed version " + com.example.BuildConfig.VERSION_NAME +
@@ -1154,7 +1181,7 @@ fun SettingsScreen(
             onDismissRequest = { showAboutNotice = false },
             title = { Text("About LexiVoice") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10))) {
                     Text(
                         text = "Version " + com.example.BuildConfig.VERSION_NAME,
                         style = MaterialTheme.typography.bodySmall,
@@ -1274,7 +1301,7 @@ private fun FloatingOverlayControlsCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(chromeSpace(10,14)),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -1594,7 +1621,7 @@ private fun SettingsValidatorRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(chromeSpace(10,14)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
@@ -1657,7 +1684,7 @@ private fun SettingsPermissionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(chromeSpace(10,14)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             icon()

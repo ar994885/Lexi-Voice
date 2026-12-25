@@ -156,6 +156,17 @@ class LibraryRepository(
         return runCatching { bookDao.getBookByFileKeyEndingWith(name) }.getOrNull()
     }
 
+    /**
+     * Every book whose key ends with this file name, newest first.
+     *
+     * Callers that must not guess use this and require exactly one; the single-row
+     * [getBookByFileKeyOrName] stays for the paths that only need a best effort.
+     */
+    suspend fun getBooksByFileKeyEndingWith(fileName: String): List<BookEntity> {
+        if (fileName.isBlank()) return emptyList()
+        return runCatching { bookDao.getBooksByFileKeyEndingWith(fileName) }.getOrDefault(emptyList())
+    }
+
     suspend fun addSafFolderAndScan(treeUri: Uri): WatchedFolderEntity = withContext(Dispatchers.IO) {
         val doc = DocumentFile.fromTreeUri(context, treeUri)
         val displayName = doc?.name ?: treeUri.lastPathSegment ?: "Book Folder"

@@ -3,10 +3,12 @@ package com.example.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.LexiVoiceApplication
 import com.example.data.db.AudiobookEntity
+import com.example.data.repo.AudiobookRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,5 +53,178 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             repo.deleteAudiobook(id)
         }
+    }
+
+    /**
+     * What "import a folder that already has a sync_map.json" is doing, so Listen can show the
+     * outcome — a list of the files it could not find, or a question it cannot answer alone.
+     */
+    sealed interface FolderImportState {
+        object Busy : FolderImportState
+
+        data class Message(val text: String) : FolderImportState
+
+        data class ChooseBook(
+            val pending: PendingFolderImport,
+            val candidates: List<AudiobookRepository.EpubCandidate>
+        ) : FolderImportState
+
+        data class Imported(val audiobookId: Long, val text: String) : FolderImportState
+    }
+
+    /** The folder the user picked, kept while they answer "which book is this?". */
+    data class PendingFolderImport(
+        val folderUri: String,
+        val isDirectPath: Boolean,
+        val mapText: String,
+        val mapLocation: String
+    )
+
+    private val _folderImport = MutableStateFlow<FolderImportState?>(null)
+    val folderImport: StateFlow<FolderImportState?> = _folderImport.asStateFlow()
+
+    /**
+     * Imports a folder holding a `sync_map.json` plus the audio it names, as one linked
+     * audiobook. Reading the map is the caller's folder pick; everything after it is the
+     * repository's, including refusing a folder whose audio has moved.
+     */
+    fun importFolderWithSyncMap(treeUri: Uri) {
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        _folderImport.value = FolderImportState.Busy
+        viewModelScope.launch {
+            val tree = runCatching { DocumentFile.fromTreeUri(app, treeUri) }.getOrNull()
+            val mapDoc = runCatching { tree?.findFile("sync_map.json") }.getOrNull()
+            if (mapDoc == null || !mapDoc.isFile) {
+                _folderImport.value = FolderImportState.Message(
+                    "That folder has no sync_map.json. Pick the folder the map sits in."
+                )
+                return@launch
+            }
+            val text = runCatching {
+                app.contentResolver.openInputStream(mapDoc.uri)
+                    ?.bufferedReader()
+                    ?.use { it.readText() }
+            }.getOrNull()
+            if (text.isNullOrBlank()) {
+                _folderImport.value = FolderImportState.Message(
+                    "sync_map.json could not be read. The folder permission may have expired — pick it again."
+                )
+                return@launch
+            }
+            val pending = PendingFolderImport(
+                folderUri = treeUri.toString(),
+                isDirectPath = false,
+                mapText = text,
+                mapLocation = mapDoc.uri.toString()
+            )
+            runFolderImport(pending, null, false)
+        }
+    }
+
+    /** The user answered "which book is this?" — null means "link none of these". */
+    fun chooseEpubForFolderImport(candidate: AudiobookRepository.EpubCandidate?) {
+        val state = _folderImport.value as? FolderImportState.ChooseBook ?: return
+        _folderImport.value = FolderImportState.Busy
+        viewModelScope.launch {
+            runFolderImport(
+                pending = state.pending,
+                // "" is a real answer: link the audio to no book and leave it playable.
+                epubKey = candidate?.fileKey ?: "",
+                epubIsDirect = candidate?.isDirectPath ?: false
+            )
+        }
+    }
+
+    fun dismissFolderImport() {
+        _folderImport.value = null
+    }
+
+    private suspend fun runFolderImport(
+        pending: PendingFolderImport,
+        epubKey: String?,
+        epubIsDirect: Boolean
+    ) {
+        val outcome = runCatching {
+            repo.importFolderWithSyncMap(
+                folderUri = pending.folderUri,
+                isDirectPath = pending.isDirectPath,
+                mapText = pending.mapText,
+                mapLocation = pending.mapLocation,
+                chosenEpubKey = epubKey,
+                chosenEpubIsDirect = epubIsDirect
+            )
+        }
+        val failure = outcome.exceptionOrNull()
+        if (failure != null) {
+            _folderImport.value = FolderImportState.Message(
+                "Import failed: ${failure.message ?: failure.javaClass.simpleName}"
+            )
+            return
+        }
+        _folderImport.value = when (val result = outcome.getOrThrow()) {
+            is AudiobookRepository.FolderImportResult.Imported -> FolderImportState.Imported(
+                audiobookId = result.audiobookId,
+                text = buildString {
+                    append("Linked ${result.chapterCount} chapters across ${result.chapterFileCount} audio file")
+                    append(if (result.chapterFileCount == 1) "." else "s.")
+                    if (result.repairedPaths > 0) {
+                        append(" ${result.repairedPaths} paths were re-found by file name.")
+                    }
+                    if (result.leftoverRows > 0) {
+                        // Left in place on purpose: an unlinked entry at 0:00 is not proof the
+                        // scan made it, so removing one could delete a book the user added.
+                        append(
+                            " ${result.leftoverRows} older single-file entr" +
+                                (if (result.leftoverRows == 1) "y is" else "ies are") +
+                                " still in Listen for the same audio — remove " +
+                                (if (result.leftoverRows == 1) "it" else "them") +
+                                " there if you do not want it."
+                        )
+                    }
+                }
+            )
+
+            is AudiobookRepository.FolderImportResult.MissingAudio -> FolderImportState.Message(
+                missingAudioMessage(result.missing)
+            )
+
+            is AudiobookRepository.FolderImportResult.AmbiguousAudio -> FolderImportState.Message(
+                ambiguousAudioMessage(result.names)
+            )
+
+            is AudiobookRepository.FolderImportResult.Unreadable ->
+                FolderImportState.Message(result.reason)
+
+            // Always a choice, even with no books to choose from: "Import without a book" is
+            // the answer for a library that has no EPUBs yet, and blocking the import there
+            // made the folder impossible to add until something unrelated was imported first.
+            is AudiobookRepository.FolderImportResult.NeedsEpubChoice ->
+                FolderImportState.ChooseBook(pending, result.candidates)
+        }
+    }
+
+    /**
+     * Says which names are ambiguous, and why nothing was bound: picking the first match would
+     * play a different volume of the same book.
+     */
+    private fun ambiguousAudioMessage(names: List<String>): String {
+        val shown = names.take(5).joinToString("\n") { "• $it" }
+        val more = if (names.size > 5) "\n…and ${names.size - 5} more" else ""
+        return "Nothing was imported: ${names.size} name(s) in the map match more than one file " +
+            "in that folder.\n\n$shown$more\n\nGive each volume's files distinct names, or " +
+            "import the folder that holds one of them."
+    }
+
+    /** Says which files are missing, not just how many: the paths are what the user can fix. */
+    private fun missingAudioMessage(missing: List<String>): String {
+        val shown = missing.take(5).joinToString("\n") { "• ${it.substringAfterLast('/')}" }
+        val more = if (missing.size > 5) "\n…and ${missing.size - 5} more" else ""
+        return "Nothing was imported: ${missing.size} audio file(s) are not where the map says." +
+            "\n\n$shown$more\n\nMove the audio back, or import the folder that holds it."
     }
 }
