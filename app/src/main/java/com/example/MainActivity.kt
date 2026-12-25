@@ -1,5 +1,20 @@
 package com.example
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import com.example.data.prefs.AppUiDensity
+import com.example.ui.theme.LocalAppUiDensity
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -113,13 +128,13 @@ object Routes {
     const val RECENT_EXPORTS = "recent_exports"
     const val BOOK = "book/{bookId}"
     const val EXPORT_EPUB = "export_epub/{bookId}"
-    const val READER = "reader/{bookId}"
+    const val READER = "reader/{bookId}?marks={marks}"
     const val M4B_PLAYER = "m4b_player/{audiobookId}"
     const val PRONUNCIATION_RULES = "pronunciation_rules?bookId={bookId}"
 
     fun bookRoute(bookId: Long): String = "book/$bookId"
     fun exportEpubRoute(bookId: Long): String = "export_epub/$bookId"
-    fun readerRoute(bookId: Long): String = "reader/$bookId"
+    fun readerRoute(bookId: Long,marks:Boolean=false): String = if(marks)"reader/$bookId?marks=true" else "reader/$bookId"
     fun m4bPlayerRoute(audiobookId: Long): String = "m4b_player/$audiobookId"
     fun pronunciationRulesRoute(bookId: Long = -1L): String = "pronunciation_rules?bookId=$bookId"
 }
@@ -250,7 +265,10 @@ class MainActivity : ComponentActivity() {
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.DARK -> true
             }
-            LexiVoiceTheme(darkTheme = darkTheme) {
+            val uiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(
+                initialValue = AppUiDensity.COMPACT
+            )
+            LexiVoiceTheme(darkTheme = darkTheme, uiDensity = uiDensity) {
                 LexiVoiceAppRoot(
                     deepLinkFlow = deepLinkFlow,
                     onConsumeDeepLink = { deepLinkFlow.value = null },
@@ -697,6 +715,12 @@ private fun LexiVoiceAppRoot(
                                 launchSingleTop = true
                             }
                         },
+                        onOpenPronunciationRules={ id->
+                            navController.navigate(Routes.pronunciationRulesRoute(id)){launchSingleTop=true}
+                        },
+                        onOpenBookmarks={ id->
+                            navController.navigate(Routes.readerRoute(id,marks=true)){launchSingleTop=true}
+                        },
                         onOpenBookFolders = { navigateTopLevel(Routes.FOLDERS) },
                         initialAction = pendingBookAction,
                         onActionConsumed = { pendingBookAction = null }
@@ -743,11 +767,13 @@ private fun LexiVoiceAppRoot(
 
                 composable(
                     route = Routes.READER,
-                    arguments = listOf(navArgument("bookId") { type = NavType.LongType })
+                    arguments = listOf(navArgument("bookId") { type = NavType.LongType },
+                        navArgument("marks"){type=NavType.BoolType;defaultValue=false})
                 ) { entry ->
                     val bookId = entry.arguments?.getLong("bookId") ?: -1L
                     ReaderScreen(
                         bookId = bookId,
+                        initialBookmarks=entry.arguments?.getBoolean("marks") ?: false,
                         viewModel = readerViewModel,
                         onBack = { navController.popBackStack() },
                         onOpenBookDetails = { id ->
@@ -847,6 +873,48 @@ private fun LexiBottomBar(
     onSelect: (String) -> Unit
 ) {
     val selectedTab = selectedTabFor(currentRoute)
+    // Use a short, accessible navigation row only in Compact. The roomy native
+    // Material3 bar is preserved for Comfortable and large system text.
+    if (LocalAppUiDensity.current == AppUiDensity.COMPACT && LocalDensity.current.fontScale <= 1.3f) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Row(
+                Modifier.fillMaxWidth().windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BAR_ITEMS.forEach { item ->
+                    val selected = selectedTab == item.route
+                    Column(
+                        Modifier.weight(1f).heightIn(min = 56.dp)
+                            .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(item.route) })
+                            .testTag(item.testTag).padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            Modifier.background(
+                                if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                RoundedCornerShape(50)
+                            ).padding(horizontal = 14.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (selected) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = null,
+                                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        return
+    }
     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
         BAR_ITEMS.forEach { item ->
             val selected = selectedTab == item.route

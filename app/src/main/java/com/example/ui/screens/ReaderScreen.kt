@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.chromeAppBarHeight
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -17,6 +19,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
@@ -75,6 +80,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -130,6 +136,21 @@ import com.example.ui.components.CustomCssEditorDialog
 import com.example.ui.components.CustomThemeCreatorDialog
 import com.example.ui.components.EpubWebView
 import com.example.ui.components.InBookSearchSheet
+import com.example.data.prefs.forReaderDocument
+import com.example.data.prefs.readerColorHex
+import com.example.data.prefs.ReaderPaperTexture
+import com.example.ui.components.ReaderBackgroundStore
+import com.example.ui.components.ReaderStatusFooter
+import com.example.ui.components.ReaderRulerOverlay
+import com.example.ui.components.ReaderNavigationDrawer
+import com.example.ui.components.ReaderDrawerTab
+import com.example.ui.components.ReaderPerformanceHud
+import com.example.data.prefs.ReaderLookup
+import com.example.data.prefs.ReaderGestureKind
+import com.example.data.prefs.ReaderGestureValue
+import com.example.data.prefs.ReaderTapAction
+import com.example.ui.components.ReaderGestureControls
+import com.example.ui.components.ReaderGesturePreview
 import com.example.ui.components.ReaderAppearanceBottomBar
 import com.example.ui.components.ReaderAudioPlayerDockedBar
 import com.example.ui.components.ReaderControlSheet
@@ -148,6 +169,18 @@ import com.example.ui.components.TextSelectionRectInfo
 import com.example.ui.components.TtsControlsModalSheet
 import com.example.ui.components.isSafeExternalUrl
 import com.example.ui.theme.ReaderThemeMode
+import com.example.data.prefs.ReaderToolbarAction
+import com.example.data.prefs.ReaderToolbarSettings
+import com.example.data.prefs.ToolbarPlacement
+import com.example.ui.components.ReaderToolbarItem
+import com.example.ui.components.ReaderTopShortcuts
+import com.example.ui.components.ReaderToolbarSettingsSheet
+import com.example.ui.components.toolbarIcon
+import com.example.ui.components.moreTag
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.Pause
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
@@ -171,6 +204,7 @@ fun ReaderScreen(
     onOpenBookDetails: (Long) -> Unit = {},
     onExportEditedBook: (Long) -> Unit = {},
     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit = {},
+    initialBookmarks:Boolean=false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -189,7 +223,15 @@ fun ReaderScreen(
     val uiState by rememberUpdatedState(
         observedUiState.takeIf { it.readerSessionId == readerSessionId } ?: ReaderUiState()
     )
-    val readerSettings by viewModel.readerSettings.collectAsStateWithLifecycle()
+    // Resolve the saved book profile before mounting either renderer; never briefly apply a
+    // different book's typography or recalculate with initial placeholder settings.
+    val scopedSettings = key(bookId) {
+        val value by remember(bookId) { app.preferencesRepository.readerSettingsForBook(bookId) }
+            .collectAsStateWithLifecycle(initialValue = null)
+        value
+    }
+    val readerSettings = scopedSettings ?: return
+    val toolbarPreferences by app.preferencesRepository.readerToolbarSettings.collectAsStateWithLifecycle(initialValue=ReaderToolbarSettings())
     val importedCustomFonts by viewModel.importedCustomFonts.collectAsStateWithLifecycle()
     val allBookmarksAndHighlights by viewModel.bookmarksAndHighlights.collectAsStateWithLifecycle(initialValue = emptyList())
     val ttsState by TtsStateHolder.state.collectAsStateWithLifecycle()
@@ -213,10 +255,16 @@ fun ReaderScreen(
 
     var showTocSheet by remember { mutableStateOf(false) }
     var showSearchSheet by remember { mutableStateOf(false) }
-    var showBookmarksSheet by remember { mutableStateOf(false) }
+    var showBookmarksSheet by rememberSaveable(bookId,initialBookmarks) { mutableStateOf(initialBookmarks) }
+    var showImagesDrawer by remember { mutableStateOf(false) }
+    var showNotesDrawer by remember { mutableStateOf(false) }
     var showEditedTermsSheet by remember { mutableStateOf(false) }
     var termPrefill by remember { mutableStateOf("") }
+    var termSelection by remember(bookId) { mutableStateOf<com.example.ui.components.ReaderTermSelection?>(null) }
+    var paragraphSelection by remember(bookId) { mutableStateOf<com.example.ui.components.ReaderParagraphSelection?>(null) }
     val editedTerms by viewModel.editedTerms.collectAsStateWithLifecycle()
+    val currentEditChapterKey = uiState.chapters.getOrNull(uiState.currentChapterIndex)?.href.orEmpty()
+
     // Chapter-pull gesture feedback: direction, tension, and the brief commit spin.
     var pullDirection by remember { mutableIntStateOf(0) }
     var pullProgress by remember { mutableFloatStateOf(0f) }
@@ -235,6 +283,11 @@ fun ReaderScreen(
     // Null means no bubble; the timer below clears it back to null.
     var seamlessBannerTitle by remember { mutableStateOf<String?>(null) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
+    var initialReaderOptionsTab by remember { mutableIntStateOf(0) }
+    var showPerformanceHud by remember(bookId) { mutableStateOf(false) }
+    // Plain holder: frame samples do not invalidate the reader composition.
+    val lastFrameSample = remember(bookId) { java.util.concurrent.atomic.AtomicReference<Pair<String,com.example.ui.components.ReaderFrameSummary>?>(null) }
+    val utilityState=remember(bookId){com.example.ui.components.ReaderUtilityState()}
     var showReaderSettingsHub by remember { mutableStateOf(false) }
     var showReaderControlSheet by remember { mutableStateOf(false) }
     var showReaderMiscSheet by remember { mutableStateOf(false) }
@@ -278,10 +331,38 @@ fun ReaderScreen(
             }
         }
     }
+    var backgroundImportRunning by remember { mutableStateOf(false) }
+    fun importBackground(uri: android.net.Uri) {
+        if (backgroundImportRunning) return
+        backgroundImportRunning = true
+        scope.launch {
+            try {
+                val token = withContext(Dispatchers.IO) { ReaderBackgroundStore.importImage(context,uri) }
+                app.preferencesRepository.updateReaderSettingsForBook(bookId) {
+                    it.copy(themeDecor=it.themeDecor.copy(texture=ReaderPaperTexture.CUSTOM,customBackgroundId=token))
+                }
+                withContext(Dispatchers.IO) {
+                    // Only app-created background derivatives, never the user's image or EPUB.
+                    runCatching { ReaderBackgroundStore.pruneDerivatives(context,token,readerSettings.themeDecor.customBackgroundId) }
+                }
+            } catch(cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch(e: OutOfMemoryError) {
+                snackbarHostState.showSnackbar("Image is too large to prepare. Choose a smaller image.")
+            } catch(e: Exception) {
+                snackbarHostState.showSnackbar("Could not load background image")
+            } finally {
+                backgroundImportRunning=false
+            }
+        }
+    }
+    val backgroundPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(::importBackground)
+    }
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        uri?.let { viewModel.importCustomFont(context, it) }
+        uri?.let { viewModel.importCustomFont(context, it, bookId) }
     }
     val noteImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -297,8 +378,12 @@ fun ReaderScreen(
     }
     var showTtsSheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showToolbarEditor by remember { mutableStateOf(false) }
+    var autoScrollRequested by remember(bookId, uiState.currentChapterIndex, readerSettings.readingMode) { mutableStateOf(false) }
+    val gesturePreview = remember(bookId,uiState.currentChapterIndex,readerSettings.readingMode) { mutableStateOf<ReaderGestureValue?>(null) }
     var showAudioPlayerBar by remember { mutableStateOf(false) }
     var showReaderChrome by remember { mutableStateOf(true) }
+    var scrollScreenfuls by remember(readerSessionId,uiState.currentChapterIndex,readerSettings.readingMode) { mutableStateOf<Pair<Int,Int>?>(null) }
     var currentPage by remember(uiState.currentChapterIndex) { mutableIntStateOf(0) }
     var totalPages by remember(uiState.currentChapterIndex) { mutableIntStateOf(1) }
     // Page jumps and volume-key turns belong to the document/mode where
@@ -366,7 +451,7 @@ fun ReaderScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     if (wasLifecyclePaused) {
                         wasLifecyclePaused = false
-                        viewModel.reloadCurrentChapterForRules()
+                        if(!utilityState.resumeBlocked)viewModel.reloadCurrentChapterForRules()
                     }
                 }
                 else -> Unit
@@ -425,18 +510,20 @@ fun ReaderScreen(
     }
 
     // Volume Key Page Turning
-    DisposableEffect(readerSettings.volumeKeysTurnPages, bookId, uiState.currentChapterIndex, readerSettings.readingMode) {
+    DisposableEffect(readerSettings.volumeKeysTurnPages, readerSettings.gestures.invertVolume, bookId, uiState.currentChapterIndex, readerSettings.readingMode) {
         if (readerSettings.volumeKeysTurnPages) {
             onRegisterVolumeKeyHandler { keyCode ->
                 when (keyCode) {
                     KeyEvent.KEYCODE_VOLUME_DOWN -> {
                         followEnabled = false
-                        pageFlipTrigger = 1 to System.nanoTime()
+                        pageFlipTrigger = (if (readerSettings.gestures.invertVolume) -1 else 1) to System.nanoTime()
+                        autoScrollRequested = false
                         true
                     }
                     KeyEvent.KEYCODE_VOLUME_UP -> {
                         followEnabled = false
-                        pageFlipTrigger = -1 to System.nanoTime()
+                        pageFlipTrigger = (if (readerSettings.gestures.invertVolume) 1 else -1) to System.nanoTime()
+                        autoScrollRequested = false
                         true
                     }
                     else -> false
@@ -466,6 +553,10 @@ fun ReaderScreen(
     // composed. The last visible location, not those exit-time callbacks,
     // is the bookmark. Freeze synchronously before leaving or pausing.
     var viewportFrozen by remember(readerSessionId) { mutableStateOf(false) }
+    var readerForeground by remember(readerSessionId) {
+        mutableStateOf(readerLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    val timeClock = remember(readerSessionId) { com.example.ui.ReaderForegroundClock() }
     val flushViewport by rememberUpdatedState<() -> Unit>({
         if (!viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId) {
             viewModel.saveScrollProgress(if (readerSettings.readingMode == ReaderMode.SCROLL) latestScrollY else 0)
@@ -478,16 +569,50 @@ fun ReaderScreen(
             viewportFrozen = true
         }
     })
+    val utilityActions=com.example.ui.components.rememberReaderUtilityActions(
+        state=utilityState,repository=app.backupSyncRepository,
+        flushViewport=flushViewport,freezeViewport=freezeViewport,
+        awaitViewportSaves={viewModel.awaitViewportSaves()},
+        closeAppearance={showAppearanceSheet=false;autoScrollRequested=false},
+        exitReader=onBack
+    )
     DisposableEffect(readerLifecycleOwner, readerSessionId) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> freezeViewport()
-                Lifecycle.Event.ON_RESUME -> viewportFrozen = false
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    readerForeground = false
+                    viewModel.recordReaderForegroundTime(bookId,timeClock.checkpoint(android.os.SystemClock.uptimeMillis(),false))
+                    freezeViewport()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    readerForeground = true
+                    if (!utilityState.resumeBlocked) viewportFrozen = false
+                }
                 else -> Unit
             }
         }
         readerLifecycleOwner.lifecycle.addObserver(observer)
         onDispose { readerLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // A coarse clock is active only while the real chapter is visible and resumed.
+    // No frame callbacks, TTS clock, screen wake lock or library progress writes.
+    val countReaderTime = readerForeground && !viewportFrozen && viewportPresented && !uiState.isLoading &&
+        uiState.book?.id == bookId && !showAppearanceSheet && !showMoreMenu && !showToolbarEditor && !showTtsSheet &&
+        !showTocSheet && !showBookmarksSheet && !showImagesDrawer && !showNotesDrawer &&
+        !showSearchSheet && !showEditedTermsSheet && !showCharacterCastSheet && !noteDraftOpen && noteTargetId == null &&
+        !showCustomCssDialog && !showCustomThemeDialog && !showQuickRuleDialog && !utilityState.blocksReading
+    LaunchedEffect(readerSessionId,countReaderTime) {
+        if (!countReaderTime) return@LaunchedEffect
+        timeClock.checkpoint(android.os.SystemClock.uptimeMillis(),true)
+        try {
+            while (true) {
+                kotlinx.coroutines.delay(30_000L)
+                viewModel.recordReaderForegroundTime(bookId,timeClock.checkpoint(android.os.SystemClock.uptimeMillis(),true))
+            }
+        } finally {
+            viewModel.recordReaderForegroundTime(bookId,timeClock.checkpoint(android.os.SystemClock.uptimeMillis(),false))
+        }
     }
 
     LaunchedEffect(readerSettings.readingMode) {
@@ -620,12 +745,16 @@ fun ReaderScreen(
     // open. Two mechanisms on purpose: the insets controller is the modern path but
     // is a no-op on some builds, and FLAG_FULLSCREEN is the old path that still works
     // there. Every call is guarded, so a window that is going away cannot crash it.
-    DisposableEffect(readerSettings.showSystemStatusBar, hostActivity) {
+    DisposableEffect(readerSettings.showSystemStatusBar, readerSettings.gestures.immersive, hostActivity) {
         val window = hostActivity?.window
         val controller = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
         if (window != null) {
             runCatching {
-                if (readerSettings.showSystemStatusBar) {
+                if (readerSettings.gestures.immersive) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                    controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller?.hide(WindowInsetsCompat.Type.systemBars())
+                } else if (readerSettings.showSystemStatusBar) {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
                     controller?.show(WindowInsetsCompat.Type.statusBars())
                 } else {
@@ -639,7 +768,7 @@ fun ReaderScreen(
         onDispose {
             runCatching {
                 window?.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
-                controller?.show(WindowInsetsCompat.Type.statusBars())
+                controller?.show(if(readerSettings.gestures.immersive) WindowInsetsCompat.Type.systemBars() else WindowInsetsCompat.Type.statusBars())
             }
         }
     }
@@ -694,6 +823,67 @@ fun ReaderScreen(
         }
     }
 
+    val toggleReaderChrome: () -> Unit = {
+        if (selectedWordForRule.isNotBlank()) clearTextSelection()
+        else {
+            val hiding = showReaderChrome
+            if (!hiding && showAudioPlayerBar) showAudioPlayerBar = false
+            else { showReaderChrome = !showReaderChrome; if (hiding) showAudioPlayerBar = false }
+        }
+    }
+    val readerTap: ((Int)->Unit)? = if (readerSettings.gestures.customTapZones) { zone ->
+        autoScrollRequested = false
+        if (selectedWordForRule.isNotBlank()) clearTextSelection()
+        else if (zone in 0..8) when(readerSettings.gestures.mapFor(readerSettings.readingMode==ReaderMode.PAGED)[zone]) {
+            ReaderTapAction.MENU -> toggleReaderChrome()
+            ReaderTapAction.CONTENTS -> showTocSheet = true
+            ReaderTapAction.MARKS -> showBookmarksSheet = true
+            ReaderTapAction.BOOKMARK -> viewModel.toggleBookmarkAtCurrentPosition(if (isTtsPlayingThisBook) ttsState.sentenceIndex else 0)
+            ReaderTapAction.PREVIOUS_PAGE -> { followEnabled=false; pageFlipTrigger=-1 to System.nanoTime() }
+            ReaderTapAction.NEXT_PAGE -> { followEnabled=false; pageFlipTrigger=1 to System.nanoTime() }
+            ReaderTapAction.PREVIOUS_CHAPTER -> if(uiState.currentChapterIndex>0) viewModel.selectChapter(uiState.currentChapterIndex-1,jumpToEnd=true)
+            ReaderTapAction.NEXT_CHAPTER -> if(uiState.currentChapterIndex<uiState.chapters.lastIndex) viewModel.selectChapter(uiState.currentChapterIndex+1)
+            ReaderTapAction.TTS -> triggerReadAloudAction()
+            ReaderTapAction.OPTIONS -> { initialReaderOptionsTab=0;showAppearanceSheet=true }
+            ReaderTapAction.NONE -> Unit
+        }
+        Unit
+    } else null
+    val pageTurnHaptic: ()->Unit = {
+        if(readerSettings.gestures.turnHaptics) pullHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    val settingsBrightness=readerSettings.brightnessLevel
+    val gestureBrightness = remember(settingsBrightness, context) {
+        if(settingsBrightness<0f) runCatching {
+            android.provider.Settings.System.getInt(context.contentResolver,android.provider.Settings.System.SCREEN_BRIGHTNESS,180)/255f
+        }.getOrDefault(.7f).coerceIn(.05f,1f) else settingsBrightness
+    }
+    fun previewWindowBrightness(value:Float) {
+        hostActivity?.window?.let { window ->
+            val attrs=window.attributes
+            if(kotlin.math.abs(attrs.screenBrightness-value) >= .01f) {
+                attrs.screenBrightness=value
+                window.attributes=attrs
+            }
+        }
+    }
+    val readerGestures = if(readerSettings.gestures.leftBrightness || readerSettings.gestures.rightFontSize || readerSettings.gestures.pinchFontSize)
+        ReaderGestureControls(readerSettings.gestures,gestureBrightness,readerSettings.fontSizeSp,
+            onPreview={ value ->
+                gesturePreview.value=value
+                if(value.kind==ReaderGestureKind.BRIGHTNESS)previewWindowBrightness(value.value)
+            },
+            onFinished={ value ->
+                val was=gesturePreview.value
+                gesturePreview.value=null
+                when(value?.kind){
+                    ReaderGestureKind.BRIGHTNESS -> viewModel.updateReaderSettings(bookId){it.copy(brightnessLevel=value.value)}
+                    ReaderGestureKind.FONT_SIZE -> viewModel.updateReaderSettings(bookId){it.copy(fontSizeSp=value.value.roundToInt().toFloat().coerceIn(12f,36f),
+                        typography=it.typography.copy(publisherTypography=false,overrideTextSize=true))}
+                    null -> if(was?.kind==ReaderGestureKind.BRIGHTNESS) previewWindowBrightness(settingsBrightness)
+                }
+            }) else null
+
     val theme = readerSettings.themeMode
     val isCustomTheme = theme == ReaderThemeMode.CUSTOM
     val effectiveBg = remember(theme, readerSettings.customThemeBgHex) {
@@ -715,6 +905,128 @@ fun ReaderScreen(
         if (isCustomTheme) effectiveText.copy(alpha = 0.7f) else theme.secondaryText
     }
 
+    // A single action catalogue drives the visible bars and More. Moving a control
+    // changes only native chrome, never the reading engines or player.
+    val darkToolbarTheme=if(isCustomTheme)androidx.core.graphics.ColorUtils.calculateLuminance(effectiveChromeBg.toArgb())<.42 else theme.isDark
+    val runToolbarAction:(ReaderToolbarAction)->Unit={ action ->
+        showMoreMenu=false
+        when(action){
+            ReaderToolbarAction.SEARCH->showSearchSheet=true
+            ReaderToolbarAction.IMAGES->showImagesDrawer=true
+            ReaderToolbarAction.BOOKMARK->viewModel.toggleBookmarkAtCurrentPosition(if(isTtsPlayingThisBook)ttsState.sentenceIndex else 0)
+            ReaderToolbarAction.CONTENTS->showTocSheet=true
+            ReaderToolbarAction.MODE->viewModel.updateReaderSettings(bookId){it.copy(readingMode=if(it.readingMode==ReaderMode.PAGED)ReaderMode.SCROLL else ReaderMode.PAGED)}
+            ReaderToolbarAction.DAY_NIGHT->viewModel.updateReaderSettings(bookId){current->
+                val options=current.themeDecor
+                val preferred=if(darkToolbarTheme)options.lastDayTheme else options.lastNightTheme
+                val candidate=runCatching{ReaderThemeMode.valueOf(preferred)}.getOrNull()
+                val candidateDark=if(candidate==ReaderThemeMode.CUSTOM)
+                    runCatching{androidx.core.graphics.ColorUtils.calculateLuminance(android.graphics.Color.parseColor(current.customThemeBgHex))<.42}.getOrDefault(false)
+                    else candidate?.isDark
+                val next=if(candidate!=null&&candidateDark!=darkToolbarTheme)candidate
+                    else if(darkToolbarTheme)ReaderThemeMode.WARM_SEPIA else ReaderThemeMode.DARK_SLATE
+                current.copy(themeMode=next,themeDecor=if(darkToolbarTheme)options.copy(lastNightTheme=current.themeMode.name)
+                    else options.copy(lastDayTheme=current.themeMode.name))
+            }
+            ReaderToolbarAction.THEMES->{initialReaderOptionsTab=1;showAppearanceSheet=true}
+            ReaderToolbarAction.LISTEN->triggerReadAloudAction()
+            ReaderToolbarAction.OPTIONS->{initialReaderOptionsTab=0;showAppearanceSheet=true}
+            ReaderToolbarAction.PREVIOUS->if(uiState.currentChapterIndex>0)viewModel.selectChapter(uiState.currentChapterIndex-1)
+            ReaderToolbarAction.NEXT->if(uiState.currentChapterIndex<uiState.chapters.lastIndex)viewModel.selectChapter(uiState.currentChapterIndex+1)
+            ReaderToolbarAction.MARKS->showBookmarksSheet=true
+            ReaderToolbarAction.NOTES->showNotesDrawer=true
+            ReaderToolbarAction.AUTO_SCROLL->if(readerSettings.readingMode==ReaderMode.SCROLL)autoScrollRequested=!autoScrollRequested
+            ReaderToolbarAction.CAST->showCharacterCastSheet=true
+            ReaderToolbarAction.EDIT_TEXT->{termPrefill="";termSelection=null;paragraphSelection=null;showEditedTermsSheet=true}
+            ReaderToolbarAction.PRONUNCIATION->{freezeViewport();onOpenPronunciationRules(bookId)}
+            ReaderToolbarAction.READ_ALONG->primaryAudiobook?.let{audiobook->viewModel.syncCurrentProgressToAudiobook(audiobook){aid->freezeViewport();onOpenAudiobook(aid)} }
+            ReaderToolbarAction.EXPORT_BOOK->{freezeViewport();onExportEditedBook(bookId)}
+            ReaderToolbarAction.CREATE_AUDIO->uiState.book?.let{book->
+                ExportChaptersActivity.launchForBook(context=context,title=book.title,author=book.author,
+                    fileKey=book.fileKey,isDirectPath=book.isDirectPath,coverPath=book.coverPath)
+            }
+            ReaderToolbarAction.BOOK_DETAILS->{freezeViewport();onOpenBookDetails(bookId)}
+            ReaderToolbarAction.PERFORMANCE->{if(!showPerformanceHud)lastFrameSample.set(null);showPerformanceHud=!showPerformanceHud}
+            ReaderToolbarAction.CUSTOMIZE->{autoScrollRequested=false;showToolbarEditor=true}
+            ReaderToolbarAction.BACK_LIBRARY->{freezeViewport();onBack()}
+        }
+    }
+    val dispatchToolbarAction by rememberUpdatedState(runToolbarAction)
+    val toolbarBookReady=uiState.book?.id==bookId && !uiState.isLoading
+    // TTS word progress changes often. Skip rebuilding the native shortcut catalogue
+    // unless a displayed label, enabled state or count actually changed.
+    val toolbarItems=remember(toolbarBookReady,uiState.currentChapterIndex,uiState.chapters.size,
+        chapterHasBookmark,isTtsPlayingThisBook,readerSettings.readingMode,darkToolbarTheme,
+        autoScrollRequested,bookCharacters.size,allBookmarksAndHighlights.size,editedTerms.size,
+        showPerformanceHud,primaryAudiobook?.id) { ReaderToolbarAction.entries.associateWith { action ->
+        val bookReady=toolbarBookReady
+        val enabled=when(action){
+            ReaderToolbarAction.PREVIOUS->bookReady&&uiState.currentChapterIndex>0
+            ReaderToolbarAction.NEXT->bookReady&&uiState.currentChapterIndex<uiState.chapters.lastIndex
+            ReaderToolbarAction.AUTO_SCROLL->bookReady&&readerSettings.readingMode==ReaderMode.SCROLL
+            ReaderToolbarAction.READ_ALONG->bookReady&&primaryAudiobook!=null
+            ReaderToolbarAction.MODE,ReaderToolbarAction.DAY_NIGHT,ReaderToolbarAction.THEMES,
+            ReaderToolbarAction.OPTIONS,ReaderToolbarAction.PERFORMANCE,ReaderToolbarAction.CUSTOMIZE,
+            ReaderToolbarAction.BACK_LIBRARY->true
+            else->bookReady
+        }
+        val icon=when(action){
+            ReaderToolbarAction.BOOKMARK->if(chapterHasBookmark)Icons.Default.Bookmark else Icons.Default.BookmarkAdd
+            ReaderToolbarAction.DAY_NIGHT->if(darkToolbarTheme)Icons.Default.DarkMode else Icons.Default.BrightnessHigh
+            ReaderToolbarAction.LISTEN->if(isTtsPlayingThisBook)Icons.Default.Pause else Icons.Default.Headphones
+            else->action.toolbarIcon()
+        }
+        val shortLabel=when(action){
+            ReaderToolbarAction.MODE->if(readerSettings.readingMode==ReaderMode.PAGED)"Paged"else"Flow"
+            ReaderToolbarAction.DAY_NIGHT->if(darkToolbarTheme)"Night"else"Day"
+            ReaderToolbarAction.SEARCH->"Search"
+            ReaderToolbarAction.BOOKMARK->"Bookmark"
+            ReaderToolbarAction.LISTEN->"Listen"
+            ReaderToolbarAction.OPTIONS->"Options"
+            ReaderToolbarAction.MARKS->"Marks"
+            ReaderToolbarAction.NOTES->"Notes"
+            ReaderToolbarAction.AUTO_SCROLL->"Auto-scroll"
+            ReaderToolbarAction.CAST->"Voices"
+            ReaderToolbarAction.EDIT_TEXT->"Edit text"
+            ReaderToolbarAction.PRONUNCIATION->"Pronounce"
+            ReaderToolbarAction.READ_ALONG->"Read-along"
+            ReaderToolbarAction.EXPORT_BOOK->"Export"
+            ReaderToolbarAction.CREATE_AUDIO->"Create"
+            ReaderToolbarAction.BOOK_DETAILS->"Details"
+            ReaderToolbarAction.PERFORMANCE->"HUD"
+            ReaderToolbarAction.CUSTOMIZE->"Toolbars"
+            ReaderToolbarAction.PREVIOUS->"Previous"
+            ReaderToolbarAction.NEXT->"Next"
+            ReaderToolbarAction.BACK_LIBRARY->"Library"
+            else->action.title
+        }
+        val title=when(action){
+            ReaderToolbarAction.BOOKMARK->if(chapterHasBookmark)"Remove bookmark on this page"else"Bookmark this page"
+            ReaderToolbarAction.MODE->"Reading mode · ${shortLabel}"
+            ReaderToolbarAction.DAY_NIGHT->if(darkToolbarTheme)"Switch to day theme"else"Switch to night theme"
+            ReaderToolbarAction.AUTO_SCROLL->if(autoScrollRequested)"Stop auto-scroll"else"Start auto-scroll"
+            ReaderToolbarAction.CAST->"Character voices (${bookCharacters.size})"
+            ReaderToolbarAction.MARKS->"Bookmarks & highlights (${allBookmarksAndHighlights.size})"
+            ReaderToolbarAction.EDIT_TEXT->"Edit book text (${editedTerms.size})"
+            ReaderToolbarAction.PERFORMANCE->if(showPerformanceHud)"Hide performance HUD"else"Show performance HUD"
+            else->action.title
+        }
+        val description=when(action){
+            ReaderToolbarAction.CUSTOMIZE->"Place shortcuts in the top or bottom bar and hide the slider"
+            ReaderToolbarAction.AUTO_SCROLL->if(enabled)"Touch the page to stop"else"Available in Continuous Flow"
+            ReaderToolbarAction.READ_ALONG->if(enabled)"Open the synced audiobook at this sentence"else"No synced audiobook"
+            ReaderToolbarAction.IMAGES->"Browse illustrations and export original image files"
+            ReaderToolbarAction.EDIT_TEXT->"Non-destructive edits and separate EPUB export"
+            ReaderToolbarAction.PRONUNCIATION->"Change speech only"
+            ReaderToolbarAction.EXPORT_BOOK->"Save a separate copy; the original stays as it is"
+            ReaderToolbarAction.CREATE_AUDIO->"MP3 chapters or one M4B audiobook"
+            ReaderToolbarAction.PERFORMANCE->"Measured UI frame timings, not WebView compositor FPS"
+            else->null
+        }
+        ReaderToolbarItem(action,icon,shortLabel,title,description,enabled){dispatchToolbarAction(action)}
+    } }
+    val topToolbarItems=remember(toolbarPreferences.top,toolbarItems){toolbarPreferences.top.mapNotNull(toolbarItems::get)}
+    val bottomToolbarItems=remember(toolbarPreferences.bottom,toolbarItems){toolbarPreferences.bottom.mapNotNull(toolbarItems::get)}
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -798,12 +1110,11 @@ fun ReaderScreen(
                                 // a wrong chapter as the newly requested neighbour.
                                 prevChapterPayload = prevChapterNeighbor?.takeIf { it.chapterIndex == payload.chapterIndex - 1 },
                                 nextChapterPayload = nextChapterNeighbor?.takeIf { it.chapterIndex == payload.chapterIndex + 1 },
-                                readerSettings = readerSettings,
+                                readerSettings = readerSettings.forReaderDocument(),
                                 activeSentenceIndex = activeGlobalIdx,
                                 hasPrevChapter = uiState.currentChapterIndex > 0,
                                 hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
                                 chapterHighlights = chapterHighlights,
-                                anchoredTerms = editedTerms,
                                 wordPaint = wordPaintFrame,
                                 enableSentenceTap = false,
                                 onSentenceTapped = { _ -> },
@@ -869,19 +1180,10 @@ fun ReaderScreen(
                                         viewModel.savePagedRatio(ratio)
                                     }
                                 },
-                                onCenterTapped = {
-                                    if (selectedWordForRule.isNotBlank()) {
-                                        clearTextSelection()
-                                    } else {
-                                        val hiding = showReaderChrome
-                                        if (!hiding && showAudioPlayerBar) {
-                                            showAudioPlayerBar = false
-                                        } else {
-                                            showReaderChrome = !showReaderChrome
-                                            if (hiding) showAudioPlayerBar = false
-                                        }
-                                    }
-                                },
+                                onCenterTapped = toggleReaderChrome,
+                                gestureControls = readerGestures,
+                                onTapZone = readerTap,
+                                onPageTurnHaptic = pageTurnHaptic,
                                 onExternalLinkClicked = { url -> pendingExternalUrl = url },
                                 onInternalLinkClicked = { rawHref ->
                                     viewModel.navigateToInternalLink(rawHref) { anchor ->
@@ -895,7 +1197,7 @@ fun ReaderScreen(
                                 fileKey = book.fileKey,
                                 isDirectPath = book.isDirectPath,
                                 chapterPayload = payload,
-                                readerSettings = readerSettings,
+                                readerSettings = readerSettings.forReaderDocument(),
                                 activeSentenceIndex = activeGlobalIdx,
                                 hasPrevChapter = uiState.currentChapterIndex > 0,
                                 hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
@@ -934,13 +1236,25 @@ fun ReaderScreen(
                                 // configuration change; the WebView ignores it for later loads.
                                 initialScrollY = latestScrollY,
                                 scrollFractionTrigger = scrollFractionTrigger,
+                                onScreenfulsChanged = if (readerSettings.footer.enabled &&
+                                    (readerSettings.footer.chapterPages || readerSettings.footer.bookPages)) { page, count ->
+                                    if (!viewportFrozen) scrollScreenfuls = page to count
+                                } else null,
                                 onScrollFractionChanged = { fraction ->
                                     if (!viewportFrozen) chapterProgressRatio = fraction
                                 },
                                 followTrigger = followTrigger,
                                 followAnchorFraction = 0.4f,
                                 focusMode = followEnabled && isTtsPlayingThisBook,
-                                onUserScrollStarted = { followEnabled = false },
+                                onUserScrollStarted = { followEnabled = false; autoScrollRequested = false },
+                                autoScrollEnabled = autoScrollRequested && !viewportFrozen && !ttsState.isPlaying &&
+                                    !showAppearanceSheet && !showTtsSheet && !showMoreMenu && !showTocSheet &&
+                                    !showBookmarksSheet && !showImagesDrawer && !showNotesDrawer && !showSearchSheet && !showEditedTermsSheet &&
+                                    !showCustomCssDialog && !showCustomThemeDialog &&
+                                    !showCharacterCastSheet && !noteDraftOpen && noteTargetId == null &&
+                                    selectedWordForRule.isBlank(),
+                                autoScrollSpeed = readerSettings.focus.scrollSpeed,
+                                onAutoScrollStopped = { autoScrollRequested = false },
                                 onScrollChanged = { y ->
                                     if (!viewportFrozen) {
                                         viewportPresented = true
@@ -976,23 +1290,10 @@ fun ReaderScreen(
                                         totalPages = tot
                                     }
                                 },
-                                onCenterTapped = {
-                                    if (selectedWordForRule.isNotBlank()) {
-                                        clearTextSelection()
-                                    } else {
-                                        // A centre tap always leaves the page clear: with the
-                                        // chrome hidden it dismisses the docked player, and
-                                        // with the chrome showing it hides the chrome and the
-                                        // player together.
-                                        val hiding = showReaderChrome
-                                        if (!hiding && showAudioPlayerBar) {
-                                            showAudioPlayerBar = false
-                                        } else {
-                                            showReaderChrome = !showReaderChrome
-                                            if (hiding) showAudioPlayerBar = false
-                                        }
-                                    }
-                                },
+                                onCenterTapped = toggleReaderChrome,
+                                gestureControls = readerGestures,
+                                onTapZone = readerTap,
+                                onPageTurnHaptic = pageTurnHaptic,
                                 onExternalLinkClicked = { url ->
                                     pendingExternalUrl = url
                                 },
@@ -1004,7 +1305,6 @@ fun ReaderScreen(
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
                                     translationY = pullPaperOffsetDp.dp.toPx()
                                 },
-                                anchoredTerms = editedTerms,
                                 onPullProgress = { dir, progress ->
                                     pullDirection = when (dir) {
                                         ChapterPullDirection.NEXT -> 1
@@ -1039,6 +1339,14 @@ fun ReaderScreen(
                         )
                     }
                 }
+
+                if (!uiState.isLoading && uiState.errorMessage == null && readerSettings.focus.ruler) {
+                    ReaderRulerOverlay(readerSettings.focus, { fraction ->
+                        viewModel.updateReaderSettings(bookId) { it.copy(focus=it.focus.copy(rulerPosition=fraction)) }
+                    }, Modifier.matchParentSize())
+                }
+
+                ReaderGesturePreview(gesturePreview,Modifier.align(Alignment.TopCenter).padding(top=12.dp))
 
                 // Floating Selection Action Pill anchored directly above (or below near top chrome) selected text
                 val showSelectionPill = selectedWordForRule.isNotBlank() && uiState.book != null
@@ -1101,12 +1409,46 @@ fun ReaderScreen(
                         TextSelectionActionBar(
                             selectedText = selectedWordForRule,
                             canReadFromHere = selectedSentenceForAction >= 0,
+                            defaultHighlightColor = readerSettings.focus.annotationColor,
                             onAddNote = { noteDraftOpen = true },
                             // "Edit" is a text edit, not a pronunciation rule: it opens
                             // the Edited Terms editor with this selection anchored.
                             onEditSelectedText = {
-                                termPrefill = selectedWordForRule
-                                showEditedTermsSheet = true
+                                val info=selectionRectInfo
+                                val selected=selectedWordForRule
+                                val sentence=selectedSentenceForAction
+                                val chapter=currentEditChapterKey
+                                val payload=uiState.webChapterPayload
+                                val para=payload?.paragraphs?.firstOrNull{p->p.sentences.any{it.globalIndex==sentence}}
+                                val anchor=para?.editAnchor
+                                clearTextSelection()
+                                scope.launch {
+                                    val all=withContext(Dispatchers.IO){runCatching{app.pronunciationRepository.getRulesForExport(bookId)}.getOrDefault(emptyList())}
+                                    if(currentEditChapterKey!=chapter || uiState.webChapterPayload!==payload)return@launch
+                                    termPrefill=selected
+                                    paragraphSelection=anchor?.let{com.example.ui.components.ReaderParagraphSelection(it,para?.sentences?.firstOrNull()?.globalIndex ?: sentence,
+                                        para?.sentences?.map{it.globalIndex}?.toSet().orEmpty(),chapter)}
+                                    val projected=para?.let{com.example.epub.ReaderSelectionMapping.projectLegacy(it,chapter,all,bookId)}.orEmpty()
+                                    val range=anchor?.let{com.example.epub.ReaderSelectionMapping.resolve(it,info.paragraphText,
+                                        info.paragraphStart,info.paragraphEnd,all+projected,bookId)}
+                                    val partialLegacyConflict=range!=null&&projected.any {
+                                        it.startOffset<range.last+1&&range.first<it.endOffset&&
+                                            (it.startOffset!=range.first||it.endOffset!=range.last+1)
+                                    }
+                                    termSelection=if(range!=null && anchor!=null&&!partialLegacyConflict)
+                                        com.example.ui.components.ReaderTermSelection(anchor.chapterKey,sentence,range.first,range.last+1,
+                                            anchor.ordinal,anchor.original,projected.firstOrNull{it.startOffset==range.first&&it.endOffset==range.last+1}?.id)
+                                    else {
+                                        // Old WORD format remains available for a verified single sentence
+                                        // outside an eligible paragraph. Unknown offsets are never guessed.
+                                        val source=payload?.sentences?.firstOrNull{it.globalIndex==sentence}?.text.orEmpty()
+                                        val a=info.startOffset;val b=info.endOffset
+                                        if(anchor==null&&a>=0&&b>a&&b<=source.length&&source.substring(a,b)==selected)
+                                            com.example.ui.components.ReaderTermSelection(chapter,sentence,a,b,info.occurrenceIndex)
+                                        else null
+                                    }
+                                    showEditedTermsSheet=true
+                                }
                             },
                             onHighlightColor = { hex ->
                                 viewModel.saveHighlight(
@@ -1115,7 +1457,8 @@ fun ReaderScreen(
                                     colorHex = hex,
                                     startOffset = selectionRectInfo.startOffset,
                                     endOffset = selectionRectInfo.endOffset,
-                                    highlightAll = false
+                                    highlightAll = false,
+                                    highlightStyle = readerSettings.focus.annotationStyle
                                 )
                                 clearTextSelection()
                             },
@@ -1135,12 +1478,19 @@ fun ReaderScreen(
                                 }
                             },
                             onDefineSelection = {
-                                val query = Uri.encode("define $selectedWordForRule")
+                                val selected = selectedWordForRule
                                 clearTextSelection()
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$query"))
-                                    )
+                                if (readerSettings.focus.lookup == ReaderLookup.DEVICE) {
+                                    val lookup = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_PROCESS_TEXT, selected)
+                                        putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+                                    }
+                                    runCatching { context.startActivity(Intent.createChooser(lookup, "Look up selected text")) }
+                                        .onFailure { scope.launch { snackbarHostState.showSnackbar("No compatible lookup app available") } }
+                                } else {
+                                    val query = Uri.encode("define $selected")
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$query"))) }
                                 }
                             },
                             onAddPronunciationRule = {
@@ -1176,27 +1526,29 @@ fun ReaderScreen(
                 val chapterTitle = uiState.webChapterPayload?.chapterTitle
                     ?.ifBlank { uiState.chapters.getOrNull(uiState.currentChapterIndex)?.title.orEmpty() }
                     .orEmpty()
-                // The top bar carries the position and the bottom bar carries the
-                // percentage, so the footer shows the chapter title and nothing else.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .background(effectiveBg)
-                        .padding(horizontal = 16.dp)
-                        .testTag("reader_running_footer"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = chapterTitle,
-                        fontSize = 11.sp,
-                        color = effectiveSecondaryText.copy(alpha = 0.65f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                fun footerAction(action:com.example.data.prefs.ReaderFooterAction):(() -> Unit)? = when(action) {
+                    com.example.data.prefs.ReaderFooterAction.NONE -> null
+                    com.example.data.prefs.ReaderFooterAction.BOOK_INFO -> { { freezeViewport();onOpenBookDetails(bookId) } }
+                    com.example.data.prefs.ReaderFooterAction.MARKS -> { { showBookmarksSheet=true } }
+                    com.example.data.prefs.ReaderFooterAction.CONTENTS -> { { showTocSheet=true } }
                 }
+                ReaderStatusFooter(
+                    settings = readerSettings.footer,
+                    onLeftCorner = footerAction(readerSettings.gestures.footerLeft),
+                    onRightCorner = footerAction(readerSettings.gestures.footerRight),
+                    leftLabel = readerSettings.gestures.footerLeft.label,
+                    rightLabel = readerSettings.gestures.footerRight.label,
+                    title = chapterTitle,
+                    chapterIndex = uiState.currentChapterIndex,
+                    chapterCount = uiState.chapters.size,
+                    chapterRatio = chapterProgressRatio,
+                    currentPage = if (readerSettings.readingMode == ReaderMode.PAGED) currentPage else scrollScreenfuls?.first ?: 0,
+                    totalPages = if (readerSettings.readingMode == ReaderMode.PAGED) totalPages else scrollScreenfuls?.second ?: 0,
+                    pagesKnown = if (readerSettings.readingMode == ReaderMode.PAGED) viewportPresented else scrollScreenfuls != null,
+                    approximatePages = readerSettings.readingMode == ReaderMode.SCROLL,
+                    background = effectiveBg,
+                    foreground = readerColorHex(readerSettings.themeDecor.footerHex)?.let { Color(android.graphics.Color.parseColor(it)) } ?: effectiveSecondaryText
+                )
             }
         }
 
@@ -1214,6 +1566,7 @@ fun ReaderScreen(
             ) {
                 TopAppBar(
                     modifier = Modifier.statusBarsPadding(),
+                    expandedHeight = chromeAppBarHeight(),
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = Color.Transparent,
                         titleContentColor = effectiveText,
@@ -1271,34 +1624,12 @@ fun ReaderScreen(
                         }
                     },
                     actions = {
-                        Box(modifier = Modifier.testTag("reader_top_search")) {
-                            IconButton(
-                                onClick = { showSearchSheet = true },
-                                modifier = Modifier
-                                    .size(width = 38.dp, height = 48.dp)
-                                    .testTag("reader_search_button")
-                            ) {
-                                Icon(Icons.Default.Search, contentDescription = "Search in book")
-                            }
-                        }
-                        Box(modifier = Modifier.testTag("reader_top_contents")) {
-                            IconButton(
-                                onClick = { showTocSheet = true },
-                                modifier = Modifier
-                                    .size(width = 38.dp, height = 48.dp)
-                                    .testTag("reader_toc_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
-                                    contentDescription = "Contents"
-                                )
-                            }
-                        }
+                        ReaderTopShortcuts(topToolbarItems)
                         Box(modifier = Modifier.testTag("reader_top_more")) {
                             IconButton(
                                 onClick = { showMoreMenu = true },
                                 modifier = Modifier
-                                    .size(width = 38.dp, height = 48.dp)
+                                    .size(width = 48.dp, height = 48.dp)
                                     .testTag("reader_more_menu_button")
                             ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "More")
@@ -1380,14 +1711,54 @@ fun ReaderScreen(
                         followEnabled = false
                         targetPageTrigger = pg to System.nanoTime()
                     },
-                    onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
-                    onOpenTypographySheet = { showAppearanceSheet = true },
+                    onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
+                    onOpenTypographySheet = { initialReaderOptionsTab=0;showAppearanceSheet = true },
+                    onOpenContents = { showTocSheet=true },
+                    onOpenThemes = { initialReaderOptionsTab=1;showAppearanceSheet=true },
                     onReadAloudClick = { triggerReadAloudAction() },
-                    onOpenMore = { showMoreMenu = true }
+                    onOpenMore = { showMoreMenu = true },
+                    showSeek=toolbarPreferences.showSeek,
+                    customShortcuts=bottomToolbarItems
                 )
             }
             }
         }
+
+        // Native paint-only overlays are independent of document layout and never take
+        // pointer input. They do not alter the EPUB, app theme, or page geometry.
+        if (readerSettings.themeDecor.warmth > 0) Box(
+            Modifier.matchParentSize().background(Color(0xFFFFA23A).copy(alpha = readerSettings.themeDecor.warmth.coerceIn(0,60) / 100f * .35f))
+        )
+        if (readerSettings.themeDecor.dimmer > 0) Box(
+            Modifier.matchParentSize().background(Color.Black.copy(alpha = readerSettings.themeDecor.dimmer.coerceIn(0,70)/100f))
+        )
+
+        if(showPerformanceHud) key(readerSettings.readingMode) {
+            ReaderPerformanceHud(hostActivity?.window,Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=12.dp,top=74.dp),
+                onSample={lastFrameSample.set(readerSettings.readingMode.name to it)})
+        }
+        // Overlay only: the existing reader retains the same viewport and WebView.
+        ReaderNavigationDrawer(
+            visible = uiState.book?.id==bookId && (showTocSheet || showBookmarksSheet || showImagesDrawer || showNotesDrawer),
+            initialTab = if(showImagesDrawer) ReaderDrawerTab.IMAGES else if(showNotesDrawer) ReaderDrawerTab.NOTES else if(showBookmarksSheet) ReaderDrawerTab.MARKS else ReaderDrawerTab.CONTENTS,
+            chapters = uiState.chapters,currentChapter = uiState.currentChapterIndex,
+            bookmarks = allBookmarksAndHighlights.filter{it.bookId==bookId},fileKey = uiState.book?.fileKey.orEmpty(),
+            directPath = uiState.book?.isDirectPath ?: false,
+            chapterLabel = { ch -> stripLeadingChapterNumber(ch.title,ch.index) },
+            onClose = { showTocSheet=false;showBookmarksSheet=false;showImagesDrawer=false;showNotesDrawer=false },
+            onChapter = { index ->
+                showTocSheet=false;showBookmarksSheet=false;showImagesDrawer=false;showNotesDrawer=false
+                autoScrollRequested=false;viewModel.selectChapter(index)
+            },
+            onMark = { item ->
+                showTocSheet=false;showBookmarksSheet=false;showImagesDrawer=false;showNotesDrawer=false
+                viewModel.requestJumpToLocation(bookId,item.chapterIndex,item.sentenceIndex)
+            },
+            onEditNote = { id ->
+                showTocSheet=false;showBookmarksSheet=false;showImagesDrawer=false;showNotesDrawer=false;noteTargetId=id
+            },
+            onDeleteMark = { id -> viewModel.deleteBookmarkOrHighlight(id) }
+        )
 
         SnackbarHost(
             hostState = snackbarHostState,
@@ -1407,6 +1778,7 @@ fun ReaderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(bottom = 24.dp)
                     .testTag("reader_more_menu")
             ) {
@@ -1417,223 +1789,34 @@ fun ReaderScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
 
-                // Character voices: the way into the cast without going through the player.
-                ListItem(
-                    headlineContent = { Text("Character voices (${bookCharacters.size})") },
-                    leadingContent = {
-                        Icon(
-                            Icons.Default.RecordVoiceOver,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    },
-                    modifier = Modifier.clickable {
-                        showMoreMenu = false
-                        showCharacterCastSheet = true
-                    }
-                )
-
-                // The top bar is down to three icons, so saving a bookmark lives
-                // here (8.5.1: "bookmark becomes a long-press or a row in More").
-                ListItem(
-                    headlineContent = {
-                        Text(
-                            if (chapterHasBookmark) "Remove bookmark on this page"
-                            else "Bookmark this page"
-                        )
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = if (chapterHasBookmark) {
-                                Icons.Default.Bookmark
-                            } else {
-                                Icons.Default.BookmarkAdd
-                            },
-                            contentDescription = null,
-                            tint = if (chapterHasBookmark) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    },
-                    modifier = Modifier
-                        .clickable {
-                            showMoreMenu = false
-                            val sentIdx = if (isTtsPlayingThisBook) ttsState.sentenceIndex else 0
-                            viewModel.toggleBookmarkAtCurrentPosition(sentIdx)
-                        }
-                        .testTag("reader_bookmark_button")
-                )
-
-                val highlightCount = allBookmarksAndHighlights.count { it.type == "HIGHLIGHT" }
-                val bookmarkCount = allBookmarksAndHighlights.size - highlightCount
-                ListItem(
-                    headlineContent = { Text("Bookmarks & highlights (${allBookmarksAndHighlights.size})") },
-                    supportingContent = { Text("$bookmarkCount bookmarks · $highlightCount highlights") },
-                    leadingContent = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
-                    modifier = Modifier
-                        .clickable {
-                            showMoreMenu = false
-                            showBookmarksSheet = true
-                        }
-                        .testTag("reader_menu_bookmarks")
-                )
-
-                ListItem(
-                    headlineContent = { Text("Text & pronunciation rules (${editedTerms.size})") },
-                    supportingContent = { Text("Change how words are shown and spoken in this book") },
-                    leadingContent = { Icon(Icons.Default.RecordVoiceOver, contentDescription = null) },
-                    modifier = Modifier
-                        .clickable {
-                            showMoreMenu = false
-                            freezeViewport()
-                            onOpenPronunciationRules(bookId)
-                        }
-                        .testTag("reader_menu_pronunciation_rules")
-                )
-
-                if (primaryAudiobook != null) {
-                    ListItem(
-                        headlineContent = { Text("Read-along audiobook") },
-                        supportingContent = { Text("Open the synced audiobook at this sentence") },
-                        leadingContent = { Icon(Icons.Default.Headphones, contentDescription = null) },
-                        modifier = Modifier
-                            .clickable {
-                                showMoreMenu = false
-                                viewModel.syncCurrentProgressToAudiobook(primaryAudiobook) { aid ->
-                                    freezeViewport()
-                                    onOpenAudiobook(aid)
-                                }
-                            }
-                            .testTag("reader_menu_open_audiobook")
-                    )
+                val menuOrder=listOf(ReaderToolbarAction.CUSTOMIZE)+ReaderToolbarAction.entries.filterNot{it==ReaderToolbarAction.CUSTOMIZE}
+                menuOrder.forEach{action->
+                    val item=toolbarItems.getValue(action)
+                    ListItem(headlineContent={Text(item.title)},
+                        supportingContent=item.description?.let{description->{Text(description)}},
+                        leadingContent={Icon(item.icon,null,tint=if(item.enabled)MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha=.4f))},
+                        trailingContent=when(toolbarPreferences.placement(action)){
+                            ToolbarPlacement.TOP->{ {Text("Top",style=MaterialTheme.typography.labelSmall)} }
+                            ToolbarPlacement.BOTTOM->{ {Text("Bottom",style=MaterialTheme.typography.labelSmall)} }
+                            ToolbarPlacement.MENU->null
+                        },
+                        modifier=Modifier.clickable(enabled=item.enabled,onClick=item.onClick).testTag(action.moreTag()))
                 }
-
-                ListItem(
-                    headlineContent = { Text("Export edited book") },
-                    supportingContent = { Text("Save a copy with your rules applied; the original stays as it is") },
-                    leadingContent = {
-                        Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
-                    },
-                    modifier = Modifier
-                        .clickable {
-                            showMoreMenu = false
-                            freezeViewport()
-                            onExportEditedBook(bookId)
-                        }
-                        .testTag("reader_export_edited_epub_button")
-                )
-
-                ListItem(
-                    headlineContent = { Text("Create audiobook") },
-                    supportingContent = { Text("Turn this book into MP3 chapters or one M4B file") },
-                    leadingContent = { Icon(Icons.Default.AudioFile, contentDescription = null) },
-                    modifier = Modifier
-                        .clickable {
-                            showMoreMenu = false
-                            val book = uiState.book ?: return@clickable
-                            ExportChaptersActivity.launchForBook(
-                                context = context,
-                                title = book.title,
-                                author = book.author,
-                                fileKey = book.fileKey,
-                                isDirectPath = book.isDirectPath,
-                                coverPath = book.coverPath
-                            )
-                        }
-                        .testTag("reader_export_audio_button")
-                )
-
-                ListItem(
-                    headlineContent = { Text("Display settings") },
-                    supportingContent = { Text("Layout, text size, theme and advanced reader options") },
-                    leadingContent = { Icon(Icons.Default.Tune, contentDescription = null) },
-                    modifier = Modifier
-                        .clickable {
-                            showMoreMenu = false
-                            showReaderSettingsHub = true
-                        }
-                        .testTag("reader_menu_settings")
-                )
-
-                ListItem(
-                    headlineContent = { Text("Book details") },
-                    supportingContent = { Text("Cover, progress, rules and book actions") },
-                    leadingContent = { Icon(Icons.Default.Info, contentDescription = null) },
-                    modifier = Modifier
-                        .clickable {
-                            showMoreMenu = false
-                            freezeViewport()
-                            onOpenBookDetails(bookId)
-                        }
-                        .testTag("reader_menu_book_details")
-                )
             }
         }
+
     }
 
-    // Auto-scrolling Table of Contents Sheet
-    if (showTocSheet) {
-        val tocListState = rememberLazyListState()
-        LaunchedEffect(showTocSheet, uiState.currentChapterIndex) {
-            val target = uiState.currentChapterIndex.coerceAtLeast(0)
-            if (target < uiState.chapters.size) {
-                tocListState.scrollToItem(target)
+    if(showToolbarEditor){
+        ReaderToolbarSettingsSheet(toolbarPreferences,onApply={ updated->
+            scope.launch {
+                try{
+                    app.preferencesRepository.saveReaderToolbarSettings(updated)
+                    showToolbarEditor=false
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:Exception){snackbarHostState.showSnackbar("Could not save toolbar settings")}
             }
-        }
-        ModalBottomSheet(
-            onDismissRequest = { showTocSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp)
-            ) {
-                Text(
-                    text = "Table of Contents (${uiState.chapters.size})",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
-                LazyColumn(
-                    state = tocListState,
-                    modifier = Modifier.height(420.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    items(uiState.chapters, key = { it.index }) { ch ->
-                        val isCurrent = ch.index == uiState.currentChapterIndex
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.selectChapter(ch.index)
-                                    showTocSheet = false
-                                }
-                                .padding(vertical = 10.dp, horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${ch.index + 1}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(40.dp)
-                            )
-                            Text(
-                                text = stripLeadingChapterNumber(ch.title, ch.index),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-        }
+        },onDismiss={showToolbarEditor=false})
     }
 
     if (showSearchSheet) {
@@ -1655,39 +1838,34 @@ fun ReaderScreen(
         com.example.ui.components.ReaderEditedTermsSheet(
             terms = editedTerms,
             prefillText = termPrefill,
-            onSave = { id, original, replacement, scope, matchCase, sentence, start, end ->
+            selection = termSelection,
+            paragraphSelection = paragraphSelection,
+            onSave = { edit ->
+                flushViewport()
                 viewModel.saveEditedTerm(
-                    id = id,
-                    original = original,
-                    replacement = replacement,
-                    termScope = scope,
-                    matchCase = matchCase,
-                    sentenceIndex = sentence,
-                    startOffset = start,
-                    endOffset = end,
-                    chapterKey = uiState.chapters.getOrNull(uiState.currentChapterIndex)?.href.orEmpty(),
-                    occurrenceIndex = selectionRectInfo.occurrenceIndex
+                    id = edit.id,
+                    original = edit.original,
+                    replacement = edit.replacement,
+                    termScope = edit.scope,
+                    matchCase = edit.matchCase,
+                    sentenceIndex = edit.anchor?.sentenceIndex ?: 0,
+                    startOffset = edit.anchor?.startOffset ?: 0,
+                    endOffset = edit.anchor?.endOffset ?: 0,
+                    chapterKey = edit.anchor?.chapterKey.orEmpty(),
+                    occurrenceIndex = edit.anchor?.occurrenceIndex ?: 0,
+                    enabled = edit.enabled,
+                    wholeWordOnly = edit.wholeWordOnly
                 )
             },
-            onDelete = { id -> viewModel.deleteEditedTerm(id) },
+            onDelete = { id -> flushViewport(); viewModel.deleteEditedTerm(id) },
+            onEnabled = { id, enabled -> flushViewport(); viewModel.setEditedTermEnabled(id,enabled) },
+            onExportCopy = { showEditedTermsSheet=false; freezeViewport(); onExportEditedBook(bookId) },
             onDismiss = {
                 showEditedTermsSheet = false
                 termPrefill = ""
+                termSelection = null
+                paragraphSelection = null
             }
-        )
-    }
-
-    // One sheet, two tabs (8.7). Highlights used to be a second sheet with the
-    // same rows filtered differently.
-    if (showBookmarksSheet) {
-        BookmarksAndHighlightsSheet(
-            items = allBookmarksAndHighlights,
-            onJumpToItem = { item ->
-                showBookmarksSheet = false
-                viewModel.requestJumpToLocation(bookId, item.chapterIndex, item.sentenceIndex)
-            },
-            onDeleteItem = { id -> viewModel.deleteBookmarkOrHighlight(id) },
-            onDismiss = { showBookmarksSheet = false }
         )
     }
 
@@ -1790,16 +1968,48 @@ fun ReaderScreen(
     }
 
     if (showAppearanceSheet) {
+        val publisherInventory by viewModel.publisherFontInventory.collectAsStateWithLifecycle()
+        val publisherLoading by viewModel.publisherFontLoading.collectAsStateWithLifecycle()
+        LaunchedEffect(Unit) { if (selectedWordForRule.isNotBlank()) clearTextSelection() }
         ReaderTypographySheet(
             readerSettings = readerSettings,
-            onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
+            onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
             onOpenCustomCssDialog = { showCustomCssDialog = true },
             onOpenCustomThemeDialog = { showCustomThemeDialog = true },
-            onPickCustomFont = { fontPickerLauncher.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/font-sfnt", "*/*")) },
+            onPickCustomFont = { fontPickerLauncher.launch(arrayOf("font/ttf", "font/otf", "font/woff2", "application/x-font-ttf", "application/font-sfnt", "*/*")) },
             importedFonts = importedCustomFonts,
-            onSelectImportedFont = { name -> viewModel.selectCustomFont(name) },
+            publisherFontInventory=publisherInventory,
+            publisherFontLoading=publisherLoading,
+            onScanPublisherFonts={viewModel.scanPublisherFontInventory()},
+            onSelectImportedFont = { name -> viewModel.selectCustomFont(name, bookId) },
             onDeleteImportedFont = { name -> viewModel.deleteCustomFont(name) },
-            onDismiss = { showAppearanceSheet = false }
+            onDismiss = { showAppearanceSheet = false },
+            onExportMetadata = { showAppearanceSheet = false; freezeViewport(); onExportEditedBook(bookId) },
+            onPickBackground = { if (!backgroundImportRunning) backgroundPickerLauncher.launch(arrayOf("image/*")) },
+            onUseCoverBackground = uiState.book?.coverPath?.takeIf { it.isNotBlank() }?.let { path ->
+                { importBackground(android.net.Uri.fromFile(java.io.File(path))) }
+            },
+            backgroundImportRunning = backgroundImportRunning,
+            initialTab=initialReaderOptionsTab,
+            autoScrollActive = autoScrollRequested,
+            onToggleAutoScroll = { enabled -> autoScrollRequested = enabled && readerSettings.readingMode == ReaderMode.SCROLL },
+            onOpenTts = { showAppearanceSheet = false; autoScrollRequested = false; showTtsSheet = true },
+            onExportReadingBackup=utilityActions.exportBackup,
+            onRestoreReadingBackup=utilityActions.restoreBackup,
+            onCustomizeToolbars={showAppearanceSheet=false;autoScrollRequested=false;showToolbarEditor=true},
+            performanceHudEnabled = showPerformanceHud,
+            onTogglePerformanceHud = { if(!showPerformanceHud)lastFrameSample.set(null);showPerformanceHud = !showPerformanceHud },
+            onCopyBenchmark = { utilityActions.copyBenchmark(lastFrameSample.get()) },
+            onDiagnostics = {
+                val snapshot = com.example.ui.components.ReaderDiagnosticSnapshot(
+                    mode = readerSettings.readingMode.name,
+                    chapter = uiState.currentChapterIndex + 1,
+                    chapterCount = uiState.chapters.size,
+                    viewportReady = viewportPresented,
+                    progress = chapterProgressRatio
+                )
+                utilityActions.diagnostics(snapshot)
+            }
         )
     }
 
@@ -1808,7 +2018,7 @@ fun ReaderScreen(
             initialCss = readerSettings.customCss,
             onDismiss = { showCustomCssDialog = false },
             onSave = { newCss ->
-                viewModel.updateReaderSettings { it.copy(customCss = newCss) }
+                viewModel.updateReaderSettings(bookId) { it.copy(customCss = newCss) }
                 showCustomCssDialog = false
             }
         )
@@ -1821,7 +2031,7 @@ fun ReaderScreen(
             initialLink = readerSettings.customThemeLinkHex,
             onDismiss = { showCustomThemeDialog = false },
             onSave = { bg, text, link ->
-                viewModel.updateReaderSettings {
+                viewModel.updateReaderSettings(bookId) {
                     it.copy(
                         themeMode = ReaderThemeMode.CUSTOM,
                         customThemeBgHex = bg,
@@ -1840,7 +2050,7 @@ fun ReaderScreen(
             onOpenPanel = { panel ->
                 showReaderSettingsHub = false
                 when (panel) {
-                    ReaderSettingsPanel.VISUAL -> showAppearanceSheet = true
+                    ReaderSettingsPanel.VISUAL -> { initialReaderOptionsTab=0;showAppearanceSheet = true }
                     ReaderSettingsPanel.CONTROL -> showReaderControlSheet = true
                     // One export path: the metadata, cover and EPUBCheck choices now
                     // live in S13, so this opens the wizard instead of the old dialog.
@@ -1858,7 +2068,7 @@ fun ReaderScreen(
     if (showReaderControlSheet) {
         ReaderControlSheet(
             readerSettings = readerSettings,
-            onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
+            onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
             onDismiss = { showReaderControlSheet = false }
         )
     }
@@ -1866,7 +2076,7 @@ fun ReaderScreen(
     if (showReaderMiscSheet) {
         ReaderMiscSheet(
             readerSettings = readerSettings,
-            onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
+            onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
             onDismiss = { showReaderMiscSheet = false }
         )
     }
@@ -1889,12 +2099,13 @@ fun ReaderScreen(
                 viewModel.saveHighlight(
                     sentenceIndex = selectedSentenceForAction.coerceAtLeast(0),
                     selectedText = selectedWordForRule,
-                    colorHex = "#FFEB3B",
+                    colorHex = readerSettings.focus.annotationColor,
                     startOffset = selectionRectInfo.startOffset,
                     endOffset = selectionRectInfo.endOffset,
                     highlightAll = highlightAll,
                     note = note,
-                    noteImage = noteDraftImage
+                    noteImage = noteDraftImage,
+                    highlightStyle = readerSettings.focus.annotationStyle
                 )
                 noteDraftOpen = false
                 noteDraftImage = ""

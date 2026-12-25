@@ -1,0 +1,304 @@
+package com.example.ui.components
+
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.prefs.ReaderFooterSettings
+import com.example.data.prefs.readerBookPercent
+import com.example.data.prefs.ReaderSettings
+import com.example.data.prefs.ReaderTypographySettings
+import com.example.data.prefs.ReaderLayoutOptions
+import com.example.data.prefs.ReaderRoleFonts
+import com.example.data.prefs.ReaderRoleFont
+import com.example.data.prefs.ReaderFontFamily
+import com.example.data.prefs.ReaderMode
+import com.example.data.prefs.ReaderBookTypography
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/** A locally animated thumb; persistent preferences and re-layout are committed on release. */
+@Composable
+internal fun ReaderSettledSlider(value: Float, onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>, modifier: Modifier = Modifier) {
+    var draft by remember(value) { mutableFloatStateOf(value.coerceIn(valueRange)) }
+    Slider(value = draft, onValueChange = { draft = it }, onValueChangeFinished = {
+        if (draft != value) onValueChange(draft)
+    }, valueRange = valueRange, modifier = modifier)
+}
+
+@Composable
+internal fun ReaderStatusFooter(settings: ReaderFooterSettings, title: String, chapterIndex: Int,
+    chapterCount: Int, chapterRatio: Float, currentPage: Int, totalPages: Int, pagesKnown: Boolean,
+    background: Color, foreground: Color, preview: Boolean = false, approximatePages: Boolean = false,
+    onLeftCorner: (() -> Unit)? = null, onRightCorner: (() -> Unit)? = null,
+    leftLabel:String = "", rightLabel:String = "") {
+    // Keep this strip the same height when hidden: toggling it must not repaginate the book.
+    Box(Modifier.fillMaxWidth().height(24.dp).background(background).testTag("reader_running_footer")) {
+        if (!settings.enabled) return@Box
+        Row(Modifier.matchParentSize().padding(horizontal = settings.margin.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (settings.battery || settings.clock) {
+            val context = LocalContext.current
+            val status by produceState("", settings.battery, settings.clock, settings.twelveHour, preview) {
+                do {
+                    val battery = if (settings.battery) {
+                        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL,-1) ?: -1
+                        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE,100) ?: 100
+                        if (preview) "75%" else if (level >= 0 && scale > 0) "${level*100/scale}%" else ""
+                    } else ""
+                    val clock = if (settings.clock) SimpleDateFormat(
+                        if (settings.twelveHour) "h:mm a" else "HH:mm", Locale.getDefault()).format(Date()) else ""
+                    value = listOf(battery,clock).filter(String::isNotBlank).joinToString(" · ")
+                    delay(60_000L - System.currentTimeMillis()%60_000L)
+                } while (true)
+            }
+            Text(status, fontSize = settings.fontSize.sp, color = foreground.copy(alpha=.8f), maxLines=1)
+        }
+        val page = if (settings.chapterPages && pagesKnown && totalPages > 0)
+            (if (approximatePages) "~" else "") + "${currentPage.coerceIn(0,totalPages-1)+1}/$totalPages" else ""
+        val bookPages = if (settings.bookPages && pagesKnown && totalPages > 0 && chapterCount > 0) {
+            val total = totalPages.toLong()*chapterCount
+            val current = totalPages.toLong()*chapterIndex.coerceIn(0,chapterCount-1)+currentPage.coerceIn(0,totalPages-1)+1
+            "~$current/$total"
+        } else ""
+        Text(listOf(if (settings.title) title else "",page,bookPages).filter(String::isNotBlank).joinToString(" · "),
+            fontSize = settings.fontSize.sp, color = foreground.copy(alpha=.65f), maxLines=1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (settings.bookProgress) Text("${readerBookPercent(chapterIndex,chapterCount,chapterRatio)}%",
+            fontSize = settings.fontSize.sp, color = foreground.copy(alpha=.8f), maxLines=1)
+        }
+        // The two hit regions are within the already reserved 24dp footer only.
+        // No touch-target expansion into the reading text, and no added layout space.
+        if(!preview && onLeftCorner!=null) FooterCorner(Modifier.align(Alignment.CenterStart),leftLabel,onLeftCorner)
+        if(!preview && onRightCorner!=null) FooterCorner(Modifier.align(Alignment.CenterEnd),rightLabel,onRightCorner)
+    }
+}
+
+@Composable
+private fun FooterCorner(modifier:Modifier,label:String,action:()->Unit) {
+    val latest by rememberUpdatedState(action)
+    Box(modifier.width(48.dp).fillMaxHeight().semantics{
+        contentDescription=label
+        onClick { latest();true }
+    }.pointerInput(Unit){detectTapGestures(onTap={latest()})})
+}
+
+@Composable
+internal fun ReaderFooterControls(settings: ReaderFooterSettings, update: (ReaderFooterSettings.() -> ReaderFooterSettings) -> Unit) {
+    Text("Status preview", style = MaterialTheme.typography.titleMedium)
+    ReaderStatusFooter(settings, "Current chapter", 4, 10, .5f, 2, 9, true,
+        MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, preview = true)
+    ReaderSwitchRow("Show reader footer", "Keeps the viewport stable", settings.enabled, "footer_enabled") { checked -> update { copy(enabled=checked) } }
+    ReaderSwitchRow("Chapter title", "Current chapter", settings.title, "footer_title") { checked -> update { copy(title=checked) } }
+    ReaderSwitchRow("Chapter page count", "Exact in Paged; approximate screenfuls in Continuous Flow", settings.chapterPages, "footer_pages") { checked -> update { copy(chapterPages=checked) } }
+    ReaderSwitchRow("Estimated book pages", "Rough estimate from the current chapter length", settings.bookPages, "footer_book_pages") { checked -> update { copy(bookPages=checked) } }
+    ReaderSwitchRow("Book progress", "Estimated from chapters and current position", settings.bookProgress, "footer_progress") { checked -> update { copy(bookProgress=checked) } }
+    ReaderSwitchRow("Battery", "Current phone battery", settings.battery, "footer_battery") { checked -> update { copy(battery=checked) } }
+    ReaderSwitchRow("Clock", "Local time", settings.clock, "footer_clock") { checked -> update { copy(clock=checked) } }
+    ReaderSwitchRow("12-hour clock", "Use AM / PM", settings.twelveHour, "footer_12h") { checked -> update { copy(twelveHour=checked) } }
+    Text("Text size: ${settings.fontSize} sp")
+    ReaderSettledSlider(settings.fontSize.toFloat(), { value -> update { copy(fontSize=value.roundToInt()) } }, 8f..16f)
+    Text("Side margin: ${settings.margin} dp")
+    ReaderSettledSlider(settings.margin.toFloat(), { value -> update { copy(margin=value.roundToInt()) } }, 4f..24f)
+    OutlinedButton(onClick={update{ReaderFooterSettings()}},modifier=Modifier.fillMaxWidth()){Text("Reset status footer")}
+}
+
+@Composable
+internal fun ReaderAdvancedTypographyControls(settings: ReaderSettings, update: ((ReaderSettings)->ReaderSettings)->Unit) {
+    val type = settings.typography
+    fun modify(transform: (ReaderTypographySettings)->ReaderTypographySettings) =
+        update { it.copy(typography = transform(it.typography)) }
+    Text("Advanced typography", style = MaterialTheme.typography.titleMedium)
+    if (type.publisherTypography && settings.usePublisherStyling) {
+        Text("Your advanced overrides are saved and will return when EPUB default is off.",
+            style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    ReaderSwitchRow("Override publisher text size", "Apply the font-size control to running text even with publisher styles",
+        type.overrideTextSize, "type_override_size") { v -> modify { it.copy(overrideTextSize=v) } }
+    ReaderSwitchRow("Override publisher paragraph spacing", "Apply the spacing control even with publisher styles",
+        type.overrideParagraphSpacing, "type_override_paragraph_spacing") { v -> modify { it.copy(overrideParagraphSpacing=v) } }
+    Text("Letter spacing: ${(type.letterSpacing*100).roundToInt()}% em")
+    ReaderSettledSlider(type.letterSpacing, { v -> modify { it.copy(letterSpacing=v) } }, -.05f..0.15f)
+    Text("Word spacing: ${(type.wordSpacing*100).roundToInt()}% em")
+    ReaderSettledSlider(type.wordSpacing, { v -> modify { it.copy(wordSpacing=v) } }, -.05f..0.30f)
+    Text("Condense: ${type.layout.condense}% tracking adjustment")
+    ReaderSettledSlider(type.layout.condense.toFloat(), { v -> modify { it.copy(layout=it.layout.copy(condense=v.roundToInt())) } }, 0f..15f)
+    Text("First-line indent: ${String.format(Locale.US,"%.1f",type.indent)} em")
+    ReaderSettledSlider(type.indent, { v -> modify { it.copy(indent=v) } }, 0f..3f)
+    Text(if (type.weight==0) "Weight: publisher" else "Weight: ${type.weight}")
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(0,400,500,700).forEach { w ->
+            FilterChip(selected = type.weight==w, onClick = { modify { it.copy(weight=w) } },
+                label = { Text(if (w==0) "Original" else "$w") })
+        }
+    }
+    ReaderSwitchRow("Hyphenation", "Uses the EPUB language and WebView support", type.hyphenation, "type_hyphens") { v -> modify { it.copy(hyphenation=v) } }
+    ReaderSwitchRow("Optimize text rendering", "Request legibility optimization where the WebView supports it",type.layout.optimizeText,"type_text_rendering") { v ->
+        modify { it.copy(layout=it.layout.copy(optimizeText=v)) }
+    }
+    ReaderSwitchRow("Font ligatures", "Keep combined glyphs where the font supports them", !type.disableLigatures, "type_ligatures") { v -> modify { it.copy(disableLigatures=!v) } }
+    ReaderSwitchRow("Italic", "Apply italic to running text", type.italic, "type_italic") { v -> modify { it.copy(italic=v) } }
+    ReaderSwitchRow("Underline", "Underline running text", type.underline, "type_underline") { v -> modify { it.copy(underline=v) } }
+    ReaderSwitchRow("Text shadow", "Subtle glyph edge", type.shadow, "type_shadow") { v -> modify { it.copy(shadow=v) } }
+    ReaderSwitchRow("Hanging punctuation", "Allows edge punctuation to hang where the WebView supports it", type.hangingPunctuation, "type_hanging") { v -> modify { it.copy(hangingPunctuation=v) } }
+    ReaderSwitchRow("Chapter drop cap", "Decorate the first paragraph in supported chapter layouts", type.dropCap, "type_dropcap") { v -> modify { it.copy(dropCap=v) } }
+    ReaderSwitchRow("Hide empty paragraphs", "Only paragraphs with no text or children", type.hideEmptyParagraphs, "type_empty") { v -> modify { it.copy(hideEmptyParagraphs=v) } }
+    var resetConfirm by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = { resetConfirm = true }) { Text("Reset typography & spacing") }
+    if (resetConfirm) AlertDialog(onDismissRequest={resetConfirm=false},title={Text("Reset visual typography?")},
+        text={Text("Reset this typography scope to LexiVoice defaults. Custom CSS, theme, reading mode, reading position and audio settings are retained.")},
+        confirmButton={TextButton(onClick={
+            update { current -> ReaderBookTypography.copyStyle(ReaderSettings(),current).copy(customCss=current.customCss) }
+            resetConfirm=false
+        }){Text("Reset")}},
+        dismissButton={TextButton(onClick={resetConfirm=false}){Text("Cancel")}})
+}
+
+
+@Composable
+internal fun ReaderLayoutOptionControls(settings:ReaderSettings,update:((ReaderSettings)->ReaderSettings)->Unit) {
+    val layout=settings.typography.layout
+    fun modify(transform:(ReaderLayoutOptions)->ReaderLayoutOptions, overridePublisher:Boolean=false) {
+        update { s -> s.copy(typography=s.typography.copy(
+            publisherTypography=if(overridePublisher)false else s.typography.publisherTypography,
+            overrideTextSize=if(overridePublisher)true else s.typography.overrideTextSize,
+            layout=transform(s.typography.layout))) }
+    }
+    Text("Font scale: ${(layout.scale()*100).roundToInt()}% (${layout.effectiveFont(settings.fontSizeSp,false)} px)",
+        style=MaterialTheme.typography.titleSmall)
+    ReaderSettledSlider(layout.scale(),{v->modify({it.copy(fontScale=(v*20).roundToInt()/20f)},true)},.7f..1.8f,
+        Modifier.testTag("reader_font_scale"))
+    ReaderSwitchRow("Scale margins with font", "Keep space proportional when using font scale",layout.scaleMargins,"reader_scale_margins") {
+        v -> modify({it.copy(scaleMargins=v)})
+    }
+    ReaderSwitchRow("Independent margins", "Adjust all four edges separately in both reading modes",layout.independentMargins,"reader_split_margins") {
+        v -> modify({it.copy(independentMargins=v)})
+    }
+    if(layout.independentMargins) {
+        fun label(value:Int)="$value px"
+        Text("Left: ${label(layout.left)}")
+        ReaderSettledSlider(layout.left.toFloat(),{v->modify({it.copy(left=v.roundToInt())})},0f..64f,Modifier.testTag("reader_left_margin"))
+        Text("Right: ${label(layout.right)}")
+        ReaderSettledSlider(layout.right.toFloat(),{v->modify({it.copy(right=v.roundToInt())})},0f..64f,Modifier.testTag("reader_right_margin"))
+        Text("Top: ${label(layout.top)}")
+        ReaderSettledSlider(layout.top.toFloat(),{v->modify({it.copy(top=v.roundToInt())})},0f..80f,Modifier.testTag("reader_top_margin"))
+        Text("Bottom: ${label(layout.bottom)}")
+        ReaderSettledSlider(layout.bottom.toFloat(),{v->modify({it.copy(bottom=v.roundToInt())})},0f..80f,Modifier.testTag("reader_bottom_margin"))
+    }
+    ReaderSwitchRow("Two-column spread on wide screens", "Paged mode only, at 660 CSS pixels or wider. Phones and Continuous Flow stay single-column.",
+        layout.wideSpread,"reader_wide_spread"){v->modify({it.copy(wideSpread=v)})}
+}
+
+@Composable
+internal fun ReaderRoleFontControls(settings:ReaderSettings, importedFonts:List<String>, update:((ReaderSettings)->ReaderSettings)->Unit) {
+    val roles=settings.typography.roleFonts
+    var expanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        TextButton(onClick={expanded=!expanded}, modifier=Modifier.testTag("reader_font_roles")) {
+            val count=roles.entries().count{it.second.family!=ReaderFontFamily.ORIGINAL}
+            Text(if(expanded)"Hide font roles" else "Font roles · ${if(count==0)"default" else "$count changed"}")
+        }
+        if(expanded) {
+            Text("Override headings, block quotes and code independently of the story font. Default leaves existing publisher / story typography.",
+                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            fun apply(transform:(ReaderRoleFonts)->ReaderRoleFonts) {
+                update{it.copy(typography=it.typography.copy(publisherTypography=false,roleFonts=transform(it.typography.roleFonts)))}
+            }
+            ReaderRoleFontPicker("Headings",roles.heading,importedFonts){font->apply{it.copy(heading=font)}}
+            ReaderRoleFontPicker("Block quotes",roles.quote,importedFonts){font->apply{it.copy(quote=font)}}
+            ReaderRoleFontPicker("Code",roles.code,importedFonts){font->apply{it.copy(code=font)}}
+            if(roles != ReaderRoleFonts()) TextButton(onClick={apply{ReaderRoleFonts()}}){Text("Reset font roles")}
+        }
+    }
+}
+
+@Composable
+private fun ReaderRoleFontPicker(label:String, font:ReaderRoleFont, imported:List<String>,enabled:Boolean=true, onPick:(ReaderRoleFont)->Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(vertical=2.dp),verticalAlignment=Alignment.CenterVertically) {
+        Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+        Box {
+            OutlinedButton(onClick={open=true},enabled=enabled) { Text(when(font.family){
+                ReaderFontFamily.ORIGINAL -> "Default"
+                ReaderFontFamily.CUSTOM -> font.customName
+                else -> font.family.label
+            },maxLines=1,overflow=TextOverflow.Ellipsis)}
+            DropdownMenu(expanded=open,onDismissRequest={open=false},modifier=Modifier.heightIn(max=320.dp)) {
+                ReaderFontFamily.entries.filter{it!=ReaderFontFamily.CUSTOM}.forEach{family->
+                    DropdownMenuItem(text={Text(if(family==ReaderFontFamily.ORIGINAL)"Default" else family.label)},
+                        onClick={onPick(ReaderRoleFont(family));open=false})
+                }
+                imported.forEach{name->DropdownMenuItem(text={Text(name)},onClick={onPick(ReaderRoleFont(ReaderFontFamily.CUSTOM,name));open=false})}
+            }
+        }
+    }
+}
+
+/** Named CSS families from this EPUB (not generic semantic heading/body roles). */
+@Composable
+internal fun ReaderPublisherFontControls(settings:ReaderSettings, importedFonts:List<String>,
+    inventory:com.example.epub.EpubPublisherFontInventory?,loading:Boolean,onScan:()->Unit,
+    update:((ReaderSettings)->ReaderSettings)->Unit) {
+    var expanded by remember{mutableStateOf(false)}
+    val mappings=settings.publisherFonts
+    val count=mappings.entries().size
+    TextButton(onClick={
+        expanded=!expanded
+        if(expanded&&inventory==null&&!loading)onScan()
+    },modifier=Modifier.testTag("reader_publisher_fonts")){
+        Text(if(expanded)"Hide declared EPUB fonts" else "Declared EPUB fonts · ${if(count==0)"original" else "$count mapped"}")
+    }
+    if(expanded){
+        Text("Choose a replacement only for a named publisher font. Saved for this EPUB, independently of its typography profile.",
+            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(!settings.usePublisherStyling||settings.fontFamily!=ReaderFontFamily.ORIGINAL||settings.typography.publisherTypography)
+            Text("Mappings are saved but inactive until book styles and the original story font are selected, with EPUB default typography off.",
+                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            if(loading){CircularProgressIndicator(Modifier.size(18.dp));Spacer(Modifier.width(8.dp))}
+            Text(if(loading)"Scanning stylesheets…" else if(inventory?.unavailable==true)"Unable to read this EPUB" else "Stylesheets + current chapter",
+                style=MaterialTheme.typography.labelSmall,modifier=Modifier.weight(1f))
+            TextButton(enabled=!loading,onClick=onScan){Text("Refresh")}
+        }
+        val families=remember(inventory,mappings){
+            (inventory?.families.orEmpty()+mappings.entries().map{it.family})
+                .distinctBy{com.example.data.prefs.publisherFamilyKey(it)}
+        }
+        if(inventory?.limited==true)Text("Large stylesheet or chapter skipped to keep scanning bounded.",style=MaterialTheme.typography.labelSmall)
+        if(!loading&&families.isEmpty())Text("No explicit font-family declarations found in the scanned files.",
+            style=MaterialTheme.typography.bodySmall)
+        if(count>=24)Text("24 mappings saved. Reset a mapped font before adding another.",style=MaterialTheme.typography.labelSmall)
+        families.forEach{family->
+            key(family){ReaderRoleFontPicker(family,mappings.chosen(family),importedFonts,enabled=count<24||mappings.chosen(family).family!=ReaderFontFamily.ORIGINAL){font->
+                update{it.copy(publisherFonts=it.publisherFonts.withMapping(family,font))}
+            }}
+        }
+        if(count>0)TextButton(onClick={update{it.copy(publisherFonts=com.example.data.prefs.ReaderPublisherFonts())}}){
+            Text("Use all original publisher fonts")
+        }
+        Text("CSS shorthand, inaccessible stylesheets and unscanned inline chapter styles are left alone. Font mappings change only display, not the EPUB or audio.",
+            style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

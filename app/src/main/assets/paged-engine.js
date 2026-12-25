@@ -115,6 +115,11 @@
     speedMs: 300,
     // Horizontal margin in px for column-width / column-gap rules.
     marginPx: 20,
+    marginLeftPx: null,
+    marginRightPx: null,
+    marginTopPx: 14,
+    marginBottomPx: 14,
+    wideSpread: false,
     // progress = |dx| / (viewportWidth * dragGain).
     dragGain: 0.85,
     // Draw the mirrored ghost of the page on the back of the flap.
@@ -146,6 +151,8 @@
     turn: null,
     raf: null,
     pendingLayoutRefresh: false,
+    neighborLayoutDirty: false,
+    styleAnchor: null,
     holdingChapter: false,
     chapterHoldSequence: 0,
     neighbors: { next: null, prev: null },
@@ -180,7 +187,26 @@
   /**
    * Exact column-width + column-gap measurement from computed style on <body>.
    */
+  // Keep one viewport-wide turn even in a two-column spread.
+  // The gap equals left + right; each column step is W / columns.
+  function layoutGeometry(width, height, cfg) {
+    width = Math.max(1, width || 1);
+    height = Math.max(1, height || 1);
+    var sideMax = Math.min(64, Math.floor(width / 4));
+    var vMax = Math.min(96, Math.floor(height / 4));
+    var legacy = Math.max(8, Math.min(64, Math.round(cfg.marginPx || 20)));
+    var left = Math.max(0, Math.min(sideMax, cfg.marginLeftPx == null ? legacy : cfg.marginLeftPx));
+    var right = Math.max(0, Math.min(sideMax, cfg.marginRightPx == null ? legacy : cfg.marginRightPx));
+    var top = Math.max(0, Math.min(vMax, cfg.marginTopPx == null ? 14 : cfg.marginTopPx));
+    var bottom = Math.max(0, Math.min(vMax, cfg.marginBottomPx == null ? 14 : cfg.marginBottomPx));
+    var columns = cfg.wideSpread && width >= 660 ? 2 : 1;
+    var gap = left + right;
+    return {left:left,right:right,top:top,bottom:bottom,columns:columns,gap:gap,columnWidth:width/columns-gap,pageWidth:width};
+  }
+
   function pageStep() {
+    if (CFG.wideSpread && viewportW() >= 660) return viewportW();
+
     var body = document.body;
     if (body) {
       var cs = global.getComputedStyle(body);
@@ -234,28 +260,32 @@
       el = document.createElement('style');
       el.id = STYLE_ID;
     }
-    var m = Math.max(8, Math.min(64, Math.round(CFG.marginPx || 20)));
-    var gap = m * 2;
-    el.textContent = S.enabled
+    var g = layoutGeometry(viewportW(), (document.documentElement && document.documentElement.clientHeight) || global.innerHeight || 1, CFG);
+    var gap = g.gap;
+    var columnVw = g.columns === 2 ? '50vw' : '100vw';
+    var vertical = g.top + g.bottom;
+    var pad = '0 ' + g.right + 'px 0 ' + g.left + 'px';
+    var margin = g.top + 'px 0 ' + g.bottom + 'px 0';
+    var modeCss = S.enabled
       ? 'html{position:relative!important;overflow:hidden!important;overflow-x:hidden!important;overflow-y:hidden!important;' +
         'touch-action:none!important;height:100%!important;width:100vw!important;margin:0!important;padding:0!important;' +
         'scrollbar-width:none!important;box-sizing:border-box!important;}' +
         'html::-webkit-scrollbar{display:none!important;}' +
         'html,body{overscroll-behavior:none!important;}' +
         'html>body{position:absolute!important;left:0!important;top:0!important;' +
-        'width:100vw!important;height:calc(100vh - 28px)!important;margin:14px 0!important;' +
-        'padding:0 ' + m + 'px!important;box-sizing:border-box!important;' +
+        'width:100vw!important;height:calc(100vh - ' + vertical + 'px)!important;margin:' + margin + '!important;' +
+        'padding:' + pad + '!important;box-sizing:border-box!important;' +
         'overflow:visible!important;overflow-x:visible!important;overflow-y:visible!important;' +
         'touch-action:none!important;-ms-touch-action:none!important;' +
-        'column-width:calc(100vw - ' + gap + 'px)!important;' +
-        '-webkit-column-width:calc(100vw - ' + gap + 'px)!important;' +
+        'column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
+        '-webkit-column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
         'column-gap:' + gap + 'px!important;-webkit-column-gap:' + gap + 'px!important;' +
         'column-fill:auto!important;-webkit-column-fill:auto!important;' +
         'transform-origin:0 0!important;' +
         'word-wrap:break-word!important;overflow-wrap:break-word!important;}' +
         'figure,img,svg,table,pre,h1,h2,h3,h4,h5,h6{break-inside:avoid-column;-webkit-column-break-inside:avoid;}' +
         'p,li,blockquote{orphans:2;widows:2;}' +
-        'img,svg,video,figure{max-width:100%!important;max-height:calc(100vh - 56px)!important;' +
+        'img,svg,video,figure{max-width:100%!important;max-height:calc(100vh - ' + (vertical + 28) + 'px)!important;' +
         'height:auto!important;object-fit:contain!important;}' +
         '#lexi-turn-stage{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147480000;' +
         'pointer-events:none;overflow:hidden;display:none;}' +
@@ -266,17 +296,18 @@
         '#lexi-turn-stage .lexi-clone,#lexi-turn-stage .lexi-clone *{' +
         'animation-play-state:paused!important;-webkit-animation-play-state:paused!important;}' +
         '#lexi-turn-stage .lexi-clone{position:absolute;left:0;top:0;' +
-        'height:calc(100vh - 28px)!important;margin:14px 0!important;' +
-        'padding:0 ' + m + 'px!important;box-sizing:border-box!important;' +
-        'column-width:calc(100vw - ' + gap + 'px)!important;' +
-        '-webkit-column-width:calc(100vw - ' + gap + 'px)!important;' +
+        'height:calc(100vh - ' + vertical + 'px)!important;margin:' + margin + '!important;' +
+        'padding:' + pad + '!important;box-sizing:border-box!important;' +
+        'column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
+        '-webkit-column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
         'column-gap:' + gap + 'px!important;-webkit-column-gap:' + gap + 'px!important;' +
         'column-fill:auto!important;-webkit-column-fill:auto!important;' +
         'overflow:visible!important;overflow-x:visible!important;overflow-y:visible!important;}'
       : '';
     // Keep paged engine styles at the end of <head> so they always override
     // `html, body { overflow-x: hidden !important }` from #lexi-theme-style.
-    if (parent) parent.appendChild(el);
+    if (el.textContent !== modeCss) el.textContent = modeCss;
+    if (parent && (el.parentNode !== parent || parent.lastChild !== el)) parent.appendChild(el);
   }
 
   /* ====================================================================== */
@@ -432,6 +463,7 @@
   }
 
   function userPageNavigation() {
+    S.styleAnchor = null;
     // Suppress locally before the asynchronous Kotlin callback, so a new
     // spoken sentence cannot undo a swipe that is already underway.
     S.speechFollowSuppressed = true;
@@ -516,10 +548,16 @@
     for (var i = 0; i < live.length; i++) {
       var idx = live[i].getAttribute('data-idx');
       var bg = live[i].style && live[i].style.backgroundColor;
+      var annotation = live[i].getAttribute('data-lexi-annotation');
+      var annotationColor = live[i].style && live[i].style.getPropertyValue('--lexi-user-annotation-color');
       for (var j = 0; j < cloneSpans.length; j++) {
         if (cloneSpans[j].getAttribute('data-idx') === idx) {
           cloneSpans[j].classList.add('lexi-user-hl');
           if (bg) cloneSpans[j].style.backgroundColor = bg;
+          if (annotation) {
+            cloneSpans[j].setAttribute('data-lexi-annotation', annotation);
+            cloneSpans[j].style.setProperty('--lexi-user-annotation-color',annotationColor);
+          }
         }
       }
     }
@@ -542,7 +580,10 @@
     el.setAttribute('data-lexi-clone', 'neighbor-' + kind);
     prepareClone(el);
     el.innerHTML = neighborData.bodyHtml;
+    if(global.lexiApplyPublisherFontsTo)global.lexiApplyPublisherFontsTo(el);
     stripIds(el);
+    if (global.lexiApplyReadingAidsTo && global.__lexiReadingAids)
+      global.lexiApplyReadingAidsTo(el, global.__lexiReadingAids.bionic, global.__lexiReadingAids.firstWord);
     el.style.display = 'none';
     return el;
   }
@@ -913,6 +954,9 @@
     // Only a committed turn supersedes the restored location. A cancelled
     // drag must leave that intent intact for late font/image measurements.
     S.restoreRatio = null;
+    // Only real user turn commits reach this function; layout measurements
+    // and speech/page restores do not create tactile feedback.
+    callBridge('onPageTurnCommitted');
 
     if (kind === 'next-chapter' || kind === 'prev-chapter') {
       S.turn = null;
@@ -1301,9 +1345,13 @@
         probe.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;';
         prepareClone(probe);
         probe.innerHTML = cleanBodyHtml;
+        if(global.lexiApplyPublisherFontsTo)global.lexiApplyPublisherFontsTo(probe);
+        if(global.lexiApplyReadingAidsTo && global.__lexiReadingAids)
+          global.lexiApplyReadingAidsTo(probe,global.__lexiReadingAids.bionic,global.__lexiReadingAids.firstWord);
         document.documentElement.appendChild(probe);
         pages = Math.max(1, Math.ceil((probe.scrollWidth - 2) / Math.max(1, S.pageW)));
         document.documentElement.removeChild(probe);
+        S.neighborLayoutDirty=false;
       } catch (e) {}
     }
 
@@ -1325,6 +1373,7 @@
   /* ====================================================================== */
 
   var API = {
+    layoutGeometry: layoutGeometry,
     installed: true,
     version: S.version,
 
@@ -1338,11 +1387,9 @@
      * so pages land blank or half off-screen. Re-appending puts this sheet last, where
      * `overflow: hidden` wins again.
      */
-    reassertStyles: function () {
-      var el = document.getElementById(STYLE_ID);
-      if (el && el.parentNode) el.parentNode.appendChild(el);
+    reassertStyles: function (remeasure) {
       applyModeStyles();
-      if (S.enabled) API.recalc();
+      if (S.enabled && remeasure !== false) API.recalc();
       return API;
     },
 
@@ -1359,13 +1406,21 @@
       if (typeof opts.speedMs === 'number' && opts.speedMs > 0) {
         CFG.speedMs = clamp(Math.round(opts.speedMs), 150, 600);
       }
-      if (typeof opts.marginPx === 'number' && opts.marginPx > 0) {
-        var nextMargin = clamp(Math.round(opts.marginPx), 8, 64);
-        if (nextMargin !== CFG.marginPx) {
-          CFG.marginPx = nextMargin;
-          applyModeStyles();
-        }
+      var layoutChanged = false;
+      function setLayoutOption(key, value) {
+        if (CFG[key] !== value) { CFG[key] = value; layoutChanged = true; }
       }
+      if (typeof opts.marginPx === 'number' && opts.marginPx > 0) {
+        setLayoutOption('marginPx', clamp(Math.round(opts.marginPx), 8, 64));
+        if (typeof opts.marginLeftPx !== 'number') setLayoutOption('marginLeftPx', null);
+        if (typeof opts.marginRightPx !== 'number') setLayoutOption('marginRightPx', null);
+      }
+      ['marginLeftPx','marginRightPx','marginTopPx','marginBottomPx'].forEach(function(key){
+        if (typeof opts[key] === 'number' && isFinite(opts[key]))
+          setLayoutOption(key, clamp(Math.round(opts[key]), 0, key === 'marginTopPx' || key === 'marginBottomPx' ? 96 : 64));
+      });
+      if (typeof opts.wideSpread === 'boolean') setLayoutOption('wideSpread', opts.wideSpread);
+      if (layoutChanged) { S.stageStale = true; S.neighborLayoutDirty=true; applyModeStyles(); }
       if (typeof opts.dragGain === 'number' && opts.dragGain > 0) CFG.dragGain = opts.dragGain;
       if (typeof opts.ghostText === 'boolean') {
         CFG.ghostText = opts.ghostText;
@@ -1395,8 +1450,11 @@
     setMarginPx: function (px) {
       if (typeof px === 'number' && px > 0) {
         var clamped = clamp(Math.round(px), 8, 64);
-        if (clamped !== CFG.marginPx) {
+        if (clamped !== CFG.marginPx || CFG.marginLeftPx !== null || CFG.marginRightPx !== null) {
           CFG.marginPx = clamped;
+          CFG.marginLeftPx = null;
+          CFG.marginRightPx = null;
+          S.neighborLayoutDirty=true;
           applyModeStyles();
           API.recalc();
         }
@@ -1431,6 +1489,43 @@
       return S.enabled;
     },
 
+    /** Capture a visible text fragment before styles change. No capture during
+     * an active gesture or chapter handoff: explicit navigation always wins. */
+    captureStyleAnchor: function () {
+      S.styleAnchor = null;
+      // A font change can alter the previous chapter's page count without
+      // changing the viewport width. Refresh its single probe on the final recalc.
+      S.neighborLayoutDirty=true;
+      if (!S.enabled || S.turn || S.holdingChapter || !document.body) return API;
+      var nodes = document.body.querySelectorAll('.lexi-s[data-idx]');
+      for (var i = 0; i < nodes.length; i++) {
+        var rects = sentenceRects(nodes[i]);
+        for (var j = 0; j < rects.length; j++) {
+          var rect = rects[j];
+          if (!visibleRect(rect)) continue;
+          var range = null;
+          // On WebViews with caretRangeFromPoint, preserve a real character
+          // position even if a long sentence spans two pages.
+          try {
+            if (document.caretRangeFromPoint) {
+              var x = Math.max(1, Math.min(viewportW() - 1, rect.left + 2));
+              var y = Math.max(1, Math.min(viewportH() - 1, (rect.top + rect.bottom) / 2));
+              var caret = document.caretRangeFromPoint(x, y);
+              if (caret && nodes[i].contains(caret.startContainer)) {
+                range = caret.cloneRange();
+                if (range.startContainer.nodeType === 3 &&
+                    range.startOffset < range.startContainer.length)
+                  range.setEnd(range.startContainer, range.startOffset + 1);
+              }
+            }
+          } catch (e) {}
+          S.styleAnchor = { element: nodes[i], range: range, relativeLine: j / Math.max(1, rects.length) };
+          return API;
+        }
+      }
+      return API;
+    },
+
     /**
      * Exact page-count calculation (`column-width + column-gap`).
      * Retains the saved ratio through late measurements, even after the first
@@ -1446,6 +1541,7 @@
       }
       S.pendingLayoutRefresh = false;
       if (typeof jumpToPage === 'number') {
+        S.styleAnchor = null;
         S.holdingChapter = false;
         ++S.chapterHoldSequence;
         S.restoreRatio = jumpToPage === -1 ? 1 : null;
@@ -1459,22 +1555,47 @@
       var total = measureTotal();
       S.total = total;
 
-      // Re-measure preloaded previous chapter page count only if pageW actually changed
-      if (prevPageW !== S.pageW && S.neighbors.prev && S.neighbors.prev.bodyHtml) {
+      // Previous reveal must use the same typography, even when width is unchanged.
+      // One probe per explicit geometry change, never on paint-only changes or every turn.
+      if ((prevPageW !== S.pageW || S.neighborLayoutDirty) && S.neighbors.prev && S.neighbors.prev.bodyHtml) {
         try {
           var probe = document.createElement('body');
           probe.className = 'lexi-clone';
           probe.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;';
           prepareClone(probe);
           probe.innerHTML = S.neighbors.prev.bodyHtml;
+          if(global.lexiApplyPublisherFontsTo)global.lexiApplyPublisherFontsTo(probe);
+          if (global.lexiApplyReadingAidsTo && global.__lexiReadingAids)
+            global.lexiApplyReadingAidsTo(probe, global.__lexiReadingAids.bionic, global.__lexiReadingAids.firstWord);
           document.documentElement.appendChild(probe);
           S.neighbors.prev.pages = Math.max(1, Math.ceil((probe.scrollWidth - 2) / Math.max(1, S.pageW)));
           document.documentElement.removeChild(probe);
+          S.neighborLayoutDirty=false;
         } catch (e) {}
-      }
+      } else if(!S.neighbors.prev) S.neighborLayoutDirty=false;
 
       var target;
-      if (S.restoreRatio != null) {
+      var styleAnchorPage = null;
+      var anchor = S.styleAnchor;
+      S.styleAnchor = null;
+      if (anchor && typeof jumpToPage !== 'number') {
+        try {
+          var rect = anchor.range ? anchor.range.getBoundingClientRect() : null;
+          if (!rect || rect.right <= rect.left) {
+            var rects = sentenceRects(anchor.element);
+            rect = rects[Math.min(rects.length - 1, Math.floor(anchor.relativeLine * rects.length))];
+          }
+          if (rect && rect.right > rect.left) {
+            // The old resting translation is still applied during this read.
+            styleAnchorPage = clamp(Math.floor((rect.left + S.index * prevPageW + 4) / Math.max(1, S.pageW)), 0, total - 1);
+            // Replace the old fraction only for a deliberate typography change.
+            S.restoreRatio = null;
+          }
+        } catch (e) {}
+      }
+      if (styleAnchorPage != null) {
+        target = styleAnchorPage;
+      } else if (S.restoreRatio != null) {
         target = Math.round(clamp(S.restoreRatio, 0, 1) * Math.max(0, total - 1));
       } else if (jumpToPage === -1) {
         target = total - 1;
@@ -1506,6 +1627,7 @@
 
     goToPage: function (idx, animate) {
       if (!S.enabled) return API;
+      S.styleAnchor = null;
       S.restoreRatio = null;
       return moveToPage(idx, animate);
     },
@@ -1523,6 +1645,7 @@
     /** Restore without letting a temporary page count overwrite the bookmark. */
     goToRatio: function (ratio, animate) {
       if (!S.enabled) return API;
+      S.styleAnchor = null;
       S.restoreRatio = clamp(typeof ratio === 'number' && isFinite(ratio) ? ratio : 0, 0, 1);
       return moveToPage(Math.round(S.restoreRatio * Math.max(0, S.total - 1)), animate);
     },
@@ -1584,6 +1707,17 @@
 
     setNeighbor: function (kind, html, baseUrl) {
       if (kind === 'next' || kind === 'prev') setNeighbor(kind, html, baseUrl);
+      return API;
+    },
+
+    /** Palette or texture change: no page remeasurement, no reported position
+     * change, and never discard a stage in the middle of a turn. */
+    refreshPaint: function () {
+      S.bg = null;
+      S.vh = 0;
+      S.paper = null;
+      S.stageStale = true;
+      if (!S.turn && !S.holdingChapter) destroyStage();
       return API;
     },
 
@@ -1851,7 +1985,7 @@
     try {
       if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
         document.fonts.ready.then(function () {
-          if (S.enabled) API.recalc();
+          if (S.enabled) {S.neighborLayoutDirty=true;API.recalc();}
         });
       }
     } catch (e) {}

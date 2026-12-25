@@ -16,17 +16,10 @@ class PronunciationRepository(
     suspend fun getEnabledRulesForPlayback(bookId: Long?): List<PronunciationRuleEntity> =
         dao.getEnabledRulesForPlayback(bookId)
 
+    /** The reader now applies location edits to untouched source before broad rules. */
     suspend fun getEnabledRulesForReaderDisplay(bookId: Long?): List<PronunciationRuleEntity> =
-        // A WORD-scoped term is anchored to one occurrence, so it must not go through
-        // the text-wide replacer: the reader applies those itself, by range.
         dao.getEnabledRulesForReaderDisplay(bookId)
-            .filterNot { it.kind == "TERM" && it.termScope == "WORD" }
 
-    /**
-     * Reader-display rules including anchored ("this word") terms. The reader filters
-     * those out because it applies them by range, but the exporter needs them: it
-     * applies them itself, one occurrence at a time.
-     */
     suspend fun getRulesForExport(bookId: Long?): List<PronunciationRuleEntity> =
         dao.getEnabledRulesForReaderDisplay(bookId)
 
@@ -56,7 +49,7 @@ class PronunciationRepository(
         val entity = PronunciationRuleEntity(
             id = id,
             findText = findText.trim(),
-            replaceWith = replaceWith.trim(),
+            replaceWith = if(kind=="TERM"&&termScope=="RANGE")replaceWith else replaceWith.trim(),
             scope = scope,
             bookId = normalizedBookId,
             matchCase = matchCase,

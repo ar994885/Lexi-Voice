@@ -78,6 +78,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val libraryRepo = app.libraryRepository
     private val prefsRepo = app.preferencesRepository
     private val bookmarkDao = app.database.bookmarkDao()
+    fun recordReaderForegroundTime(bookId:Long,millis:Long) {
+        if(millis<=0L)return
+        viewModelScope.launch(Dispatchers.IO) {
+            try { app.database.readerBookProfileDao().recordReading(bookId,millis) }
+            catch (e:kotlinx.coroutines.CancellationException) { throw e }
+            catch (e:Exception) { android.util.Log.w("LexiReaderStats","Could not persist foreground reading time",e) }
+        }
+    }
     private val bookDao = app.database.bookDao()
 
     private val _uiState = MutableStateFlow(ReaderUiState())
@@ -91,6 +99,34 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _publisherFontInventory = MutableStateFlow<com.example.epub.EpubPublisherFontInventory?>(null)
+    val publisherFontInventory: StateFlow<com.example.epub.EpubPublisherFontInventory?> = _publisherFontInventory.asStateFlow()
+    private val _publisherFontLoading = MutableStateFlow(false)
+    val publisherFontLoading: StateFlow<Boolean> = _publisherFontLoading.asStateFlow()
+    private var publisherFontJob:Job?=null
+    private var publisherFontGeneration=0L
+
+    /** Only called by the expanded font chooser. Never scans on import/open/playback. */
+    fun scanPublisherFontInventory() {
+        val current=_uiState.value
+        val book=current.book ?: return
+        val chapter=current.chapters.getOrNull(current.currentChapterIndex) ?: return
+        publisherFontJob?.cancel()
+        val generation=++publisherFontGeneration
+        _publisherFontLoading.value=true
+        publisherFontJob=viewModelScope.launch {
+            try {
+                val result=withContext(Dispatchers.IO){
+                    val contextJob=kotlin.coroutines.coroutineContext[Job]
+                    EpubParser.scanPublisherFonts(app,book.fileKey,book.isDirectPath,chapter.allHrefs,
+                        shouldContinue={contextJob?.isActive!=false})
+                }
+                if(generation==publisherFontGeneration && _uiState.value.book?.id==book.id)
+                    _publisherFontInventory.value=result
+            }finally{if(generation==publisherFontGeneration)_publisherFontLoading.value=false}
+        }
+    }
 
     private val _searchResults = MutableStateFlow<List<EpubParser.InBookSearchResult>>(emptyList())
     val searchResults: StateFlow<List<EpubParser.InBookSearchResult>> = _searchResults.asStateFlow()
@@ -115,19 +151,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshCustomFonts(context: Context = app) {
         val dir = File(context.filesDir, "custom_fonts")
-        val names = dir.listFiles()
-            ?.filter { it.isFile && (it.extension.equals("ttf", true) || it.extension.equals("otf", true)) }
-            ?.map { it.nameWithoutExtension }
-            ?.sorted()
-            .orEmpty()
+        val names = com.example.data.prefs.ReaderFontFiles.names(dir)
         _importedCustomFonts.value = names
     }
 
-    fun selectCustomFont(fontNameWithoutExt: String) {
-        updateReaderSettings {
+    fun selectCustomFont(fontNameWithoutExt: String, bookId: Long = 0L) {
+        updateReaderSettings(bookId) {
             it.copy(
                 fontFamily = ReaderFontFamily.CUSTOM,
-                customFontName = fontNameWithoutExt
+                customFontName = fontNameWithoutExt,
+                typography = it.typography.copy(publisherTypography = false)
             )
         }
     }
@@ -135,18 +168,21 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteCustomFont(fontNameWithoutExt: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val dir = File(app.filesDir, "custom_fonts")
-            dir.listFiles()?.filter { it.nameWithoutExtension == fontNameWithoutExt }?.forEach { it.delete() }
+            dir.listFiles()?.filter { com.example.data.prefs.ReaderFontFiles.supported(it) && it.nameWithoutExtension == fontNameWithoutExt }?.forEach { it.delete() }
             refreshCustomFonts(app)
-            val current = readerSettings.value
-            if (current.fontFamily == ReaderFontFamily.CUSTOM && current.customFontName == fontNameWithoutExt) {
-                prefsRepo.updateReaderSettings {
-                    it.copy(fontFamily = ReaderFontFamily.ORIGINAL, customFontName = "")
-                }
-            }
+            prefsRepo.clearDeletedReaderFont(fontNameWithoutExt)
         }
     }
 
+    private var inBookSearchJob:Job?=null
+    private var searchGeneration=0L
     fun updateSearchQuery(query: String) {
+        if(_searchQuery.value!=query) {
+            searchGeneration++
+            inBookSearchJob?.cancel()
+            _isSearching.value=false
+            _searchResults.value=emptyList()
+        }
         _searchQuery.value = query
         if (query.trim().length < 2) {
             _searchResults.value = emptyList()
@@ -161,19 +197,30 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             _searchResults.value = emptyList()
             return
         }
-        viewModelScope.launch {
+        inBookSearchJob?.cancel()
+        val generation=++searchGeneration
+        inBookSearchJob=viewModelScope.launch {
             _isSearching.value = true
-            val hits = withContext(Dispatchers.IO) {
-                EpubParser.searchBookChapters(
-                    context = app,
-                    fileKey = book.fileKey,
-                    isDirectPath = book.isDirectPath,
-                    chapters = current.chapters,
-                    query = q
-                )
+            try {
+                val hits = withContext(Dispatchers.IO) {
+                    val jobContext=kotlin.coroutines.coroutineContext
+                    val rules=app.pronunciationRepository.getRulesForExport(book.id)
+                    EpubParser.searchBookChapters(
+                        context = app,
+                        fileKey = book.fileKey,
+                        isDirectPath = book.isDirectPath,
+                        chapters = current.chapters,
+                        query = q,
+                        visualRules=rules,
+                        bookId=book.id,
+                        shouldContinue={jobContext[kotlinx.coroutines.Job]?.isActive!=false}
+                    )
+                }
+                if(generation==searchGeneration && _uiState.value.book?.id==book.id && _searchQuery.value.trim()==q)
+                    _searchResults.value=hits
+            } finally {
+                if(generation==searchGeneration)_isSearching.value=false
             }
-            _searchResults.value = hits
-            _isSearching.value = false
         }
     }
 
@@ -247,7 +294,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         return EpubParser.loadChapterForWebView(
             context = app, fileKey = book.fileKey, isDirectPath = book.isDirectPath,
             chapterIndex = index, chapterHref = chapter.href, chapterTitle = chapter.title,
-            visualRules = rules, bookId = book.id, continuationHrefs = chapter.continuationHrefs
+            visualRules = rules, bookId = book.id, continuationHrefs = chapter.continuationHrefs, enableParagraphEditing = true
         )
     }
 
@@ -316,9 +363,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         startOffset: Int,
         endOffset: Int,
         chapterKey: String = "",
-        occurrenceIndex: Int = 0
+        occurrenceIndex: Int = 0,
+        enabled: Boolean = true,
+        wholeWordOnly:Boolean = true
     ) {
         val book = _uiState.value.book ?: return
+        val isParagraph = termScope == "PARAGRAPH"
+        val isRange=termScope==com.example.epub.ReaderParagraphEdits.RANGE_SCOPE
+        if(isRange && (chapterKey.isBlank() || occurrenceIndex<0 || original.length>20_000 ||
+            replacement.length>20_000 || !com.example.epub.ReaderParagraphEdits.validRange(original,startOffset,endOffset)))return
+        if (isParagraph && (chapterKey.isBlank() || occurrenceIndex < 0 ||
+                original.isBlank() || replacement.isBlank() || replacement.length > 20_000)) return
         viewModelScope.launch {
             // The selection was made on text that already has whole-book terms
             // applied. Store the underlying text instead, so this anchor still
@@ -326,19 +381,29 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val bookTerms = runCatching {
                 app.pronunciationRepository.getRulesForExport(book.id)
             }.getOrDefault(emptyList())
-            val underlying = bookTerms.firstOrNull {
+            val underlying = if (isParagraph || isRange || termScope=="WORD" || id>0L) original else bookTerms.firstOrNull {
                 it.kind == "TERM" && it.termScope == "BOOK" && it.isEnabled &&
                     it.replaceWith.equals(original.trim(), ignoreCase = true)
             }?.findText ?: original
+            if (isParagraph && id == 0L && app.pronunciationRepository.observeTermRulesForBook(book.id).first().any {
+                it.termScope == "PARAGRAPH" && it.chapterKey == chapterKey && it.occurrenceIndex == occurrenceIndex
+            }) return@launch
+            if(enabled && (isRange || isParagraph)) {
+                val conflicts=app.pronunciationRepository.observeTermRulesForBook(book.id).first().filter {
+                    it.id!=id && it.isEnabled && com.example.epub.ReaderParagraphEdits.isLocationRule(it) &&
+                        it.chapterKey==chapterKey && it.occurrenceIndex==occurrenceIndex
+                }.any{isParagraph || it.termScope=="PARAGRAPH" || it.startOffset<endOffset && startOffset<it.endOffset}
+                if(conflicts)return@launch
+            }
             app.pronunciationRepository.saveRule(
                 id = id,
                 findText = underlying,
                 replaceWith = replacement,
                 scope = com.example.data.db.PronunciationScope.BOOK,
                 bookId = book.id,
-                matchCase = matchCase,
-                wholeWordOnly = true,
-                isEnabled = true,
+                matchCase = if (isParagraph || isRange) true else matchCase,
+                wholeWordOnly = if(isParagraph||isRange)false else wholeWordOnly,
+                isEnabled = enabled,
                 applyToAudio = false,
                 applyToReaderText = true,
                 kind = "TERM",
@@ -350,6 +415,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 occurrenceIndex = occurrenceIndex
             )
             app.backupSyncRepository.scheduleAutoMirror()
+            if (_uiState.value.book?.id == book.id) reloadCurrentChapterForRules()
         }
     }
 
@@ -357,6 +423,26 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             app.pronunciationRepository.deleteRule(id)
             app.backupSyncRepository.scheduleAutoMirror()
+            reloadCurrentChapterForRules()
+        }
+    }
+
+    fun setEditedTermEnabled(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            if(enabled){
+                val bookId=_uiState.value.book?.id ?: return@launch
+                val rows=app.pronunciationRepository.observeTermRulesForBook(bookId).first()
+                val rule=rows.firstOrNull{it.id==id}?:return@launch
+                if(com.example.epub.ReaderParagraphEdits.isLocationRule(rule)&&rows.any{other->
+                    other.id!=id&&other.isEnabled&&com.example.epub.ReaderParagraphEdits.isLocationRule(other)&&
+                        other.chapterKey==rule.chapterKey&&other.occurrenceIndex==rule.occurrenceIndex&&
+                        (other.termScope=="PARAGRAPH"||rule.termScope=="PARAGRAPH"||
+                            other.startOffset<rule.endOffset&&rule.startOffset<other.endOffset)
+                })return@launch
+            }
+            app.pronunciationRepository.setRuleEnabled(id,enabled)
+            app.backupSyncRepository.scheduleAutoMirror()
+            reloadCurrentChapterForRules()
         }
     }
 
@@ -368,7 +454,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         endOffset: Int = -1,
         highlightAll: Boolean = false,
         note: String = "",
-        noteImage: String = ""
+        noteImage: String = "",
+        highlightStyle: com.example.data.prefs.ReaderAnnotationStyle = com.example.data.prefs.ReaderAnnotationStyle.FILL
     ) {
         val current = _uiState.value
         val book = current.book ?: return
@@ -388,7 +475,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     type = "HIGHLIGHT",
                     startOffset = startOffset.coerceAtLeast(0),
                     endOffset = endOffset.coerceAtLeast(0),
-                    highlightAll = highlightAll
+                    highlightAll = highlightAll,
+                    highlightStyle = highlightStyle.name
                 )
             )
             app.backupSyncRepository.scheduleAutoMirror()
@@ -461,6 +549,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openBook(bookId: Long, readerSessionId: Long = 0L) {
+        publisherFontGeneration++
+        publisherFontJob?.cancel()
+        _publisherFontLoading.value=false
+        _publisherFontInventory.value=null
+        searchGeneration++
+        inBookSearchJob?.cancel()
+        _isSearching.value=false
+        _searchResults.value=emptyList()
+        if(_uiState.value.book?.id!=bookId)_searchQuery.value=""
         val requestId = ++chapterRequestId
         clearNeighborWindow()
         observeEditedTerms(bookId)
@@ -548,7 +645,8 @@ chapterHref = chapters[targetChapterIdx].href,
 chapterTitle = chapters[targetChapterIdx].title,
 visualRules = visualRules,
 bookId = book.id,
-continuationHrefs = chapters[targetChapterIdx].continuationHrefs
+continuationHrefs = chapters[targetChapterIdx].continuationHrefs,
+enableParagraphEditing = true
 )
 }
 if (requestId != chapterRequestId) return@launch
@@ -705,7 +803,8 @@ chapterHref = summary.href,
 chapterTitle = summary.title,
 visualRules = visualRules,
 bookId = book.id,
-continuationHrefs = summary.continuationHrefs
+continuationHrefs = summary.continuationHrefs,
+enableParagraphEditing = true
 )
 }
 if (requestId != chapterRequestId || _uiState.value.book?.id != book.id || _uiState.value.currentChapterIndex != current.currentChapterIndex) return@launch
@@ -813,6 +912,13 @@ fun flushPagedRatio(ratio: Float) {
  * killed before a coroutine launched at ON_STOP ever runs. With this, the row is never more
  * than half a second behind, so whatever ends the session the position is already written.
  */
+/** Wait for the already-flushed viewport before taking or restoring a backup. */
+suspend fun awaitViewportSaves() {
+    scrollSaveJob?.join()
+    lastScrollWriteJob?.join()
+    pagedRatioJob?.join()
+}
+
 fun saveScrollProgressDebounced(scrollOffset: Int) {
     val state = _uiState.value
     val bookId = state.book?.id ?: return
@@ -925,39 +1031,36 @@ if (TtsStateHolder.state.value.sourceType == TtsSourceType.NONE) {
 TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_INIT_ENGINES)
 }
 }
-fun updateReaderSettings(transform: (ReaderSettings) -> ReaderSettings) {
+fun updateReaderSettings(bookId: Long = 0L, transform: (ReaderSettings) -> ReaderSettings) {
 viewModelScope.launch {
-prefsRepo.updateReaderSettings(transform)
+prefsRepo.updateReaderSettingsForBook(bookId, transform)
 }
 }
-fun importCustomFont(context: Context, uri: Uri) {
-viewModelScope.launch {
-withContext(Dispatchers.IO) {
-runCatching {
-val fontDir = File(context.filesDir, "custom_fonts").apply { mkdirs() }
-val cursor = context.contentResolver.query(uri, null, null, null, null)
-val name = cursor?.use {
-val nameIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-if (it.moveToFirst() && nameIndex != -1) it.getString(nameIndex) else null
-} ?: "custom_font.ttf"
-val destFile = File(fontDir, name)
-context.contentResolver.openInputStream(uri)?.use { input ->
-destFile.outputStream().use { output ->
-input.copyTo(output)
-}
-}
-refreshCustomFonts(context)
-val fontNameWithoutExt = destFile.nameWithoutExtension
-prefsRepo.updateReaderSettings {
-it.copy(
-fontFamily = ReaderFontFamily.CUSTOM,
-customFontName = fontNameWithoutExt
-)
-                    }
+fun importCustomFont(context: Context, uri: Uri, bookId: Long = 0L) {
+    viewModelScope.launch {
+        val result=withContext(Dispatchers.IO) {
+            runCatching {
+                val name=context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { cursor ->
+                    val index=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if(cursor.moveToFirst() && index>=0)cursor.getString(index) else null
                 }
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    com.example.data.prefs.ReaderFontFiles.importFont(File(context.filesDir,"custom_fonts"),name,input)
+                } ?: error("Unable to open selected font")
             }
         }
+        result.fold(onSuccess={name->
+            refreshCustomFonts(context)
+            prefsRepo.updateReaderSettingsForBook(bookId) {
+                it.copy(fontFamily=ReaderFontFamily.CUSTOM,customFontName=name,
+                    typography=it.typography.copy(publisherTypography=false))
+            }
+        },onFailure={error->
+            if(error is kotlinx.coroutines.CancellationException)throw error
+            android.widget.Toast.makeText(context,error.message ?: "Could not import font",android.widget.Toast.LENGTH_LONG).show()
+        })
     }
+}
 
     fun navigateToInternalLink(rawHref: String, onSameChapterAnchor: (String) -> Unit = {}) {
         val current = _uiState.value

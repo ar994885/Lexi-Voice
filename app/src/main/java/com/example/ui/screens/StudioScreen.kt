@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.chromeSpace
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,8 +84,8 @@ fun StudioScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(start = chromeSpace(10,16), end = chromeSpace(10,16), top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(chromeSpace(6,12))
         ) {
             item {
                 StudioTile(
@@ -198,7 +200,7 @@ private fun StudioTile(
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(24.dp)
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(chromeSpace(8,12)))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -281,7 +283,7 @@ private fun StudioBookPicker(
                                 .height(60.dp)
                                 .clip(RoundedCornerShape(6.dp))
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(chromeSpace(8,12)))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = book.title,

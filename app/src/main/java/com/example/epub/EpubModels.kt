@@ -67,7 +67,8 @@ data class ReaderParagraph(
     val text: String,
     val isHeading: Boolean,
     val headingLevel: Int = 0,
-    val sentences: List<ReaderSentence>
+    val sentences: List<ReaderSentence>,
+    val editAnchor: ReaderParagraphEditAnchor? = null
 )
 
 data class EpubChapterContent(

@@ -19,7 +19,15 @@ Locally, with JDK 21 and Android SDK 36.1:
 | TTS and cast | Existing suites cover resume rules, queue boundaries, media key routing, pronunciation, word paint, chapter attribution, and whole-book commits. |
 | Audiobook storage and export | Existing MP3/M4B and sync suites plus new MP3 URI round trips, old/corrupt data, a 512-segment seek oracle, export-history state, and numerical chapter sorting. |
 | Editions | Application IDs, storage-discovery resources and the FOSS updater/EPUBCheck switches are checked in each flavor. |
-| Reader JS | Paged engine syntax check only. This does not exercise WebView gestures or rendering. |
+| Reader JS | Run Paged engine syntax, injected JS regression checks and native/JS tap bridge checks. These checks cannot replace device WebView testing. |
+
+Run the browser-independent reader checks from the repository root:
+
+```sh
+node --check app/src/main/assets/paged-engine.js
+node tools/verify-injected-js.mjs
+node scripts/test-reader-tap-bridge.js
+```
 
 ## Known bug probe: unavailable EPUB during upgrade
 

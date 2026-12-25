@@ -215,6 +215,7 @@ function checkPagedTurnLifecycle(engine) {
     sandbox.getComputedStyle = () => ({columnWidth:'360px',columnGap:'40px',backgroundColor:'rgb(0,0,0)'});
     const positions = [];
     let manualEvents = 0;
+    let committedTurns = 0;
     const liveSentences = [];
     function selectSentences(selector) {
       const id = selector.match(/data-idx="(\d+)"/);
@@ -230,12 +231,13 @@ function checkPagedTurnLifecycle(engine) {
       onPagedPositionChanged(page,total,ratio,visible,token) { positions.push({page,total,ratio,visible,token}); },
       onPageStateChanged(page,total) { positions.push({page,total,ratio:total <= 1 ? 0 : page/(total-1),token:null}); },
       onPageBoundaryReached() {},
-      onUserPageNavigation() { manualEvents++; }
+      onUserPageNavigation() { manualEvents++; },
+      onPageTurnCommitted() { committedTurns++; }
     };
     vm.runInContext(engine,vm.createContext(sandbox));
     // Let the engine's initial deferred measure finish.
     while (timers.length) timers.shift()();
-    return {api:sandbox.LexiPaged, doc, positions, get manualEvents() { return manualEvents; },
+    return {api:sandbox.LexiPaged, doc, positions, get manualEvents() { return manualEvents; }, get committedTurns() { return committedTurns; },
       addSentence(idx, columns) {
         const rects = () => columns.map(col => {
           const x = col*400 - sandbox.LexiPaged.getState().page*400 + 20;
@@ -265,6 +267,54 @@ function checkPagedTurnLifecycle(engine) {
     }};
   }
 
+  {
+    const f=fixture();
+    const config={marginPx:20,marginLeftPx:12,marginRightPx:36,marginTopPx:20,marginBottomPx:40,wideSpread:true};
+    const narrow=f.api.layoutGeometry(390,700,config);
+    const wide=f.api.layoutGeometry(801,600,config);
+    const legacy=f.api.layoutGeometry(390,700,{marginPx:20});
+    if(narrow.columns===1 && narrow.columnWidth+narrow.gap===390 && wide.columns===2 &&
+       2*(wide.columnWidth+wide.gap)===801 && wide.gap===48 && wide.left===12 && wide.right===36 &&
+       wide.top===20 && wide.bottom===40 && legacy.gap===40 && legacy.top===14 && legacy.bottom===14)
+      pass('asymmetric margins and optional wide spread retain exact viewport turn distance');
+    else fail('spread geometry drifts or changed default margins');
+  }
+
+  {
+    const f=fixture();
+    const columns=[1];
+    f.addSentence(18,columns);
+    f.api.goToPage(1,false);
+    f.api.captureStyleAnchor();
+    const prior=f.positions.length;
+    f.api.reassertStyles(false);
+    if (f.positions.length===prior) pass('style reassertion can defer measurement until the single final recalc');
+    else fail('style reassertion remeasured prematurely');
+    f.api.refreshPaint();
+    if (f.positions.length===prior && f.api.getState().page===1)
+      pass('paint-only refresh neither remeasures nor changes position');
+    else fail('paint-only refresh disturbed pagination');
+    columns[0]=2;
+    f.api.recalc();
+    if (f.api.getState().page===2 && f.positions.at(-1).visible===18)
+      pass('typography reflow preserves visible sentence instead of old page index');
+    else fail('typography reflow lost visible sentence');
+    f.api.captureStyleAnchor();
+    columns[0]=3;
+    f.api.goToPage(0,false);
+    f.api.recalc();
+    if (f.api.getState().page===0) pass('explicit page navigation clears style anchor');
+    else fail('style anchor overrode explicit page navigation');
+  }
+  {
+    const f=fixture(); f.api.configure({pageAnimation:'NONE'});
+    f.api.recalc(1); f.api.goToRatio(.5,false);
+    if(f.committedTurns===0)pass('restores do not trigger turn haptics');
+    else fail('restore triggered committed turn event');
+    f.api.flip(1);
+    if(f.committedTurns===1)pass('instant user turn emits one commit event');
+    else fail('instant page turn commit count');
+  }
   for (const style of ['CURL_SHADOW','SLIDE','COVER','SHIFT','FADE','NONE']) {
     const f = fixture();
     f.api.configure({pageAnimation:style,speedMs:300});
@@ -857,11 +907,19 @@ function checkReaderExitViewport() {
   const freeze = reader.slice(reader.indexOf('val freezeViewport by'),reader.indexOf('LaunchedEffect(readerSettings.readingMode)'));
   if (freeze.indexOf('flushViewport()') >= 0 &&
       freeze.indexOf('flushViewport()') < freeze.indexOf('viewportFrozen = true') &&
-      freeze.includes('Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> freezeViewport()') &&
-      freeze.includes('Lifecycle.Event.ON_RESUME -> viewportFrozen = false') &&
+      freeze.includes('Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {') && freeze.includes('freezeViewport()') &&
+      freeze.includes('Lifecycle.Event.ON_RESUME -> {') && freeze.includes('if (!utilityState.resumeBlocked) viewportFrozen = false') &&
       (reader.match(/freezeViewport\(\)\s+onBack\(\)/g) || []).length === 2)
     pass('back and lifecycle exits save once before freezing, resume unlocks');
   else fail('back and lifecycle exits save once before freezing, resume unlocks');
+  const utility=fs.readFileSync(path.join(root,'app/src/main/java/com/example/ui/components/ReaderUtilityActions.kt'),'utf8');
+  if (utility.includes('freeze()\n                state.backupBusy=true') &&
+      freeze.includes('awaitViewportSaves={viewModel.awaitViewportSaves()}') &&
+      utility.includes('awaitSaves()') &&
+      utility.includes('repository.importFromUri(uri,restoreReaderOptions=includeDisplay,strictBookIdentity=true)') &&
+      utility.includes('freeze();exit()'))
+    pass('restore freezes and awaits previous viewport writes before merging');
+  else fail('restore freezes and awaits previous viewport writes before merging');
   if (reader.includes('onProgressRatioChanged = { ratio ->\n                                    if (!viewportFrozen)') &&
       reader.includes('onScrollChanged = { y ->\n                                    if (!viewportFrozen)') &&
       reader.includes('if (!viewportFrozen) chapterProgressRatio = fraction') &&
@@ -892,9 +950,166 @@ function checkReaderViewportResume() {
   else fail('no placeholder page saved before actual presentation');
 }
 
+function checkScrollTypographyAnchor() {
+  const source=read('app/src/main/java/com/example/ui/components/EpubWebView.kt');
+  const match=source.match(/internal fun buildScrollTypographyUpdateScript\(update: String\): String = """([\s\S]*?)"""\.trimIndent\(\)/);
+  if(!match) { fail('scroll typography anchor script exists'); return; }
+  const code=match[1].replace('$update','position += 160;');
+  for (const selected of [false,true]) {
+    let scroll=0,position=30;
+    const rect=()=>({top:position,bottom:position+20,left:20,right:100});
+    const anchor={getClientRects:()=>[rect()],getBoundingClientRect:rect};
+    const sandbox={
+      get position(){return position;},set position(v){position=v;},
+      window:{innerHeight:800,getSelection:()=>({isCollapsed:!selected}),scrollBy:(x,y)=>{scroll+=y}},
+      document:{body:{querySelectorAll:()=>[anchor],contains:()=>true}}
+    };
+    vm.runInNewContext(code,sandbox);
+    if(scroll===(selected?0:160))pass(selected?'selection survives style update without forced scroll':'scroll style update retains sentence offset');
+    else fail('scroll typography anchor',String(scroll));
+  }
+}
+
+function checkReadingAids() {
+  const script=read('app/src/main/assets/reader-aids.js');
+  checkParses('reader-aids.js',script);
+  // Tiny deterministic DOM fixture implementing the real operations used by the
+  // presentation script. No browser/network dependency for CI.
+  const doc={documentElement:{lang:'en'}};
+  class N {
+    constructor(tag,text,attrs={}){
+      this.tag=tag;this.nodeType=tag==='#text'?3:tag==='#fragment'?11:1;
+      this.nodeValue=text||'';this.attrs={...attrs};this.children=[];this.parentNode=null;this.ownerDocument=doc;
+    }
+    get parentElement(){return this.parentNode?.nodeType===1?this.parentNode:null;}
+    get firstChild(){return this.children[0]||null;}
+    get textContent(){return this.nodeType===3?this.nodeValue:this.children.map(n=>n.textContent).join('');}
+    set textContent(v){this.children=[];if(this.nodeType===3)this.nodeValue=v;else this.appendChild(new N('#text',v));}
+    setAttribute(k,v){this.attrs[k]=v;}
+    appendChild(n){if(n.nodeType===11){while(n.firstChild)this.appendChild(n.firstChild);return n;}
+      if(n.parentNode)n.parentNode.removeChild(n);n.parentNode=this;this.children.push(n);return n;}
+    removeChild(n){this.children.splice(this.children.indexOf(n),1);n.parentNode=null;return n;}
+    insertBefore(n,ref){if(n.parentNode)n.parentNode.removeChild(n);const i=this.children.indexOf(ref);this.children.splice(i,0,n);n.parentNode=this;return n;}
+    replaceChild(n,old){if(n.nodeType===11){while(n.firstChild)this.insertBefore(n.firstChild,old);}else this.insertBefore(n,old);this.removeChild(old);}
+    closest(query){let n=this;while(n){if(query.split(',').includes(n.tag))return n;n=n.parentElement;}return null;}
+    querySelectorAll(sel){
+      const out=[];function walk(n){for(const c of n.children){
+        if(sel==='.lexi-s[data-idx]' ? c.attrs.class==='lexi-s' && 'data-idx' in c.attrs :
+          ['bold','first'].includes(c.attrs['data-lexi-reader-aid']))out.push(c);
+        walk(c);
+      }}walk(this);return out;
+    }
+    normalize(){for(let i=0;i<this.children.length-1;){const a=this.children[i],b=this.children[i+1];
+      if(a.nodeType===3&&b.nodeType===3){a.nodeValue+=b.nodeValue;this.removeChild(b);}else i++;}}
+  }
+  doc.createElement=t=>new N(t);
+  doc.createTextNode=t=>new N('#text',t);
+  doc.createDocumentFragment=()=>new N('#fragment');
+  doc.createTreeWalker=root=>{const nodes=[];function walk(n){if(n.nodeType===3)nodes.push(n);else n.children.forEach(walk);}walk(root);return{nextNode:()=>nodes.shift()||null};};
+  const body=doc.body=new N('body'), p=body.appendChild(new N('p'));
+  const s1=p.appendChild(new N('span','',{class:'lexi-s','data-idx':'7'}));
+  s1.appendChild(new N('#text','Hello, '));
+  const em=s1.appendChild(new N('em'));em.textContent='world';
+  s1.appendChild(new N('#text','! '));
+  const ruby=s1.appendChild(new N('ruby'));ruby.textContent='漢字';
+  const s2=p.appendChild(new N('span','',{class:'lexi-s','data-idx':'8'}));s2.textContent=' Next phrase.';
+  const initial=body.textContent;
+  const sandbox={document:doc,NodeFilter:{SHOW_TEXT:4},Intl,console};sandbox.window=sandbox;
+  vm.runInNewContext(script,sandbox);
+  sandbox.lexiApplyReadingAids(true,true);
+  let wrappers=body.querySelectorAll('[data-lexi-reader-aid="bold"],[data-lexi-reader-aid="first"]');
+  if(body.textContent===initial && s1.attrs['data-idx']==='7' && s2.attrs['data-idx']==='8' &&
+     ruby.children.length===1 && ruby.firstChild.nodeType===3 && wrappers.some(w=>w.attrs['data-lexi-reader-aid']==='bold' && w.textContent==='Hel'))
+    pass('bionic emphasis preserves sentence IDs, exact text, ruby, and inline emphasis');
+  else fail('bionic aid changed original text or IDs');
+  if(wrappers.filter(w=>w.attrs['data-lexi-reader-aid']==='first').map(w=>w.textContent).join('')==='Hello')
+    pass('first-word tint occurs once per prose paragraph');
+  else fail('first-word tint repeated at sentence boundary');
+  const count=wrappers.length;
+  if(!sandbox.lexiApplyReadingAids(true,true) && body.querySelectorAll('[data-lexi-reader-aid="bold"],[data-lexi-reader-aid="first"]').length===count)
+    pass('identical aid settings do not rewrite DOM');
+  else fail('aid pass not idempotent');
+  sandbox.lexiApplyReadingAids(false,false);
+  if(body.textContent===initial && em.textContent==='world' && s1.children.includes(em) &&
+    body.querySelectorAll('[data-lexi-reader-aid="bold"],[data-lexi-reader-aid="first"]').length===0)
+    pass('turning reading aids off restores publisher nodes and exact words');
+  else fail('reading aids did not restore publisher nodes');
+}
+
+function checkAnnotationStyles(injected) {
+  const win=loadReader(injected);
+  const doc=win.document;
+  const published=[];
+  const added=[];
+  const span={classList:{add(){},remove(){}},style:{setProperty(){},removeProperty(){}},
+    setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];}};
+  doc.querySelectorAll=selector=>selector.startsWith('.lexi-s[data-idx=')?[span]:[];
+  doc.head.appendChild=el=>published.push(el.textContent);
+  win.CSS={highlights:new Map()};
+  win.Highlight=class {add(range){added.push(range);}};
+  win.lexiRangeWithin=()=>({getBoundingClientRect(){return {top:0,bottom:1};}});
+  win.lexiApplyUserHighlights([
+    {id:1,sentenceIndex:0,startOffset:0,endOffset:3,colorHex:'#ABCDEF'},
+    {id:2,sentenceIndex:0,startOffset:3,endOffset:5,colorHex:'#ABCDEF',style:'UNDERLINE'},
+    {id:3,sentenceIndex:0,startOffset:5,endOffset:6,colorHex:'#ABCDEF',style:'WAVY'},
+    {id:4,sentenceIndex:0,startOffset:6,endOffset:7,colorHex:'#ABCDEF',style:'STRIKE'},
+    {id:5,sentenceIndex:0,startOffset:7,endOffset:8,colorHex:'bad;evil{}',style:'bad'}
+  ]);
+  if(added.length===5 && win.CSS.highlights.size===5 && published.some(s=>s.includes('background-color: #ABCDEF')) &&
+    published.some(s=>s.includes('underline solid #ABCDEF')) && published.some(s=>s.includes('underline wavy #ABCDEF')) &&
+    published.some(s=>s.includes('line-through solid #ABCDEF')) && published.every(s=>!s.includes('evil')))
+    pass('annotation style groups preserve legacy fill and new per-note safe decorations');
+  else fail('annotation styles grouping or safe fallback',JSON.stringify(published));
+  delete win.CSS;
+  win.lexiApplyUserHighlights([{id:6,sentenceIndex:0,startOffset:0,endOffset:3,colorHex:'#ABCDEF',style:'UNDERLINE'}]);
+  if(span['data-lexi-annotation']==='UNDERLINE')pass('older WebView uses whole-sentence decoration fallback');
+  else fail('old WebView annotation fallback');
+}
+
+function checkTapZones(win) {
+  const samples=[[2,2,0],[150,2,1],[380,2,2],[2,300,3],[200,400,4],[380,400,5],[0,790,6],[200,790,7],[400,800,8]];
+  if(samples.every(([x,y,z])=>win.lexiReaderTapZone(x,y,400,800)===z) && win.lexiReaderTapZone(NaN,0,0,0)===4)
+    pass('nine tap zones correctly clamp edges and recover menu on invalid coordinates');
+  else fail('tap zone math');
+}
+function checkPublisherFonts() {
+  const asset=fs.readFileSync(path.join(root,'app/src/main/assets/reader-publisher-fonts.js'),'utf8');
+  checkParses('publisher-font mapping JS',asset);
+  function style(value,priority='') {
+    let v=value,p=priority, writes=0;
+    return {getPropertyValue:()=>v,getPropertyPriority:()=>p,setProperty:(name,newValue,newPriority)=>{v=newValue;p=newPriority;writes++;},
+      get value(){return v;},get priority(){return p;},get writes(){return writes;}};
+  }
+  const a=style('"Book Serif", serif','important'), b=style('Other, serif'), nested=style('"Book Serif"'), inline=style('"Book Serif",serif'), ignored=style('"Book Serif"'), descriptor=style('"Book Serif"');
+  const publisher={ownerNode:{id:'publisher'},cssRules:[{selectorText:'p',style:a},{selectorText:'h1',style:b},
+    {cssRules:[{selectorText:'.nested',style:nested}]},{style:descriptor}]};
+  const internal={ownerNode:{id:'lexi-theme-style'},cssRules:[{selectorText:'p',style:ignored}]};
+  const rootNode={querySelectorAll:()=>[{style:inline,closest:()=>null}]};
+  const win={document:{styleSheets:[publisher,internal],body:rootNode}};
+  win.window=win; vm.runInContext(asset,vm.createContext(win));
+  const map=[{family:'book serif',stack:'LexiSans, sans-serif'}];
+  win.lexiApplyPublisherFonts(map);
+  const first=a.value==='LexiSans, sans-serif'&&a.priority==='important'&&nested.value===a.value&&inline.value===a.value&&
+    b.value==='Other, serif'&&ignored.value==='"Book Serif"'&&descriptor.value==='"Book Serif"';
+  const writes=a.writes;
+  const second=win.lexiApplyPublisherFonts(map)===false&&a.writes===writes;
+  const clone=style('"Book Serif"');
+  win.lexiApplyPublisherFontsTo({style:clone,querySelectorAll:()=>[]});
+  win.lexiApplyPublisherFonts([]);
+  const restored=a.value==='"Book Serif", serif'&&a.priority==='important'&&inline.value==='"Book Serif",serif'&&nested.value==='"Book Serif"';
+  if(first&&second&&restored&&clone.value==='LexiSans, sans-serif')pass('publisher font mapping matches exact families, preserves priority and restores without extra writes');
+  else fail('publisher font mapping exact cascade, idempotence or restoration');
+}
+
 // -------------------------------------------------------------------- main
 
 try {
+  checkPublisherFonts();
+  const layoutSource=fs.readFileSync(path.join(root,'app/src/main/assets/paged-engine.js'),'utf8');
+  if(layoutSource.includes('prevPageW !== S.pageW || S.neighborLayoutDirty') &&
+     layoutSource.includes('global.lexiApplyReadingAidsTo(probe,global.__lexiReadingAids.bionic,global.__lexiReadingAids.firstWord)'))
+    pass('previous chapter measurement refreshes on typography changes even at same viewport width');
+  else fail('previous chapter layout parity');
   const injected = extractInjectedReaderJs();
   checkParses('injected reader JS', injected);
   const win = loadReader(injected);
@@ -917,6 +1132,10 @@ try {
   checkParses('paged-engine.js', read('app/src/main/assets/paged-engine.js'));
   const engine = read('app/src/main/assets/paged-engine.js');
   checkPagedTurnLifecycle(engine);
+  checkScrollTypographyAnchor();
+  checkReadingAids();
+  checkAnnotationStyles(injected);
+  checkTapZones(win);
   if (/global\.lexiPartitionRange/.test(engine)) {
     pass('paged engine uses the shared fragment partition');
   } else {

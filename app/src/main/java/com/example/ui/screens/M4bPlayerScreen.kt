@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.chromeSpace
+import com.example.ui.theme.chromeAppBarHeight
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -490,6 +493,7 @@ fun M4bPlayerScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = chromeAppBarHeight(),
                 modifier = Modifier.statusBarsPadding(),
                 navigationIcon = {
                     IconButton(
@@ -598,7 +602,7 @@ fun M4bPlayerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 14.dp, vertical = chromeSpace(5,10))
                 ) {
                     Slider(
                         value = displayChPosMs.toFloat().coerceIn(0f, chDurMs.toFloat()),
@@ -833,16 +837,16 @@ fun M4bPlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 24.dp, vertical = 18.dp),
+                        .padding(horizontal = 24.dp, vertical = chromeSpace(8,18)),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Top
                 ) {
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(chromeSpace(6,14)))
                     DynamicAudiobookCover(
                         coverPath = playerState.coverPath,
                         title = playerState.title
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(chromeSpace(8,18)))
                     Text(
                         text = playerState.title.ifBlank { "Loading..." },
                         style = MaterialTheme.typography.headlineSmall,
@@ -883,7 +887,7 @@ fun M4bPlayerScreen(
                     }
 
                     if (subtitleFallbackText.isNotBlank() || subtitleSentences.isNotEmpty()) {
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(chromeSpace(8,16)))
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),

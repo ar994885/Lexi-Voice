@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import com.example.ui.theme.chromeSpace
+
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -440,7 +442,7 @@ fun TtsControlsModalSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = chromeSpace(12,20))
                 .padding(bottom = 28.dp)
         ) {
             Text(
@@ -448,7 +450,7 @@ fun TtsControlsModalSheet(
                 style = MaterialTheme.typography.titleLarge
             )
             if (exportProgress.isRunning) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(chromeSpace(6,10)))
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer
@@ -475,7 +477,7 @@ fun TtsControlsModalSheet(
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(chromeSpace(8,14)))
 
             // Transport row
             Row(
@@ -512,9 +514,9 @@ fun TtsControlsModalSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(chromeSpace(8,14)))
             HorizontalDivider()
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(chromeSpace(8,14)))
 
             // Speech Rate
             Row(
@@ -564,9 +566,9 @@ fun TtsControlsModalSheet(
                 modifier = Modifier.testTag("tts_pitch_slider")
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(chromeSpace(6,10)))
             HorizontalDivider()
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(chromeSpace(6,12)))
 
             // Step 1 -> Step 2 -> Step 3: Engine -> Language -> Voice Hierarchy
             Text("1. Speech Engine", style = MaterialTheme.typography.titleSmall)
@@ -596,7 +598,7 @@ fun TtsControlsModalSheet(
                 Text(selectedEngineLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(chromeSpace(6,10)))
             Text("2. Language / Locale", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             val selectedLangLabel = ttsState.availableLanguages
@@ -614,7 +616,7 @@ fun TtsControlsModalSheet(
                 Text(selectedLangLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(chromeSpace(6,10)))
             Text("3. Voice (${filteredVoices.size} in selected language)", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             val voiceDisplay = filteredVoices
@@ -631,9 +633,9 @@ fun TtsControlsModalSheet(
                 Text(voiceDisplay, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(chromeSpace(8,14)))
             HorizontalDivider()
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(chromeSpace(8,14)))
 
             // Sleep Timer
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -722,9 +724,9 @@ fun TtsControlsModalSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(chromeSpace(8,14)))
             HorizontalDivider()
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(chromeSpace(8,14)))
 
             // Compact Floating Overlay Mode
             Text("Compact Floating Overlay", style = MaterialTheme.typography.titleSmall)

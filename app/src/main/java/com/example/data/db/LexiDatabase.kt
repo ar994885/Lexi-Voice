@@ -27,9 +27,10 @@ class LexiTypeConverters {
         BookmarkEntity::class,
         ShelfEntity::class,
         BookCharacterEntity::class,
-        ChapterSpeakerScriptEntity::class
+        ChapterSpeakerScriptEntity::class,
+        ReaderBookProfile::class
     ],
-    version = 14,
+    version = 16,
     exportSchema = false
 )
 @TypeConverters(LexiTypeConverters::class)
@@ -41,6 +42,7 @@ abstract class LexiDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun shelfDao(): ShelfDao
     abstract fun characterVoiceDao(): CharacterVoiceDao
+    abstract fun readerBookProfileDao(): ReaderBookProfileDao
 
     companion object {
         @Volatile
@@ -258,6 +260,25 @@ abstract class LexiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // No replacement table and no backfill: existing bookmark rows, notes,
+                // image bytes and offsets stay exactly as before, with the old fill.
+                db.execSQL("ALTER TABLE `bookmarks` ADD COLUMN `highlightStyle` TEXT NOT NULL DEFAULT 'FILL'")
+            }
+        }
+
+        val MIGRATION_15_16 = object : Migration(15,16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Add an independent table only. No existing book, audio, cast, rule or
+                // bookmark table is rebuilt, and no historical reading time is invented.
+                db.execSQL("""CREATE TABLE IF NOT EXISTS `reader_book_profiles` (
+                    `bookId` INTEGER NOT NULL PRIMARY KEY, `favorite` INTEGER NOT NULL,
+                    `rating` INTEGER NOT NULL, `category` TEXT NOT NULL,
+                    `series` TEXT NOT NULL, `tags` TEXT NOT NULL, `readingMillis` INTEGER NOT NULL)""")
+            }
+        }
+
         fun getInstance(context: Context): LexiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -269,7 +290,7 @@ abstract class LexiDatabase : RoomDatabase() {
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
                         MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16
                     )
                     .build()
                     .also { INSTANCE = it }

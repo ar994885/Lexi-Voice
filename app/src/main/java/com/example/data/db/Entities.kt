@@ -1,5 +1,6 @@
 package com.example.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -128,7 +129,9 @@ data class BookmarkEntity(
     /** Base64 JPEG, downscaled, or empty. Kept small enough for the backup JSON. */
     val noteImage: String = "",
     /** Highlight every occurrence of the selected word in this book, not just this one. */
-    val highlightAll: Boolean = false
+    val highlightAll: Boolean = false,
+    /** Additive: legacy highlights retain solid fill. */
+    @ColumnInfo(defaultValue = "'FILL'") val highlightStyle: String = "FILL"
 )
 
 @Entity(tableName = "shelves")
@@ -165,15 +168,15 @@ data class PronunciationRuleEntity(
     val applyToReaderText: Boolean = false,
     /** TTS = pronunciation rule. TERM = edited term shown in the reader and exported. */
     val kind: String = "TTS",
-    /** WORD = only the anchored occurrence. BOOK = every occurrence in this book. */
+    /** WORD = legacy sentence anchor; RANGE = exact source paragraph range; PARAGRAPH = full source paragraph; BOOK = every occurrence. */
     val termScope: String = "BOOK",
-    /** Anchor for a WORD-scoped term: the sentence it was selected in, and the range. */
+    /** WORD uses sentence offsets; RANGE uses normalized original paragraph offsets. */
     val sentenceIndex: Int = 0,
     val startOffset: Int = 0,
     val endOffset: Int = 0,
     /** Zip path of the chapter this term is anchored in; empty for whole-book terms. */
     val chapterKey: String = "",
-    /** How many occurrences of the original text precede the anchor in that chapter. */
+    /** WORD uses the occurrence index; RANGE and PARAGRAPH use the original XHTML paragraph ordinal. */
     val occurrenceIndex: Int = 0
 )
 

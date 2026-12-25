@@ -70,6 +70,9 @@ import com.example.data.db.BookmarkEntity
 import com.example.data.prefs.ReaderFontFamily
 import com.example.data.prefs.ReaderMode
 import com.example.data.prefs.ReaderSettings
+import com.example.data.prefs.typographyDiffersFrom
+import com.example.data.prefs.ReaderAutoScrollIntegrator
+import androidx.compose.runtime.withFrameNanos
 import com.example.data.prefs.ReaderTextAlign
 import com.example.epub.EpubParser
 import com.example.ui.theme.ReaderThemeMode
@@ -101,6 +104,9 @@ data class TextSelectionRectInfo(
     val endOffset: Int = -1,
     /** Occurrences of the selected text before it in this chapter, for anchoring. */
     val occurrenceIndex: Int = 0,
+    val paragraphText:String = "",
+    val paragraphStart:Int = -1,
+    val paragraphEnd:Int = -1,
     val topCssPx: Float = 0f,
     val bottomCssPx: Float = 0f,
     val leftCssPx: Float = 0f,
@@ -150,7 +156,33 @@ private class LexiBookWebView(context: Context) : WebView(context) {
     /** The same position as a 0..1 fraction of the chapter, for the mode switch. */
     var onScrollFractionChanged: ((Float) -> Unit)? = null
     /** Fired once per gesture when the reader drags the page, so follow can yield (15.2). */
+    var onScreenfulsChanged: ((Int,Int) -> Unit)? = null
+        set(value) {
+            field = value
+            lastScreenfuls = null
+        }
+    private var lastScreenfuls: Pair<Int,Int>? = null
+    private var lastScreenfulsToken = 0L
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val callback = onScreenfulsChanged ?: return
+        val token = chapterLoadToken
+        if (isPagedMode || token == 0L || token != initializedChapterToken || isDestroyedOrDead) return
+        val measured = com.example.data.prefs.readerScreenfuls(
+            scrollY, computeVerticalScrollExtent(), computeVerticalScrollRange()) ?: return
+        if (lastScreenfulsToken == token && measured == lastScreenfuls) return
+        lastScreenfuls = measured
+        lastScreenfulsToken = token
+        post {
+            if (!isDestroyedOrDead && chapterLoadToken == token && initializedChapterToken == token &&
+                onScreenfulsChanged === callback) callback(measured.first, measured.second)
+        }
+    }
     var onUserScrollStarted: (() -> Unit)? = null
+    var onAutoScrollTouch: (() -> Unit)? = null
+    var gestureControls: ReaderGestureControls? = null
+    private val readerGestureHandler = ReaderGestureHandler()
     private var userScrollReported = false
     var onFlipPageRequested: ((Int) -> Unit)? = null
     var onCenterTapped: (() -> Unit)? = null
@@ -311,6 +343,18 @@ private class LexiBookWebView(context: Context) : WebView(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) onAutoScrollTouch?.invoke()
+        if (readerGestureHandler.handle(this,event,gestureControls,activeActionMode!=null || hasActiveJsSelection) {
+                // The original scroll gesture must receive CANCEL before a new
+                // edge/pinch gesture takes ownership of the same pointer stream.
+                val cancel = MotionEvent.obtain(event).apply { action=MotionEvent.ACTION_CANCEL }
+                super.onTouchEvent(cancel)
+                cancel.recycle()
+                isHorizontalSwipe=false
+                activePull=ChapterPullDirection.NONE
+                currentProgress=0f
+                onPullStateChanged?.invoke(ChapterPullDirection.NONE,0f)
+            }) return true
         // When text selection or handles are active, never intercept drags/swipes so handles track smoothly
         if (activeActionMode != null || hasActiveJsSelection) {
             isHorizontalSwipe = false
@@ -471,6 +515,8 @@ private fun destroyWebViewSafely(wv: LexiBookWebView) {
     wv.onFlipPageRequested = null
     wv.onCenterTapped = null
     wv.onUserScrollStarted = null
+    wv.onAutoScrollTouch = null
+    wv.gestureControls = null
     if (wv.isDestroyedOrDead) {
         runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
         return
@@ -515,6 +561,7 @@ private class LexiWebJsBridge(
     private val onPageStateChangedCallback: (Int, Int) -> Unit,
     private val onPageBoundaryReachedCallback: (Int) -> Unit,
     private val onCenterTappedCallback: () -> Unit,
+    private val onReaderTapZoneCallback: (Int) -> Unit,
     private val onExternalLinkClickedCallback: (String) -> Unit,
     private val onInternalLinkClickedCallback: (String) -> Unit,
     private val onHighlightTappedCallback: (Long) -> Unit
@@ -563,6 +610,9 @@ private class LexiWebJsBridge(
                     startOffset = obj.optInt("startOffset", -1),
                     endOffset = obj.optInt("endOffset", -1),
                     occurrenceIndex = obj.optInt("occurrenceIndex", 0),
+                    paragraphText=obj.optString("paragraphText",""),
+                    paragraphStart=obj.optInt("paragraphStart",-1),
+                    paragraphEnd=obj.optInt("paragraphEnd",-1),
                     topCssPx = obj.optDouble("top", 0.0).toFloat(),
                     bottomCssPx = obj.optDouble("bottom", 0.0).toFloat(),
                     leftCssPx = obj.optDouble("left", 0.0).toFloat(),
@@ -599,6 +649,10 @@ private class LexiWebJsBridge(
     fun onCenterTapped() {
         if (!isAliveProvider()) return
         onCenterTappedCallback()
+    }
+    @JavascriptInterface
+    fun onReaderTapZone(zone: Int) {
+        if (isAliveProvider() && zone in 0..8) onReaderTapZoneCallback(zone)
     }
     @JavascriptInterface
     fun onExternalLinkClicked(url: String) {
@@ -665,6 +719,12 @@ fun EpubWebView(
     /** Phase 15.2: dim everything but the spoken sentence's paragraph. */
     focusMode: Boolean = false,
     onUserScrollStarted: () -> Unit = {},
+    autoScrollEnabled: Boolean = false,
+    autoScrollSpeed: Int = 4,
+    onAutoScrollStopped: () -> Unit = {},
+    gestureControls: ReaderGestureControls? = null,
+    onTapZone: ((Int)->Unit)? = null,
+    onPageTurnHaptic: () -> Unit = {},
     targetPageTrigger: Pair<Int, Long>? = null,
     pageFlipTrigger: Pair<Int, Long>? = null,
     webActionTrigger: Pair<String, Long>? = null,
@@ -681,9 +741,12 @@ fun EpubWebView(
      * word paint behaves exactly as before.
      */
     wordPaint: com.example.tts.WordPaintFrame? = null,
+    onScreenfulsChanged: ((Int,Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
+    val publisherFontScript = remember(context) { context.assets.open("reader-publisher-fonts.js").bufferedReader().use { it.readText() } }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -704,6 +767,7 @@ fun EpubWebView(
     val latestAnchoredTerms by rememberUpdatedState(anchoredTerms)
     val latestOnPullNext by rememberUpdatedState(onPullNextChapter)
     val latestOnEndOfBook by rememberUpdatedState(onEndOfBookReached)
+    val latestScreenfuls by rememberUpdatedState(onScreenfulsChanged)
     val latestOnScroll by rememberUpdatedState(onScrollChanged)
     val latestOnScrollFraction by rememberUpdatedState(onScrollFractionChanged)
     val latestOnTextSelected by rememberUpdatedState(onTextSelectedWithSentence)
@@ -720,6 +784,10 @@ fun EpubWebView(
     val latestInitialAnchor by rememberUpdatedState(initialAnchorOnLoad)
     val latestInitialScrollY by rememberUpdatedState(initialScrollY)
     val latestOnUserScrollStarted by rememberUpdatedState(onUserScrollStarted)
+    val latestAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
+    val latestAutoScrollStopped by rememberUpdatedState(onAutoScrollStopped)
+    val latestTapZone by rememberUpdatedState(onTapZone)
+    val latestPageTurnHaptic by rememberUpdatedState(onPageTurnHaptic)
     // One application per composition: a pull-to-turn, a chapter change or a reload must
     // not re-apply an offset that belongs to the chapter the user has already left.
     val initialScrollApplied = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -779,8 +847,8 @@ zipHolder?.close()
 zipHolder = null
 }
 }
-val contentKey = remember(fileKey, chapterPayload.chapterIndex, chapterPayload.htmlWithSentenceSpans, renderGeneration) {
-    "$fileKey#${chapterPayload.chapterIndex}#${chapterPayload.htmlWithSentenceSpans.length}#${chapterPayload.htmlWithSentenceSpans.hashCode()}#$renderGeneration"
+val contentKey = remember(fileKey, chapterPayload.chapterIndex, chapterPayload.htmlWithSentenceSpans, renderGeneration, anchoredTerms) {
+    "$fileKey#${chapterPayload.chapterIndex}#${chapterPayload.htmlWithSentenceSpans.length}#${chapterPayload.htmlWithSentenceSpans.hashCode()}#$renderGeneration#${anchoredTerms.hashCode()}"
 }
 val latestContentKey by rememberUpdatedState(contentKey)
 fun isRequested(wv: LexiBookWebView): Boolean =
@@ -788,18 +856,62 @@ fun isRequested(wv: LexiBookWebView): Boolean =
 fun isDisplayed(wv: LexiBookWebView): Boolean =
     isRequested(wv) && wv.chapterLoadToken != 0L && wv.initializedChapterToken == wv.chapterLoadToken
 
+// Frame-clock native scroll only while this exact chapter is displayed. The
+// loop is cancelled by lifecycle, token change, settings or user touch.
+LaunchedEffect(autoScrollEnabled, autoScrollSpeed, pageLoadedKey, isLifecycleResumed) {
+    val wv = webViewRef ?: return@LaunchedEffect
+    if (!autoScrollEnabled || !isLifecycleResumed || !isDisplayed(wv) || IN_WEBVIEW_PAGING_ENABLED) return@LaunchedEffect
+    val integrator = ReaderAutoScrollIntegrator(autoScrollSpeed, wv.resources.displayMetrics.density)
+    var lastReport = 0L
+    var lastPosition = wv.scrollY
+    try {
+        while (latestAutoScrollEnabled && isDisplayed(wv)) {
+            val now = withFrameNanos { it }
+            if (!latestAutoScrollEnabled || !isDisplayed(wv)) break
+            if (wv.hasActiveJsSelection || !wv.canScrollVertically(1)) {
+                latestAutoScrollStopped()
+                break
+            }
+            val step = integrator.frame(now)
+            if (step > 0) wv.scrollBy(0,step)
+            // Tiny per-frame deltas do not pass the normal >24px scroll filter.
+            // Report actual cumulative position at a bounded rate, never per frame.
+            if (now-lastReport >= 250_000_000L && lastPosition != wv.scrollY) {
+                lastReport=now
+                lastPosition=wv.scrollY
+                latestOnScroll(lastPosition)
+                latestOnScrollFraction(wv.currentScrollFraction())
+            }
+        }
+    } finally {
+        if (isDisplayed(wv) && !wv.isDestroyedOrDead && lastPosition != wv.scrollY) {
+            latestOnScroll(wv.scrollY)
+            latestOnScrollFraction(wv.currentScrollFraction())
+        }
+    }
+}
+LaunchedEffect(onTapZone != null, pageLoadedKey, isLifecycleResumed) {
+    val wv=webViewRef ?: return@LaunchedEffect
+    if(isLifecycleResumed && isDisplayed(wv)) wv.evaluateJavascript("window.__lexiCustomTapZones = ${onTapZone != null};",null)
+}
 LaunchedEffect(readerSettings, forceScrollMode, contentKey, pageLoadedKey, isLifecycleResumed) {
 val wv = webViewRef ?: return@LaunchedEffect
 if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead &&
     (wv.appliedReaderSettings != readerSettings || wv.appliedForceScroll != forceScrollMode)) {
 runCatching {
+val previousSettings = wv.appliedReaderSettings
+val preserveAnchor = previousSettings != null && readerSettings.typographyDiffersFrom(previousSettings) && !IN_WEBVIEW_PAGING_ENABLED
 wv.appliedReaderSettings = readerSettings
 wv.appliedForceScroll = forceScrollMode
-wv.evaluateJavascript(buildFontFaceInjectionScript(readerSettings.customFontName), null)
-wv.evaluateJavascript(buildThemeInjectionScript(readerSettings, forceScrollMode), null)
-wv.evaluateJavascript(buildUserCustomCssScript(readerSettings.customCss), null)
+val fonts = buildFontFaceInjectionScript(readerSettings.customFontName, readerSettings.typography.roleFonts, readerSettings.publisherFonts)
+val theme = buildThemeInjectionScript(readerSettings, forceScrollMode)
+val custom = buildUserCustomCssScript(readerSettings.customCss)
 val pagedFlag = if (IN_WEBVIEW_PAGING_ENABLED) "true" else "false"
-wv.evaluateJavascript("window.__lexiPagedMode = $pagedFlag; window.lexiRecalcPagination && window.lexiRecalcPagination();", null)
+val aidsChanged = previousSettings == null || previousSettings.focus.documentOnly() != readerSettings.focus.documentOnly()
+val aids = if (aidsChanged) buildReadingAidsInjectionScript(readerSettings) + "; " + buildHighlightsInjectionScript(latestHighlights) +
+    "; window.lexiRepaintWordHighlight && window.lexiRepaintWordHighlight();" else ""
+val update = "$fonts; $theme; $custom; $aids; window.__lexiPagedMode = $pagedFlag; window.lexiRecalcPagination && window.lexiRecalcPagination();"
+wv.evaluateJavascript(if (preserveAnchor) buildScrollTypographyUpdateScript(update) else update, null)
 }
 }
 }
@@ -869,6 +981,7 @@ wv.evaluateJavascript("window.lexiGoToPage && window.lexiGoToPage(${trigger.firs
                     wv.evaluateJavascript("window.lexiFlipPage && window.lexiFlipPage(${trigger.first});", null)
                 } else {
                     val scrollDelta = (wv.height * 0.85f).toInt() * trigger.first
+                    if (wv.canScrollVertically(trigger.first)) latestPageTurnHaptic()
                     wv.evaluateJavascript("window.scrollBy({top: $scrollDelta, behavior: 'smooth'});", null)
                 }
             }
@@ -1025,6 +1138,9 @@ latestOnEndOfBook()
 onCenterTappedCallback = {
 post { if (isDisplayed(this@apply)) latestOnCenterTapped() }
 },
+onReaderTapZoneCallback = { zone ->
+post { if (isDisplayed(this@apply)) latestTapZone?.invoke(zone) }
+},
 onExternalLinkClickedCallback = { url ->
 post { if (isDisplayed(this@apply)) latestOnExternalLink(url) }
 },
@@ -1091,6 +1207,7 @@ if ((view as? LexiBookWebView)?.isDestroyedOrDead == true) return null
 val url = request?.url?.toString() ?: return null
 return runCatching {
 val corsHeaders = mapOf("Access-Control-Allow-Origin" to "*")
+ReaderBackgroundStore.intercept(ctx,url,latestSettings.themeDecor.customBackgroundId)?.let { return@runCatching it }
 if (url.startsWith("${EpubParser.ASSET_BASE_URL}__lexi_fonts/")) {
 val fileName = url.removePrefix("${EpubParser.ASSET_BASE_URL}__lexi_fonts/")
 val resId = when (fileName) {
@@ -1117,11 +1234,9 @@ fileName.removePrefix("custom/"),
 StandardCharsets.UTF_8.name()
 )
 val fontDir = File(ctx.filesDir, "custom_fonts")
-val target = fontDir.listFiles()?.firstOrNull {
-it.name == decoded || it.nameWithoutExtension == decoded
-}
+val target = com.example.data.prefs.ReaderFontFiles.find(fontDir,decoded)
 if (target != null && target.exists()) {
-val mime = if (target.extension.equals("otf", true)) "font/otf" else "font/ttf"
+val mime = com.example.data.prefs.ReaderFontFiles.mime(target)
 return@runCatching WebResourceResponse(
 mime,
 null,
@@ -1185,12 +1300,19 @@ val settingsNow = latestSettings
 val isPagedNow = IN_WEBVIEW_PAGING_ENABLED
 wv.appliedReaderSettings = settingsNow
 wv.appliedForceScroll = latestForceScroll
-wv.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName), null)
+wv.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName, settingsNow.typography.roleFonts, settingsNow.publisherFonts), null)
+wv.evaluateJavascript(publisherFontScript, null)
 wv.evaluateJavascript(buildThemeInjectionScript(settingsNow, latestForceScroll), null)
 wv.evaluateJavascript(buildUserCustomCssScript(settingsNow.customCss), null)
 wv.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
 // Apply text edits before measuring the final destination, not on a delayed timer.
 wv.evaluateJavascript("window.lexiApplyAnchoredTerms && window.lexiApplyAnchoredTerms($anchoredJson);", null)
+wv.evaluateJavascript(readingAidsScript, null)
+wv.evaluateJavascript("window.__lexiCustomTapZones = ${latestTapZone != null};",null)
+if (settingsNow.focus.bionic || settingsNow.focus.firstWord) {
+    wv.evaluateJavascript(buildReadingAidsInjectionScript(settingsNow), null)
+    wv.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
+}
 val initPage = latestInitialPage
 val initAnchor = latestInitialAnchor
 val activeIdx = latestActiveSentence
@@ -1252,6 +1374,9 @@ wv.chapterLoadToken = token
 wv.onUserScrollStarted = {
     if (isDisplayed(wv)) latestOnUserScrollStarted()
 }
+wv.onAutoScrollTouch = {
+    if (isDisplayed(wv) && latestAutoScrollEnabled) latestAutoScrollStopped()
+}
 Log.d("LexiReaderRender", "scroll load chapter=${chapterPayload.chapterIndex} token=$token")
 wv.loadDataWithBaseURL(
 chapterPayload.baseUrl,
@@ -1262,9 +1387,20 @@ null
 )
 }
 webViewRef?.takeIf { !it.isDestroyedOrDead }?.let { wv ->
+    val enabled = onScreenfulsChanged != null
+    if (enabled && wv.onScreenfulsChanged == null) {
+        wv.onScreenfulsChanged = { page, count -> if (isDisplayed(wv)) latestScreenfuls?.invoke(page,count) }
+        wv.invalidate()
+    } else if (!enabled) {
+        wv.onScreenfulsChanged = null
+    }
     wv.hasPrevChapter = hasPrevChapter
     wv.hasNextChapter = hasNextChapter
     wv.isPagedMode = effectivePagedMode
+    wv.gestureControls = gestureControls?.let { controls ->
+        controls.copy(onPreview={value->if(isDisplayed(wv))controls.onPreview(value)},
+            onFinished={value->if(isDisplayed(wv))controls.onFinished(value)})
+    }
     wv.setBackgroundColor(effectiveBgColor.toArgb())
 }
 },
@@ -1292,6 +1428,9 @@ internal fun escapeForJsSingleQuotedString(raw: String): String {
         .replace("\n", " ")
 }
 
+internal fun buildReadingAidsInjectionScript(settings: ReaderSettings): String =
+    "window.lexiApplyReadingAids && window.lexiApplyReadingAids(${settings.focus.bionic},${settings.focus.firstWord});"
+
 internal fun buildHighlightsInjectionScript(highlights: List<BookmarkEntity>): String {
     val arr = JSONArray()
     highlights.filter { it.type == "HIGHLIGHT" }.forEach { hl ->
@@ -1303,14 +1442,16 @@ internal fun buildHighlightsInjectionScript(highlights: List<BookmarkEntity>): S
                 put("endOffset", hl.endOffset)
                 put("word", hl.selectedText)
                 put("highlightAll", hl.highlightAll)
-                put("colorHex", hl.colorHex)
+                put("colorHex", com.example.data.prefs.readerColorHex(hl.colorHex) ?: "#FFEB3B")
+                put("style", com.example.data.prefs.ReaderAnnotationStyle.fromStored(hl.highlightStyle).name)
             }
         )
     }
     return "window.lexiApplyUserHighlights && window.lexiApplyUserHighlights($arr);"
 }
 
-internal fun buildFontFaceInjectionScript(customFontName: String = ""): String {
+internal fun buildFontFaceInjectionScript(customFontName: String = "", roleFonts: com.example.data.prefs.ReaderRoleFonts = com.example.data.prefs.ReaderRoleFonts(),
+    publisherFonts:com.example.data.prefs.ReaderPublisherFonts=com.example.data.prefs.ReaderPublisherFonts()): String {
     val customRule = if (customFontName.isNotBlank()) {
         val safeName = java.net.URLEncoder.encode(customFontName, StandardCharsets.UTF_8.name())
         """
@@ -1320,6 +1461,12 @@ internal fun buildFontFaceInjectionScript(customFontName: String = ""): String {
         }
         """.trimIndent()
     } else ""
+    val publisherAliases=publisherFonts.entries().mapIndexed{i,m->"LexiPublisherFont$i" to m.font}
+    val roleRules = (roleFonts.entries()+publisherAliases).mapNotNull { (alias, role) ->
+        val name = role.safeCustomName().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val encoded = java.net.URLEncoder.encode(name, StandardCharsets.UTF_8.name())
+        "@font-face {font-family:'$alias';src:url('${EpubParser.ASSET_BASE_URL}__lexi_fonts/custom/$encoded');}"
+    }.joinToString("\n")
     val fontCss = """
         @font-face {
             font-family: 'LexiLiterata';
@@ -1338,6 +1485,7 @@ internal fun buildFontFaceInjectionScript(customFontName: String = ""): String {
             src: url('${EpubParser.ASSET_BASE_URL}__lexi_fonts/atkinson_hyperlegible.ttf') format('truetype');
         }
         $customRule
+        $roleRules
     """.trimIndent()
     val escaped = escapeForJsSingleQuotedString(fontCss)
 
@@ -1351,10 +1499,49 @@ internal fun buildFontFaceInjectionScript(customFontName: String = ""): String {
             el.id = 'lexi-fonts-style';
             parent.appendChild(el);
           }
-          el.textContent = '$escaped';
+          if (el.textContent !== '$escaped') el.textContent = '$escaped';
         })();
     """.trimIndent()
 }
+
+/** Preserve the same visible sentence/character and its vertical offset while applying
+ * a deliberate style change. No delayed callback that can override later user navigation. */
+internal fun buildScrollTypographyUpdateScript(update: String): String = """
+    (function(){
+      var anchor = null, oldTop = 0, textRange = null;
+      try {
+        var selection = window.getSelection && window.getSelection();
+        if (!selection || selection.isCollapsed) {
+          var nodes = document.body ? document.body.querySelectorAll('.lexi-s[data-idx]') : [];
+          for (var i = 0; i < nodes.length && !anchor; i++) {
+            var rects = nodes[i].getClientRects();
+            for (var j = 0; j < rects.length; j++) {
+              var r = rects[j];
+              if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= r.left) continue;
+              anchor = nodes[i]; oldTop = r.top;
+              if (document.caretRangeFromPoint) {
+                var caret = document.caretRangeFromPoint(Math.max(1,r.left+2), Math.max(1,(r.top+r.bottom)/2));
+                if (caret && anchor.contains(caret.startContainer)) {
+                  textRange = caret.cloneRange();
+                  if (textRange.startContainer.nodeType === 3 && textRange.startOffset < textRange.startContainer.length)
+                    textRange.setEnd(textRange.startContainer,textRange.startOffset+1);
+                }
+              }
+              break;
+            }
+          }
+        }
+      } catch (e) {}
+      $update
+      try {
+        if (anchor && document.body.contains(anchor)) {
+          var next = textRange ? textRange.getBoundingClientRect() : anchor.getBoundingClientRect();
+          if (next && isFinite(next.top) && Math.abs(next.top-oldTop) >= 1)
+            window.scrollBy(0,next.top-oldTop);
+        }
+      } catch (e) {}
+    })();
+""".trimIndent()
 
 internal fun buildThemeInjectionScript(
     settings: ReaderSettings,
@@ -1397,13 +1584,21 @@ internal fun buildThemeInjectionScript(
     } else if (isDarkEffective) "#8CC4FF" else "#1D60A6"
     val borderHex = if (isDarkEffective) "#444C5C" else "#C8C2B8"
 
-    val fontSizePx = settings.fontSizeSp.toInt().coerceIn(12, 36)
+    val publisherTypography = settings.usePublisherStyling && settings.typography.publisherTypography
+    val layout = settings.typography.layout
+    val fontSizePx = layout.effectiveFont(settings.fontSizeSp,publisherTypography)
     val lineHeight = String.format(Locale.US, "%.2f", settings.lineSpacing.coerceIn(1.0f, 2.2f))
     val paraSpacing = String.format(Locale.US, "%.2fem", settings.paragraphSpacingEm.coerceIn(0f, 2.0f))
     val marginPx = settings.horizontalMarginDp.coerceIn(8, 48)
     val isPaged = IN_WEBVIEW_PAGING_ENABLED
-
-    val explicitFontStack: String? = when (settings.fontFamily) {
+    val margins = layout.margins(marginPx,isPaged)
+    val customMargins = layout.independentMargins || layout.scaleMargins
+    // Preserve the legacy stylesheet byte-for-byte for readers who haven't chosen
+    // advanced margins. Opt-in split margins belong to the body only, not twice.
+    val customScrollMarginCss = if (!isPaged && customMargins)
+        "html {padding:0!important;} html>body {padding:${margins.top}px ${margins.right}px ${margins.bottom}px ${margins.left}px!important;}" else ""
+    val rootTypography = if (publisherTypography) "" else "font-size: ${fontSizePx}px !important; line-height: $lineHeight !important;"
+    val explicitFontStack: String? = if (publisherTypography) null else when (settings.fontFamily) {
         ReaderFontFamily.ORIGINAL -> if (settings.usePublisherStyling) null else "LexiLiterata, Georgia, serif"
         ReaderFontFamily.SERIF -> "LexiLiterata, Georgia, serif"
         ReaderFontFamily.SANS_SERIF -> "LexiSans, sans-serif"
@@ -1412,10 +1607,12 @@ internal fun buildThemeInjectionScript(
         ReaderFontFamily.CUSTOM -> if (settings.customFontName.isNotBlank()) "'LexiUserCustom', sans-serif" else "sans-serif"
     }
 
-    val explicitAlign: String? = when (settings.textAlign) {
+    val explicitAlign: String? = if (publisherTypography) null else when (settings.textAlign) {
         ReaderTextAlign.PUBLISHER -> if (settings.usePublisherStyling) null else "left"
         ReaderTextAlign.LEFT -> "left"
         ReaderTextAlign.JUSTIFY -> "justify"
+        ReaderTextAlign.CENTER -> "center"
+        ReaderTextAlign.RIGHT -> "right"
     }
 
     val rootLayoutCss = if (isPaged) {
@@ -1436,8 +1633,7 @@ internal fun buildThemeInjectionScript(
         body {
             background-color: $bgHex !important;
             color: $textHex !important;
-            font-size: ${fontSizePx}px !important;
-            line-height: $lineHeight !important;
+            $rootTypography
             height: calc(100% - 24px) !important;
             width: auto !important;
             margin: 16px 0 !important;
@@ -1472,8 +1668,7 @@ internal fun buildThemeInjectionScript(
         html, body {
             background-color: $bgHex !important;
             color: $textHex !important;
-            font-size: ${fontSizePx}px !important;
-            line-height: $lineHeight !important;
+            $rootTypography
             margin: 0 !important;
             padding: 18px ${marginPx}px 64px ${marginPx}px !important;
             box-sizing: border-box !important;
@@ -1526,7 +1721,15 @@ internal fun buildThemeInjectionScript(
                     """.trimIndent()
                 )
             }
-            append(" body p, body li, body blockquote { line-height: $lineHeight !important; } ")
+            if (!publisherTypography) {
+                append(" body p, body li, body blockquote { line-height: $lineHeight !important; } ")
+                // Only new deliberate override selections take precedence over publisher
+                // paragraph sizes/margins; legacy readers retain their exact old look.
+                if (settings.typography.overrideTextSize || layout.scale() != 1f)
+                    append(" body p, body li, body blockquote { font-size: ${fontSizePx}px !important; } ")
+                if (settings.typography.overrideParagraphSpacing)
+                    append(" body p { margin-bottom: $paraSpacing !important; } ")
+            }
             if (explicitFontStack != null) {
                 append(" html, body, body p, body li, body div, body blockquote, body span, body h1, body h2, body h3, body h4, body h5, body h6 { font-family: $explicitFontStack !important; } ")
             }
@@ -1557,7 +1760,7 @@ internal fun buildThemeInjectionScript(
                 """.trimIndent()
             )
         }
-        if (settings.fontFamily == ReaderFontFamily.DYSLEXIA) {
+        if (!publisherTypography && settings.fontFamily == ReaderFontFamily.DYSLEXIA) {
             append(" body p, body li, body blockquote { letter-spacing: 0.03em !important; word-spacing: 0.08em !important; } ")
         }
     }
@@ -1602,7 +1805,27 @@ internal fun buildThemeInjectionScript(
         }
     """.trimIndent()
 
-    val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$typographyOverrideCss\n$commonCss")
+    val decor = settings.themeDecor
+    val decorCss = buildString {
+        if (decor.overridePublisherColors) {
+            append("body, main, article, section, body p, body li, body blockquote, body h1, body h2, body h3, body h4, body h5, body h6 { color:$textHex !important; background-color:transparent !important; }")
+            // Sentence highlight keeps its own foreground and background; links retain accent.
+            append("body .lexi-s:not(.lexi-active) {color:$textHex !important;}")
+        }
+        if (decor.transparentImages) append("body img,body svg,body figure {background-color:transparent !important;}")
+        if (decor.invertImagesInDark && isDarkEffective) append("body img,body svg {filter:invert(1) hue-rotate(180deg);}")
+        append(decor.textureCss(isDarkEffective, bgHex, "${EpubParser.ASSET_BASE_URL}__lexi_reader_background/"))
+    }
+    val annotationCss = ".lexi-s[data-lexi-annotation=UNDERLINE]{text-decoration:underline solid var(--lexi-user-annotation-color)!important;} .lexi-s[data-lexi-annotation=STRIKE]{text-decoration:line-through solid var(--lexi-user-annotation-color)!important;} .lexi-s[data-lexi-annotation=WAVY]{text-decoration:underline wavy var(--lexi-user-annotation-color)!important;}"
+    val aidsCss = "[data-lexi-reader-aid=bold] { font-weight:700!important; } [data-lexi-reader-aid=first] { background-color: rgba(220,170,60,0.16); border-radius:2px; }"
+    val namedFonts=org.json.JSONArray()
+    if(settings.usePublisherStyling && settings.fontFamily==ReaderFontFamily.ORIGINAL && !settings.typography.publisherTypography) {
+        settings.publisherFonts.entries().forEachIndexed{i,m->
+            val stack=m.font.cssStack("LexiPublisherFont$i") ?: return@forEachIndexed
+            namedFonts.put(org.json.JSONObject().put("family",com.example.data.prefs.publisherFamilyKey(m.family)).put("stack",stack))
+        }
+    }
+    val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$customScrollMarginCss\n$typographyOverrideCss\n$commonCss\n${settings.typography.copy(publisherTypography = publisherTypography).css()}\n$decorCss\n$aidsCss\n$annotationCss")
 
     return """
         (function(){
@@ -1614,7 +1837,8 @@ internal fun buildThemeInjectionScript(
             el.id = 'lexi-theme-style';
             parent.appendChild(el);
           }
-          el.textContent = '$fullCss';
+          if (el.textContent !== '$fullCss') el.textContent = '$fullCss';
+          if(window.lexiApplyPublisherFonts)window.lexiApplyPublisherFonts($namedFonts);
           var userEl = document.getElementById('lexi-user-css');
           if (userEl && userEl.parentNode === parent) {
             parent.appendChild(userEl);
@@ -1815,7 +2039,7 @@ internal fun buildUserCustomCssScript(customCss: String): String {
             el = document.createElement('style');
             el.id = 'lexi-user-css';
           }
-          el.textContent = '$escaped';
+          if (el.textContent !== '$escaped') el.textContent = '$escaped';
           parent.appendChild(el);
         })();
     """.trimIndent()

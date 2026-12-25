@@ -1,5 +1,7 @@
 package com.example.export
 
+import com.example.data.prefs.AppUiDensity
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -145,7 +147,9 @@ class ExportChaptersActivity : ComponentActivity() {
         val scratchpadText = intent.getStringExtra(EXTRA_SCRATCHPAD_TEXT)
 
         setContent {
-            LexiVoiceTheme {
+            val uiDensity by (application as LexiVoiceApplication).preferencesRepository.appUiDensity
+                .collectAsStateWithLifecycle(initialValue = AppUiDensity.COMPACT)
+            LexiVoiceTheme(uiDensity = uiDensity) {
                 // This is a separate Activity, so nothing mounted in the main NavHost can
                 // draw here — which used to make this the one screen with no way to pause
                 // playback (Phase 11A, bug 3). It hosts the same popup component, reading

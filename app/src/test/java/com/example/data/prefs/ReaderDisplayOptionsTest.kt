@@ -1,0 +1,58 @@
+package com.example.data.prefs
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ReaderDisplayOptionsTest {
+    @Test fun missingOrBrokenOptionsKeepOriginalAppearance() {
+        assertEquals(ReaderFooterSettings(), ReaderFooterSettings.decode(null))
+        assertEquals(ReaderFooterSettings(), ReaderFooterSettings.decode("not json"))
+        assertEquals(ReaderTypographySettings(), ReaderTypographySettings.decode(null))
+        assertEquals("", ReaderTypographySettings().css())
+    }
+    @Test fun footerRoundTripAndClamps() {
+        val full = ReaderFooterSettings(false,false,true,true,true,true,true,true,15,22)
+        assertEquals(full,ReaderFooterSettings.decode(full.encode()))
+        val invalid = ReaderFooterSettings.decode("""{"fontSize":100,"margin":-9}""")
+        assertEquals(16,invalid.fontSize)
+        assertEquals(4,invalid.margin)
+    }
+    @Test fun typographyRoundTrips() {
+        val type=ReaderTypographySettings(.03f,.09f,2f,700,true,true,true,true,true,true, overrideTextSize=true, overrideParagraphSpacing=true)
+        assertEquals(type,ReaderTypographySettings.decode(type.encode()))
+        val css=type.css()
+        assertTrue(css.contains("letter-spacing:0.030em"))
+        assertTrue(css.contains("word-spacing:0.090em"))
+        assertTrue(css.contains("text-indent:2.000em"))
+        assertTrue(css.contains("hyphens:auto"))
+        assertTrue(css.contains("body p:empty"))
+        assertFalse(css.contains("lexi-s"))
+    }
+    @Test fun publisherDefaultSuppressesAdvancedOverridesWithoutDeletingThem() {
+        val type=ReaderTypographySettings(letterSpacing=.07f,weight=700,dropCap=true,publisherTypography=true)
+        assertEquals("",type.css())
+        assertEquals(type,ReaderTypographySettings.decode(type.encode()))
+        assertTrue(type.copy(publisherTypography=false).css().contains("first-letter"))
+    }
+    @Test fun invalidValuesAreBoundedAndFinite() {
+        val css=ReaderTypographySettings(Float.NaN,99f,-1f,999).css()
+        assertFalse(css.contains("NaN"))
+        assertTrue(css.contains("word-spacing:0.300em"))
+        assertFalse(css.contains("text-indent"))
+        assertFalse(css.contains("font-weight"))
+    }
+    @Test fun chapterProgressIsBounded() {
+        assertEquals(0,readerBookPercent(0,0,1f))
+        assertEquals(0,readerBookPercent(0,100,Float.NaN))
+        assertEquals(50,readerBookPercent(49,100,1f))
+        assertEquals(100,readerBookPercent(99,100,1f))
+    }
+    @Test fun scrollScreenfulsHandleShortAndPartialLastPage() {
+        assertNull(readerScreenfuls(0,0,100))
+        assertEquals(0 to 1,readerScreenfuls(0,100,90))
+        assertEquals(0 to 3,readerScreenfuls(0,100,250))
+        assertEquals(1 to 3,readerScreenfuls(100,100,250))
+        assertEquals(2 to 3,readerScreenfuls(150,100,250))
+        assertEquals(0 to Int.MAX_VALUE,readerScreenfuls(0,1,Int.MAX_VALUE))
+    }
+}

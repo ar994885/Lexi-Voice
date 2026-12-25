@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import com.example.data.prefs.AppUiDensity
+import com.example.ui.theme.LocalAppUiDensity
+import com.example.ui.theme.chromeSpace
+import com.example.ui.theme.chromeAppBarHeight
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -91,6 +96,7 @@ fun LexiScreenScaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = chromeAppBarHeight(),
                 title = {
                     Text(
                         text = title,
@@ -150,7 +156,7 @@ fun LexiCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp), content = content)
+        Column(modifier = Modifier.padding(chromeSpace(10,16)), content = content)
     }
 }
 
@@ -422,13 +428,14 @@ fun LexiBookCard(
                     .fillMaxWidth()
                     .aspectRatio(0.72f)
             )
-            Column(modifier = Modifier.padding(if (compact) 8.dp else 12.dp)) {
+            Column(modifier = Modifier.padding(if (compact) chromeSpace(6,8) else chromeSpace(8,12))) {
                 Text(
                     text = title,
                     style = if (compact) {
                         MaterialTheme.typography.labelMedium
                     } else {
-                        MaterialTheme.typography.bodyLarge
+                        if (LocalAppUiDensity.current == AppUiDensity.COMPACT) MaterialTheme.typography.bodyMedium
+                        else MaterialTheme.typography.bodyLarge
                     },
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = if (compact) 1 else 2,
@@ -444,7 +451,7 @@ fun LexiBookCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(chromeSpace(4,8)))
                 BookProgressLine(
                     progressPercent = progressPercent,
                     isFinished = isFinished,
@@ -481,16 +488,16 @@ fun LexiBookRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(chromeSpace(8,12)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             cover(
                 Modifier
-                    .width(56.dp)
-                    .height(80.dp)
+                    .width(chromeSpace(44,56))
+                    .height(chromeSpace(62,80))
                     .clip(RoundedCornerShape(8.dp))
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(chromeSpace(8,12)))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -507,7 +514,7 @@ fun LexiBookRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(chromeSpace(4,8)))
                 BookProgressLine(
                     progressPercent = progressPercent,
                     isFinished = isFinished,
@@ -581,11 +588,12 @@ fun LexiSettingRow(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = chromeSpace(12,16), vertical = chromeSpace(6,12))
     ) {
         if (leading != null) {
             leading()
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(chromeSpace(8,12)))
         } else if (icon != null) {
             Icon(
                 imageVector = icon,
@@ -593,7 +601,7 @@ fun LexiSettingRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp)
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(chromeSpace(8,12)))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(

@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import com.example.data.prefs.libraryTexture
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +54,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val libraryRepo = app.libraryRepository
     private val prefsRepo = app.preferencesRepository
     private val shelfDao = app.database.shelfDao()
+    private val readerProfileDao = app.database.readerBookProfileDao()
+    fun observeReaderBookProfile(bookId:Long) = readerProfileDao.observe(bookId)
+    fun setReaderFavorite(bookId:Long, favorite:Boolean) { viewModelScope.launch(Dispatchers.IO) { readerProfileDao.setFavorite(bookId,favorite) } }
+    fun setReaderRating(bookId:Long, rating:Int) { viewModelScope.launch(Dispatchers.IO) { readerProfileDao.setRating(bookId,rating) } }
+    fun setReaderOrganization(bookId:Long,category:String,series:String,tags:String) {
+        viewModelScope.launch(Dispatchers.IO) { readerProfileDao.setOrganization(bookId,category,series,tags) }
+    }
+    private val _favoritesOnly=MutableStateFlow(false)
+    val favoritesOnly:StateFlow<Boolean> = _favoritesOnly
+    fun setFavoritesOnly(value:Boolean){_favoritesOnly.value=value}
 
     /**
      * Starts the whole-book character scan for one book, from the Library long-press menu.
@@ -94,6 +106,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     val gridColumns: StateFlow<Int> = prefsRepo.libraryGridColumns
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 3)
+
+    val libraryTexture = prefsRepo.readerSettings.map{it.themeDecor.libraryTexture()}.distinctUntilChanged()
+        .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),com.example.data.prefs.ReaderLibraryTexture())
 
     val showLibraryFolders: StateFlow<Boolean> = prefsRepo.readerSettings
         .map { it.showLibraryFolders }
@@ -156,7 +171,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             showHidden = criteria.showHidden,
             sortOption = criteria.sort
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.combine(_favoritesOnly.flatMapLatest { only ->
+        if (only) readerProfileDao.favoriteIds().map { it.toSet() as Set<Long>? }.distinctUntilChanged()
+        else kotlinx.coroutines.flow.flowOf<Set<Long>?>(null)
+    }) { books, favorites -> if(favorites==null)books else books.filter { it.id in favorites } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         viewModelScope.launch {
@@ -272,6 +291,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     rule.bookId?.let { id -> bookIds.contains(id) } == true
             }
             .forEach { rule -> rulesRepo.deleteRule(rule.id) }
+        bookIds.toList().chunked(500).forEach { readerProfileDao.deleteProfiles(it) }
     }
 
     /** S4 needs the counts the Book screen shows, from queries that already exist. */
@@ -282,6 +302,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun observeRuleCounts(bookId: Long): Flow<Pair<Int, Int>> =
         app.pronunciationRepository.observeRulesForBook(bookId).map { rules ->
             rules.size to rules.count { it.scope == PronunciationScope.BOOK }
+        }
+
+    fun observePronunciationCounts(bookId:Long):Flow<Pair<Int,Int>> =
+        app.pronunciationRepository.observeRulesForBook(bookId).map{rules->
+            val spoken=rules.filter{it.kind!="TERM"&&it.applyToAudio}
+            spoken.size to spoken.count{it.scope==PronunciationScope.BOOK}
         }
 
     fun scanDeviceForEpubs() {

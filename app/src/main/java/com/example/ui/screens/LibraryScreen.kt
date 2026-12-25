@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.chromeSpace
+import com.example.ui.theme.chromeAppBarHeight
+
 import android.content.Intent
 import android.widget.Toast
 import android.net.Uri
@@ -118,6 +121,7 @@ import com.example.data.db.BookEntity
 import com.example.data.db.LibrarySortOption
 import com.example.data.db.ShelfEntity
 import com.example.ui.LibraryViewModel
+import com.example.ui.components.readerLibraryBackdrop
 import com.example.ui.components.LexiBookCard
 import com.example.ui.components.LexiBookRow
 import com.example.ui.components.LexiChip
@@ -169,10 +173,12 @@ fun LibraryScreen(
     val progressFilter by viewModel.progressFilter.collectAsStateWithLifecycle()
     val languageFilter by viewModel.languageFilter.collectAsStateWithLifecycle()
     val showHidden by viewModel.showHidden.collectAsStateWithLifecycle()
+    val favoritesOnly by viewModel.favoritesOnly.collectAsStateWithLifecycle()
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val isGridView by viewModel.isGridView.collectAsStateWithLifecycle()
     val gridColumns by viewModel.gridColumns.collectAsStateWithLifecycle()
     val showLibraryFolders by viewModel.showLibraryFolders.collectAsStateWithLifecycle()
+    val libraryTexture by viewModel.libraryTexture.collectAsStateWithLifecycle()
     val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
 
     var showSearch by remember { mutableStateOf(false) }
@@ -200,6 +206,7 @@ fun LibraryScreen(
     var draftFolder by remember { mutableStateOf<String?>(null) }
     var draftLanguage by remember { mutableStateOf<String?>(null) }
     var draftShowHidden by remember { mutableStateOf(false) }
+    var draftFavoritesOnly by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -246,14 +253,15 @@ fun LibraryScreen(
         selectedShelfId == null &&
         progressFilter == null &&
         languageFilter == null &&
-        !showHidden
+        !showHidden && !favoritesOnly
 
     val activeFilterCount = listOfNotNull(
         progressFilter,
         selectedShelfId,
         selectedFolder,
         languageFilter,
-        true.takeIf { showHidden }
+        true.takeIf { showHidden },
+        true.takeIf { favoritesOnly }
     ).size
 
     fun openFilters() {
@@ -262,6 +270,7 @@ fun LibraryScreen(
         draftFolder = selectedFolder
         draftLanguage = languageFilter
         draftShowHidden = showHidden
+        draftFavoritesOnly = favoritesOnly
         showFilterSheet = true
     }
 
@@ -271,6 +280,7 @@ fun LibraryScreen(
         viewModel.setFolderFilter(draftFolder)
         viewModel.setLanguageFilter(draftLanguage)
         viewModel.setShowHidden(draftShowHidden)
+        viewModel.setFavoritesOnly(draftFavoritesOnly)
         showFilterSheet = false
     }
 
@@ -281,14 +291,17 @@ fun LibraryScreen(
         viewModel.setFolderFilter(null)
         viewModel.setLanguageFilter(null)
         viewModel.setShowHidden(false)
+        viewModel.setFavoritesOnly(false)
     }
 
     Scaffold(
-        modifier = modifier,
+        modifier = modifier.readerLibraryBackdrop(libraryTexture),
+        containerColor = if(libraryTexture.enabled) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             TopAppBar(
+                expandedHeight = chromeAppBarHeight(),
                 title = {
                     Text(
                         text = stringResource(R.string.library_title),
@@ -574,6 +587,8 @@ fun LibraryScreen(
                     folderName = folders.firstOrNull { it.uriOrPath == selectedFolder }?.displayName,
                     languageFilter = languageFilter,
                     showHidden = showHidden,
+                    favoritesOnly = favoritesOnly,
+                    onClearFavorites = { viewModel.setFavoritesOnly(false) },
                     searchQuery = searchQuery,
                     onClearProgress = { viewModel.setProgressFilter(null) },
                     onClearShelf = { viewModel.setShelfFilter(null) },
@@ -612,9 +627,9 @@ fun LibraryScreen(
                 } else if (isGridView) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(gridColumns.coerceIn(2, 5)),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 96.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(start = chromeSpace(8,14), end = chromeSpace(8,14), top = 4.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(chromeSpace(6,10)),
+                        verticalArrangement = Arrangement.spacedBy(chromeSpace(6,12)),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(books, key = { it.id }) { book ->
@@ -642,8 +657,8 @@ fun LibraryScreen(
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(start = chromeSpace(8,16), end = chromeSpace(8,16), top = 4.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10)),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(books, key = { it.id }) { book ->
@@ -831,6 +846,11 @@ fun LibraryScreen(
                     }
                 }
 
+                Row(Modifier.fillMaxWidth().padding(top=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text("Favorites only",style=MaterialTheme.typography.bodyLarge,modifier=Modifier.weight(1f))
+                    Switch(checked=draftFavoritesOnly,onCheckedChange={draftFavoritesOnly=it},modifier=Modifier.testTag("filter_favorites"))
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -862,6 +882,7 @@ fun LibraryScreen(
                             draftFolder = null
                             draftLanguage = null
                             draftShowHidden = false
+                            draftFavoritesOnly = false
                         },
                         modifier = Modifier.testTag("filter_clear_all")
                     ) {
@@ -1367,13 +1388,13 @@ private fun ContinueReadingSection(
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(bottom = 12.dp)
+            horizontalArrangement = Arrangement.spacedBy(chromeSpace(8,12)),
+            modifier = Modifier.padding(bottom = chromeSpace(6,12))
         ) {
             items(recentBooks, key = { "recent_${it.id}" }) { book ->
                 Column(
                     modifier = Modifier
-                        .width(104.dp)
+                        .width(chromeSpace(78,104))
                         .clip(RoundedCornerShape(12.dp))
                         .combinedClickable(
                             onClick = { onOpenBook(book.id) },
@@ -1472,6 +1493,8 @@ private fun ActiveFilterRow(
     folderName: String?,
     languageFilter: String?,
     showHidden: Boolean,
+    favoritesOnly: Boolean,
+    onClearFavorites: () -> Unit,
     searchQuery: String,
     onClearProgress: () -> Unit,
     onClearShelf: () -> Unit,
@@ -1517,6 +1540,7 @@ private fun ActiveFilterRow(
                 )
             }
         }
+        if (favoritesOnly) item { RemovableFilterChip(label="Favorites",onRemove=onClearFavorites) }
         if (showHidden) {
             item {
                 RemovableFilterChip(

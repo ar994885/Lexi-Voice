@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.chromeSpace
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -341,8 +343,8 @@ fun AudiobooksScreen(
                 )
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(start = chromeSpace(8,16), end = chromeSpace(8,16), top = 8.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(chromeSpace(6,12)),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     if (continueListening != null) {
@@ -423,7 +425,7 @@ fun AudiobooksScreen(
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary
                                 )
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(chromeSpace(8,12)))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Quick Listen",
@@ -486,11 +488,11 @@ private fun ContinueListeningCard(
                 coverPath = audiobook.coverPath,
                 title = audiobook.title,
                 modifier = Modifier
-                    .width(56.dp)
-                    .height(78.dp)
+                    .width(chromeSpace(44,56))
+                    .height(chromeSpace(61,78))
                     .clip(RoundedCornerShape(8.dp))
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(chromeSpace(8,12)))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (isPlaying) "Now playing" else "Continue listening",
@@ -567,11 +569,11 @@ private fun AudiobookRow(
                 coverPath = audiobook.coverPath,
                 title = audiobook.title,
                 modifier = Modifier
-                    .width(56.dp)
-                    .height(78.dp)
+                    .width(chromeSpace(44,56))
+                    .height(chromeSpace(61,78))
                     .clip(RoundedCornerShape(8.dp))
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(chromeSpace(8,12)))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = audiobook.title,
@@ -874,7 +876,7 @@ private fun FolderImportDialog(
                         modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp
                     )
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(chromeSpace(8,12)))
                     Text("Checking every audio file the map names…")
                 }
             },

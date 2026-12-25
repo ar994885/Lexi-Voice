@@ -54,7 +54,8 @@ object EpubParser {
         val htmlWithSentenceSpans: String,
         val sentences: List<ReaderSentence>,
         val paragraphs: List<ReaderParagraph>,
-        val plainText: String
+        val plainText: String,
+        val visualSearchText: Map<Int,String> = emptyMap()
     )
 
     data class ZipResourceData(
@@ -314,14 +315,15 @@ object EpubParser {
     private fun readChapterHtml(
         zip: ZipFile,
         chapterHref: String,
-        continuationHrefs: List<String>
+        continuationHrefs: List<String>,
+        markParagraphSources: Boolean = false
     ): String? {
         val entry = getZipEntryIgnoreCase(zip, chapterHref) ?: return null
         val raw = runCatching {
             zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).readText()
         }.getOrNull() ?: return null
         if (continuationHrefs.isEmpty()) return raw
-        return mergeContinuationBodies(zip, chapterHref, raw, continuationHrefs)
+        return mergeContinuationBodies(zip, chapterHref, raw, continuationHrefs, markParagraphSources)
     }
 
     /**
@@ -335,13 +337,15 @@ object EpubParser {
         zip: ZipFile,
         chapterHref: String,
         chapterHtml: String,
-        continuationHrefs: List<String>
+        continuationHrefs: List<String>,
+        markParagraphSources: Boolean = false
     ): String {
         val doc = Jsoup.parse(chapterHtml)
         doc.outputSettings().prettyPrint(false)
         val body = doc.body()
         val chapterDir = directoryOf(chapterHref)
         val ownHeading = normalizeHeadingText(body.selectFirst("h1, h2, h3")?.text())
+        if (markParagraphSources) ReaderParagraphEdits.markSource(body,chapterHref)
 
         continuationHrefs.forEachIndexed { offset, path ->
             if (normalizePath(path) == normalizePath(chapterHref)) return@forEachIndexed
@@ -353,6 +357,7 @@ object EpubParser {
             val continuation = Jsoup.parse(raw)
             continuation.outputSettings().prettyPrint(false)
             val continuationBody = continuation.body()
+            if (markParagraphSources) ReaderParagraphEdits.markSource(continuationBody,path)
             val continuationDir = directoryOf(path)
 
             // A relative path in the continuation resolves against *its* folder. Once the body
@@ -445,14 +450,16 @@ object EpubParser {
         chapterTitle: String,
         visualRules: List<PronunciationRuleEntity> = emptyList(),
         bookId: Long? = null,
-        continuationHrefs: List<String> = emptyList()
+        continuationHrefs: List<String> = emptyList(),
+        enableParagraphEditing: Boolean = false
     ): WebChapterPayload {
         val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath)
             ?: return emptyWebPayload(chapterIndex, chapterTitle, chapterHref)
         val shouldDelete = !isDirectPath
+        val editMetadata = enableParagraphEditing || visualRules.any(ReaderParagraphEdits::isLocationRule)
         return try {
             ZipFile(localZipFile).use { zip ->
-                val rawHtml = readChapterHtml(zip, chapterHref, continuationHrefs)
+                val rawHtml = readChapterHtml(zip, chapterHref, continuationHrefs, markParagraphSources = editMetadata)
                     ?: return emptyWebPayload(chapterIndex, chapterTitle, chapterHref)
                 buildWebChapterPayload(
                     chapterIndex = chapterIndex,
@@ -460,7 +467,9 @@ object EpubParser {
                     chapterHref = chapterHref,
                     rawHtml = rawHtml,
                     visualRules = visualRules,
-                    bookId = bookId
+                    bookId = bookId,
+                    paragraphEditAnchors = editMetadata,
+                    paragraphSourcesMerged = editMetadata && continuationHrefs.isNotEmpty()
                 )
             }
         } catch (_: Exception) {
@@ -476,7 +485,10 @@ object EpubParser {
         chapterHref: String,
         rawHtml: String,
         visualRules: List<PronunciationRuleEntity> = emptyList(),
-        bookId: Long? = null
+        bookId: Long? = null,
+        paragraphEditAnchors: Boolean = false,
+        paragraphSourcesMerged: Boolean = false,
+        captureVisualSearchText: Boolean = false
     ): WebChapterPayload {
         val doc = Jsoup.parse(rawHtml)
         doc.outputSettings().prettyPrint(false)
@@ -512,6 +524,15 @@ object EpubParser {
         var paraIdx = 0
 
         val body = doc.body()
+        if (paragraphEditAnchors && !paragraphSourcesMerged) ReaderParagraphEdits.markSource(body,chapterHref)
+        body.select("[${ReaderParagraphEdits.LOCAL_MARKER}],[${ReaderParagraphEdits.EDITED}]").forEach {
+            it.removeAttr(ReaderParagraphEdits.LOCAL_MARKER).removeAttr(ReaderParagraphEdits.EDITED)
+        }
+        val paragraphEditIndex = ReaderParagraphEdits.Index(visualRules,bookId)
+        val rangeEditIndex = ReaderParagraphEdits.RangeIndex(visualRules,bookId)
+        val rangePatches = mutableListOf<Triple<Element,ReaderParagraphEditAnchor,List<PronunciationRuleEntity>>>()
+        data class ParagraphPatch(val element: Element, val sentences: List<ReaderSentence>, val replacement: String,val anchor:ReaderParagraphEditAnchor)
+        val paragraphPatches = mutableListOf<ParagraphPatch>()
         val skipTags = setOf("script", "style", "svg", "title", "noscript", "rt", "rp")
         val textNodes = mutableListOf<TextNode>()
 
@@ -550,6 +571,7 @@ object EpubParser {
         )
 
         for ((blockEl, nodes) in groupedByBlock) {
+            val editAnchor = if (paragraphEditAnchors) ReaderParagraphEdits.anchor(blockEl) else null
             val blockText = blockEl.text().replace(Regex("\\s+"), " ").trim()
             if (blockText.isNotBlank()) plainBlocks.add(blockText)
 
@@ -669,20 +691,59 @@ object EpubParser {
                         text = blockText,
                         isHeading = hLevel > 0,
                         headingLevel = hLevel,
-                        sentences = blockSentences
+                        sentences = blockSentences,
+                        editAnchor = editAnchor
                     )
                 )
+                val paragraphEdit = editAnchor?.let(paragraphEditIndex::find)
+                if (paragraphEdit != null && editAnchor != null) paragraphPatches.add(ParagraphPatch(blockEl,blockSentences.toList(),paragraphEdit.replaceWith,editAnchor))
+                else if(editAnchor!=null) {
+                    val ranges=rangeEditIndex.find(editAnchor)
+                    if(ranges.isNotEmpty())rangePatches.add(Triple(blockEl,editAnchor,ranges))
+                }
             }
         }
+        // Finish every original text/block/sentence extraction before mutating any
+        // visual paragraph. A surrounding body/div can also be a grouped block.
+        val legacyWordHits=ReaderLegacyWordEdits.planReader(body,chapterHref,visualRules,bookId).toMutableList()
+        paragraphPatches.forEach { patch ->
+            if(patch.anchor.formatted){
+                if(ReaderParagraphEdits.rewriteFormatted(patch.element,patch.anchor.original,patch.replacement))
+                    patch.element.attr(ReaderParagraphEdits.EDITED,"true")
+                return@forEach
+            }
+            val pieces = ReaderParagraphEdits.displayChunks(patch.replacement,patch.sentences.map { it.text })
+            patch.element.empty().attr(ReaderParagraphEdits.EDITED,"true")
+            patch.sentences.forEachIndexed { i, sentence ->
+                patch.element.appendElement("span").addClass("lexi-s").attr("data-idx",sentence.globalIndex.toString())
+                    .text(pieces[i])
+            }
+        }
+        rangePatches.forEach { (element,anchor,rules) ->
+            ReaderParagraphEdits.applyRanges(element,anchor,ReaderParagraphEdits.mergeLegacyRanges(element,anchor,rules,legacyWordHits))
+        }
+        ReaderLegacyWordEdits.apply(body,legacyWordHits)
+        if (paragraphEditAnchors) ReaderParagraphEdits.clearSource(body)
 
-        val activeVisualRules = visualRules.filter { it.isEnabled && it.applyToReaderText && it.findText.isNotEmpty() }
+        val activeVisualRules = visualRules.filter {
+            it.isEnabled && it.applyToReaderText && it.findText.isNotEmpty() &&
+                !ReaderParagraphEdits.isLocalRule(it)
+        }
         if (activeVisualRules.isNotEmpty()) {
             PronunciationProcessor.applyReaderRulesToTextNodes(
                 root = body,
                 rules = activeVisualRules,
-                bookId = bookId
+                bookId = bookId,
+                protectLocationEdits = true
             )
         }
+
+        val visibleSearch = if (captureVisualSearchText) {
+            val spansById=body.select(".lexi-s[data-idx]").groupBy{it.attr("data-idx").toIntOrNull() ?: -1}
+            spansById.mapValues { (_,spans) ->
+                spans.joinToString(""){it.wholeText()}.replace(Regex("\\s+")," ").trim()
+            }
+        } else emptyMap()
 
         body.appendChild(
             Element("script").appendChild(
@@ -1022,6 +1083,8 @@ object EpubParser {
                         for (var i = 0; i < existing.length; i++) {
                           existing[i].classList.remove('lexi-user-hl');
                           existing[i].style.backgroundColor = '';
+                          existing[i].removeAttribute('data-lexi-annotation');
+                          existing[i].style.removeProperty('--lexi-user-annotation-color');
                         }
                         window.__lexiHighlightRanges = [];
                         if (window.CSS && CSS.highlights) {
@@ -1033,6 +1096,24 @@ object EpubParser {
 
                         var supported = !!(window.CSS && CSS.highlights && window.Highlight);
                         var groups = {};
+                        function annotationColor(item) {
+                          var color = String(item.colorHex || '#FFEB3B');
+                          return /^#[0-9A-Fa-f]{6}$/.test(color) ? color : '#FFEB3B';
+                        }
+                        function annotationStyle(item) {
+                          var style = String(item.style || 'FILL').toUpperCase();
+                          return /^(FILL|UNDERLINE|STRIKE|WAVY)$/.test(style) ? style : 'FILL';
+                        }
+                        function annotationKey(item) {
+                          var style=annotationStyle(item);
+                          return 'lexi-hl-' + annotationColor(item).replace('#','') + (style === 'FILL' ? '' : '-' + style.toLowerCase());
+                        }
+                        function annotationDeclaration(color, style) {
+                          if (style === 'UNDERLINE') return 'text-decoration: underline solid ' + color + ';';
+                          if (style === 'STRIKE') return 'text-decoration: line-through solid ' + color + ';';
+                          if (style === 'WAVY') return 'text-decoration: underline wavy ' + color + ';';
+                          return 'background-color: ' + color + ';';
+                        }
                         for (var k = 0; k < items.length; k++) {
                           var item = items[k];
                           var spans = document.querySelectorAll('.lexi-s[data-idx="' + item.sentenceIndex + '"]');
@@ -1041,13 +1122,17 @@ object EpubParser {
                               // Older WebView: fall back to the sentence, which is the
                               // behaviour this replaces.
                               spans[s2].classList.add('lexi-user-hl');
-                              spans[s2].style.backgroundColor = item.colorHex + '66';
+                              if (annotationStyle(item) === 'FILL') spans[s2].style.backgroundColor = annotationColor(item) + '66';
+                              else {
+                                spans[s2].setAttribute('data-lexi-annotation', annotationStyle(item));
+                                spans[s2].style.setProperty('--lexi-user-annotation-color', annotationColor(item));
+                              }
                               continue;
                             }
                             var range = window.lexiRangeWithin(spans[s2], item.startOffset, item.endOffset, item.word);
                             if (!range) continue;
-                            var key = 'lexi-hl-' + String(item.colorHex || '#FFEB3B').replace('#', '');
-                            if (!groups[key]) groups[key] = { color: item.colorHex || '#FFEB3B', hl: new Highlight() };
+                            var key = annotationKey(item);
+                            if (!groups[key]) groups[key] = { color: annotationColor(item), style: annotationStyle(item), hl: new Highlight() };
                             groups[key].hl.add(range);
                             window.__lexiHighlightRanges.push({ range: range, id: item.id, colorHex: item.colorHex });
                           }
@@ -1059,8 +1144,8 @@ object EpubParser {
                           for (var w = 0; w < items.length; w++) {
                             var allItem = items[w];
                             if (!allItem.highlightAll || !allItem.word) continue;
-                            var allKey = 'lexi-hl-' + String(allItem.colorHex || '#FFEB3B').replace('#', '');
-                            if (!groups[allKey]) groups[allKey] = { color: allItem.colorHex || '#FFEB3B', hl: new Highlight() };
+                            var allKey = annotationKey(allItem);
+                            if (!groups[allKey]) groups[allKey] = { color: annotationColor(allItem), style: annotationStyle(allItem), hl: new Highlight() };
                             var everySpan = document.querySelectorAll('.lexi-s');
                             for (var q = 0; q < everySpan.length; q++) {
                               var text = everySpan[q].textContent || '';
@@ -1083,28 +1168,15 @@ object EpubParser {
                           if (!document.getElementById(styleId)) {
                             var st = document.createElement('style');
                             st.id = styleId;
-                            st.textContent = '::highlight(' + key + ') { background-color: ' + groups[key].color + '; }';
+                            st.textContent = '::highlight(' + key + ') { ' + annotationDeclaration(groups[key].color, groups[key].style) + ' }';
                             (document.head || document.documentElement).appendChild(st);
                           }
                         });
                       };
 
-                      // A WORD-scoped edited term: replace exactly the anchored range,
-                      // leaving the rest of the sentence and its inline markup alone.
-                      window.lexiApplyAnchoredTerms = function(terms) {
-                        if (!Array.isArray(terms)) return;
-                        for (var i = 0; i < terms.length; i++) {
-                          var t = terms[i];
-                          var span = document.querySelector('.lexi-s[data-idx="' + t.sentenceIndex + '"]');
-                          if (!span) continue;
-                          var range = window.lexiRangeWithin(span, t.startOffset, t.endOffset, t.findText);
-                          if (!range) continue;
-                          try {
-                            range.deleteContents();
-                            range.insertNode(document.createTextNode(t.replaceWith));
-                          } catch (e) {}
-                        }
-                      };
+                      // Location edits are already materialized on untouched source in Kotlin.
+                      // Keep the JS contract for existing WebView initialization, without replaying edits.
+                      window.lexiApplyAnchoredTerms = function(terms) {};
 
                       // Tapping a highlight opens its note. The ranges are plain objects,
                       // so hit-testing is done against the stored range list.
@@ -1178,6 +1250,12 @@ object EpubParser {
                         }
                       };
 
+                      window.lexiReaderTapZone = function(x,y,width,height) {
+                        if (!isFinite(x) || !isFinite(y) || !(width>0) || !(height>0)) return 4;
+                        var col = Math.max(0, Math.min(2, Math.floor(x * 3 / width)));
+                        var row = Math.max(0, Math.min(2, Math.floor(y * 3 / height)));
+                        return row * 3 + col;
+                      };
                       document.addEventListener('click', function(ev) {
                         try {
                           var selText = window.getSelection ? window.getSelection().toString().trim() : '';
@@ -1212,6 +1290,20 @@ object EpubParser {
                               }
                               return;
                             }
+                          }
+                          // Paged WebView translates its body for each page. Its click
+                          // coordinates can be synthetic (0,0). Signal an eligible content
+                          // click only; Android classifies the actual physical touch.
+                          if (window.__lexiCustomTapZones && window.LexiBridge &&
+                              window.LexiBridge.onPagedSurfaceTapped) {
+                            window.LexiBridge.onPagedSurfaceTapped();
+                            return;
+                          }
+                          if (window.__lexiCustomTapZones && window.LexiBridge && window.LexiBridge.onReaderTapZone) {
+                            var zWidth = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+                            var zHeight = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+                            window.LexiBridge.onReaderTapZone(window.lexiReaderTapZone(ev.clientX, ev.clientY, zWidth, zHeight));
+                            return;
                           }
                           // No tap zones. Every tap is a centre tap: it toggles the
                           // reader chrome. Pages turn by swiping (handled natively in
@@ -1273,12 +1365,35 @@ var lexiEmitSelection = function() {
         var offsetEnd = -1;
         try {
           var sentSpan = window.__lexiLastSelectedSpan;
-          var r0 = sel.getRangeAt(0);
+          var r0 = range;
           if (sentSpan) {
             offsetStart = window.lexiTextOffsetWithin(sentSpan, r0.startContainer, r0.startOffset);
             offsetEnd = window.lexiTextOffsetWithin(sentSpan, r0.endContainer, r0.endOffset);
           }
         } catch (e0) {}
+        // Source paragraph selection, including a phrase spanning multiple
+        // sentence spans. Capture before native selection is dismissed.
+        var paragraphText = "", paragraphStart = -1, paragraphEnd = -1;
+        try {
+          var startElement=range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement;
+          var p=startElement && startElement.closest("p");
+          if(p && p.contains(range.endContainer)){
+            var raw=p.textContent||"";
+            var a=window.lexiTextOffsetWithin(p,range.startContainer,range.startOffset);
+            var b=window.lexiTextOffsetWithin(p,range.endContainer,range.endOffset);
+            if(a>=0&&b>a){
+              while(a<b && /\s/.test(raw.charAt(a)))a++;
+              while(b>a && /\s/.test(raw.charAt(b-1)))b--;
+              function norm(v){return v.replace(/\s+/g," ").trim();}
+              paragraphText=norm(raw);
+              paragraphStart=raw.substring(0,a).replace(/\s+/g," ").trimStart().length;
+              paragraphEnd=raw.substring(0,b).replace(/\s+/g," ").trimStart().length;
+              if(paragraphText.substring(paragraphStart,paragraphEnd)!==norm(sel)){
+                paragraphStart=-1;paragraphEnd=-1;
+              }
+            }
+          }
+        } catch(eParagraph){}
         var occurrenceIndex = 0;
         try {
           var preRange = document.createRange();
@@ -1294,6 +1409,9 @@ var lexiEmitSelection = function() {
           startOffset: offsetStart,
           endOffset: offsetEnd,
           occurrenceIndex: occurrenceIndex,
+          paragraphText: paragraphText,
+          paragraphStart: paragraphStart,
+          paragraphEnd: paragraphEnd,
           top: rect ? rect.top : 0,
           bottom: rect ? rect.bottom : 0,
           left: rect ? rect.left : 0,
@@ -1364,7 +1482,8 @@ document.addEventListener('selectionchange', function() {
             htmlWithSentenceSpans = doc.outerHtml(),
             sentences = sentences,
             paragraphs = paragraphs,
-            plainText = plainBlocks.joinToString("\n\n")
+            plainText = plainBlocks.joinToString("\n\n"),
+            visualSearchText = visibleSearch
         )
     }
 
@@ -1435,27 +1554,40 @@ document.addEventListener('selectionchange', function() {
         isDirectPath: Boolean,
         chapters: List<EpubChapterSummary>,
         query: String,
-        maxResults: Int = 150
+        maxResults: Int = 150,
+        visualRules: List<PronunciationRuleEntity> = emptyList(),
+        bookId:Long?=null,
+        shouldContinue:()->Boolean={true}
     ): List<InBookSearchResult> {
         val needle = query.trim()
         if (needle.length < 2 || chapters.isEmpty()) return emptyList()
         val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return emptyList()
         val shouldDelete = !isDirectPath
         val results = mutableListOf<InBookSearchResult>()
+        // Build rule lookup once for the entire search, not one full rule-list scan
+        // for each of thousands of chapters.
+        val activeRules=visualRules.filter{it.isEnabled && it.applyToReaderText}
+        val wideRules=activeRules.filter{it.kind!="TERM" || it.termScope=="BOOK"}
+        val localRules=activeRules.filter{it.kind=="TERM" && it.termScope!="BOOK"}.groupBy{it.chapterKey}
         return try {
             ZipFile(localZipFile).use { zip ->
                 for (chapter in chapters) {
-                    if (results.size >= maxResults) break
-                    val rawHtml = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
-                    val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, rawHtml)
+                    if (results.size >= maxResults || !shouldContinue()) break
+                    val relevant=wideRules+chapter.allHrefs.distinct().flatMap{localRules[it].orEmpty()}
+                    val paragraphEdits=relevant.any(ReaderParagraphEdits::isLocationRule)
+                    val rawHtml = readChapterHtml(zip, chapter.href, chapter.continuationHrefs,markParagraphSources=paragraphEdits) ?: continue
+                    val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, rawHtml,relevant,bookId,
+                        paragraphEditAnchors=paragraphEdits,paragraphSourcesMerged=paragraphEdits&&chapter.continuationHrefs.isNotEmpty(),
+                        captureVisualSearchText=relevant.isNotEmpty())
                     for (sentence in payload.sentences) {
-                        if (sentence.text.contains(needle, ignoreCase = true)) {
+                        val searchText=payload.visualSearchText[sentence.globalIndex] ?: sentence.text
+                        if (searchText.contains(needle, ignoreCase = true)) {
                             results.add(
                                 InBookSearchResult(
                                     chapterIndex = chapter.index,
                                     chapterTitle = chapter.title,
                                     sentenceIndex = sentence.globalIndex,
-                                    snippet = sentence.text
+                                    snippet = searchText
                                 )
                             )
                             if (results.size >= maxResults) break
@@ -1661,6 +1793,32 @@ document.addEventListener('selectionchange', function() {
             )
         }
         return mergeOrphanClosers(result)
+    }
+
+    /** Opt-in font chooser inventory. Reads a bounded stylesheet window, not the whole book. */
+    fun scanPublisherFonts(context:Context,fileKey:String,isDirectPath:Boolean,currentHrefs:List<String>,
+        shouldContinue:()->Boolean={true}):EpubPublisherFontInventory {
+        var temporary:File?=null
+        return try {
+            val file=if(isDirectPath)File(fileKey).takeIf{it.isFile&&it.canRead()} else {
+                val temp=File.createTempFile("lexi_font_scan_",".epub",context.cacheDir)
+                temporary=temp
+                context.contentResolver.openInputStream(Uri.parse(fileKey))?.use{input->
+                    temp.outputStream().use{output->
+                        val buffer=ByteArray(32768)
+                        while(shouldContinue()){
+                            val n=input.read(buffer)
+                            if(n<=0)break
+                            output.write(buffer,0,n)
+                        }
+                    }
+                    temp
+                }
+            } ?: return EpubPublisherFontInventory(unavailable=true)
+            if(!shouldContinue())return EpubPublisherFontInventory(limited=true)
+            ZipFile(file).use{EpubPublisherFontScanner.scan(it,currentHrefs,shouldContinue)}
+        }catch(_:Exception){EpubPublisherFontInventory(unavailable=true)}
+        finally{temporary?.delete()}
     }
 
     fun openReadableZip(context: Context, fileKey: String, isDirectPath: Boolean): Pair<ZipFile, File?>? {
