@@ -12,6 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -77,12 +79,17 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -104,6 +111,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
+import com.example.attribution.CastVerificationPack
 import com.example.attribution.CharacterCastJsonStore
 import com.example.data.repo.WholeBookCastStateHolder
 import com.example.export.ExportChaptersActivity
@@ -113,7 +121,9 @@ import com.example.tts.TtsSourceType
 import com.example.tts.TtsStateHolder
 import com.example.overlay.FloatingOverlayController
 import com.example.ui.ReaderViewModel
+import com.example.ui.ReaderUiState
 import com.example.ui.components.BookmarksAndHighlightsSheet
+import com.example.attribution.ChapterScriptSharePack
 import com.example.ui.components.CharacterCastSheet
 import com.example.ui.components.ChapterPullDirection
 import com.example.ui.components.CustomCssEditorDialog
@@ -129,6 +139,7 @@ import com.example.ui.components.PagedReader
 import com.example.ui.components.SeamlessChapterBannerHoldMs
 import com.example.ui.components.SeamlessChapterTransitionBanner
 import com.example.ui.components.ReaderPullRing
+import com.example.ui.components.chapterPullOffsetDp
 import com.example.ui.components.ReaderSettingsHubSheet
 import com.example.ui.components.ReaderSettingsPanel
 import com.example.ui.components.ReaderTypographySheet
@@ -171,7 +182,13 @@ fun ReaderScreen(
     val app = context.applicationContext as LexiVoiceApplication
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val readerSessionId = remember(bookId) { System.nanoTime() }
+    val observedUiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // MainActivity owns this ViewModel; reopening the route must not seed
+    // from its previous, stale BookEntity before openBook returns fresh data.
+    val uiState by rememberUpdatedState(
+        observedUiState.takeIf { it.readerSessionId == readerSessionId } ?: ReaderUiState()
+    )
     val readerSettings by viewModel.readerSettings.collectAsStateWithLifecycle()
     val importedCustomFonts by viewModel.importedCustomFonts.collectAsStateWithLifecycle()
     val allBookmarksAndHighlights by viewModel.bookmarksAndHighlights.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -204,6 +221,16 @@ fun ReaderScreen(
     var pullDirection by remember { mutableIntStateOf(0) }
     var pullProgress by remember { mutableFloatStateOf(0f) }
     var pullCommitting by remember { mutableStateOf(false) }
+    var pullThresholdClicked by remember { mutableStateOf(false) }
+    val pullHaptics = LocalHapticFeedback.current
+    // This is a visual translation, never padding/reflow. The reader retains
+    // the same viewport size, sentence positions and scroll extent.
+    val pullPaperOffsetDp by animateFloatAsState(
+        targetValue = if (readerSettings.readingMode == ReaderMode.SCROLL)
+            chapterPullOffsetDp(pullDirection, pullProgress) else 0f,
+        animationSpec = tween(if (pullDirection == 0) 180 else 36),
+        label = "chapterPullPaper"
+    )
     // Title of the chapter just crossed into, held for the bubble's lifetime.
     // Null means no bubble; the timer below clears it back to null.
     var seamlessBannerTitle by remember { mutableStateOf<String?>(null) }
@@ -217,12 +244,37 @@ fun ReaderScreen(
     var noteImageBase64 by remember { mutableStateOf("") }
     var showCustomCssDialog by remember { mutableStateOf(false) }
     var showCustomThemeDialog by remember { mutableStateOf(false) }
+    var pendingVerificationDiff by remember { mutableStateOf<CastVerificationPack.DiffResult.Ready?>(null) }
+    var pendingChapterScriptDiff by remember { mutableStateOf<ChapterScriptSharePack.ImportResult.Ready?>(null) }
     val castImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            viewModel.importCastSnapshot(uri) { message ->
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            viewModel.parseVerificationImport(uri) { result ->
+                when (result) {
+                    is CastVerificationPack.DiffResult.Ready -> {
+                        pendingVerificationDiff = result
+                    }
+                    is CastVerificationPack.DiffResult.Invalid -> {
+                        Toast.makeText(context, result.error, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+    val chapterScriptImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.parseChapterAiImport(uri) { result ->
+                when (result) {
+                    is ChapterScriptSharePack.ImportResult.Ready -> {
+                        pendingChapterScriptDiff = result
+                    }
+                    is ChapterScriptSharePack.ImportResult.Invalid -> {
+                        Toast.makeText(context, result.error, Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         }
     }
@@ -249,8 +301,14 @@ fun ReaderScreen(
     var showReaderChrome by remember { mutableStateOf(true) }
     var currentPage by remember(uiState.currentChapterIndex) { mutableIntStateOf(0) }
     var totalPages by remember(uiState.currentChapterIndex) { mutableIntStateOf(1) }
-    var targetPageTrigger by remember { mutableStateOf<Pair<Int, Long>?>(null) }
-    var pageFlipTrigger by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    // Page jumps and volume-key turns belong to the document/mode where
+    // they were issued. Never replay a slider jump when a chapter loads.
+    var targetPageTrigger by remember(bookId, uiState.currentChapterIndex, readerSettings.readingMode) {
+        mutableStateOf<Pair<Int, Long>?>(null)
+    }
+    var pageFlipTrigger by remember(bookId, uiState.currentChapterIndex, readerSettings.readingMode) {
+        mutableStateOf<Pair<Int, Long>?>(null)
+    }
     var webActionTrigger by remember { mutableStateOf<Pair<String, Long>?>(null) }
     var targetAnchorTrigger by remember { mutableStateOf<Pair<String, Long>?>(null) }
     var selectedWordForRule by remember(bookId, uiState.currentChapterIndex) { mutableStateOf("") }
@@ -259,48 +317,34 @@ fun ReaderScreen(
     var webViewContainerSize by remember { mutableStateOf(IntSize.Zero) }
     var selectionPillSize by remember { mutableStateOf(IntSize.Zero) }
     var showQuickRuleDialog by remember { mutableStateOf(false) }
-    // rememberSaveable: this is the only value handed to saveScrollProgress, so a rotation
-    // used to start the new composition at 0 and save that over the real position (9.3,
-    // bug 5).
-    var latestScrollY by rememberSaveable { mutableIntStateOf(0) }
-
-    // Cold open: the reader used to start every book at the chapter heading, because this
-    // offset began at 0 and nothing read the saved one back. Paged mode restored its place
-    // and scroll mode did not. Seed it once per book from the row, and only when the row's
-    // chapter is the chapter being shown — on a chapter change the stored offset belongs to
-    // the chapter the reader has already left.
-    var scrollOffsetSeeded by remember(uiState.book?.id) { mutableStateOf(false) }
-    LaunchedEffect(uiState.book?.id, uiState.currentChapterIndex) {
-        val book = uiState.book ?: return@LaunchedEffect
-        val sameChapterAsSaved = book.currentChapterIndex == uiState.currentChapterIndex
-        // First open of this book: adopt the saved offset when it belongs to this chapter.
-        // Every later chapter change resets it, so a save taken after the change cannot
-        // write the previous chapter's pixel offset against the new one.
-        latestScrollY = if (!scrollOffsetSeeded && sameChapterAsSaved) book.scrollOffset else 0
-        scrollOffsetSeeded = true
+    // Seeds are delivered by the current open request. Including the
+    // loaded book key handles a saved chapter whose index is also the loading
+    // placeholder (0). Subsequent chapter navigation explicitly supplies zero.
+    var latestScrollY by rememberSaveable(readerSessionId, uiState.book?.id, uiState.currentChapterIndex) {
+        mutableIntStateOf(uiState.initialScrollOffset)
     }
-    // Reading position as a 0..1 share of the chapter. This is the only unit both readers
-    // understand, so it is what carries the place across a mode switch. The pixel offset
-    // above stays authoritative for Continuous Flow and for anything already saved.
-    // Phase 15.6 — a cold open in Paged mode restores the saved place. The initialiser runs
-    // once per chapter key, so the guard matters twice: only seed when the book row's chapter
-    // is the chapter being shown (on a chapter change it is stale and the new chapter starts
-    // at the top), and only in Paged mode (in Continuous Flow the ratio would reach the scroll
-    // surface through scrollFractionTrigger below — a jump to a place never chosen there).
-    val savedPagedRatio = uiState.book?.pagedRatio ?: -1f
-    var chapterProgressRatio by rememberSaveable(uiState.currentChapterIndex) {
-        mutableFloatStateOf(
-            if (readerSettings.readingMode == ReaderMode.PAGED &&
-                savedPagedRatio in 0f..1f &&
-                uiState.book?.currentChapterIndex == uiState.currentChapterIndex
-            ) savedPagedRatio else 0f
-        )
+    var chapterProgressRatio by rememberSaveable(readerSessionId, uiState.book?.id, uiState.currentChapterIndex) {
+        mutableFloatStateOf(uiState.initialPagedRatio)
     }
-    var scrollFractionTrigger by remember { mutableStateOf<Pair<Float, Long>?>(null) }
+    var viewportPresented by remember(readerSessionId, uiState.book?.id, uiState.currentChapterIndex, readerSettings.readingMode) {
+        mutableStateOf(false)
+    }
+    var chapterPresented by remember(readerSessionId, uiState.book?.id, uiState.currentChapterIndex) {
+        mutableStateOf(false)
+    }
+    var lastReaderMode by remember(readerSessionId, uiState.book?.id, uiState.currentChapterIndex) {
+        mutableStateOf(readerSettings.readingMode)
+    }
+    // A fractional jump belongs to the chapter it was issued for.
+    var scrollFractionTrigger by remember(bookId, uiState.currentChapterIndex, readerSettings.readingMode) { mutableStateOf<Pair<Float, Long>?>(null) }
     // Phase 15.2 — following the spoken sentence. One flag drives both the scroll and the
     // dimming, so the page can never be following in one sense and not the other.
     var followEnabled by remember(bookId) { mutableStateOf(false) }
-    var followTrigger by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    var pagedVisibleSentence by remember(readerSessionId, uiState.book?.id, uiState.currentChapterIndex, readerSettings.readingMode) {
+        mutableIntStateOf(-1)
+    }
+    // Never replay the previous chapter's sentence index when a new document becomes ready.
+    var followTrigger by remember(bookId, uiState.currentChapterIndex) { mutableStateOf<Pair<Int, Long>?>(null) }
     var showAudiobookAvailablePrompt by remember(bookId) { mutableStateOf(false) }
     var promptedAudiobookForSession by remember(bookId) { mutableStateOf(false) }
     var pendingTtsActionDuringExport by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -381,7 +425,7 @@ fun ReaderScreen(
     }
 
     // Volume Key Page Turning
-    DisposableEffect(readerSettings.volumeKeysTurnPages) {
+    DisposableEffect(readerSettings.volumeKeysTurnPages, bookId, uiState.currentChapterIndex, readerSettings.readingMode) {
         if (readerSettings.volumeKeysTurnPages) {
             onRegisterVolumeKeyHandler { keyCode ->
                 when (keyCode) {
@@ -418,15 +462,39 @@ fun ReaderScreen(
     // position was never written and the next cold open started at the top of the chapter.
     // ON_STOP is the last callback a swipe reliably delivers.
     val readerLifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(readerLifecycleOwner, uiState.book?.id) {
+    // Navigation can resize an outgoing WebView while its route is still
+    // composed. The last visible location, not those exit-time callbacks,
+    // is the bookmark. Freeze synchronously before leaving or pausing.
+    var viewportFrozen by remember(readerSessionId) { mutableStateOf(false) }
+    val flushViewport by rememberUpdatedState<() -> Unit>({
+        if (!viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId) {
+            viewModel.saveScrollProgress(if (readerSettings.readingMode == ReaderMode.SCROLL) latestScrollY else 0)
+            viewModel.flushPagedRatio(chapterProgressRatio)
+        }
+    })
+    val freezeViewport by rememberUpdatedState<() -> Unit>({
+        if (!viewportFrozen) {
+            flushViewport()
+            viewportFrozen = true
+        }
+    })
+    DisposableEffect(readerLifecycleOwner, readerSessionId) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && uiState.book != null) {
-                viewModel.saveScrollProgress(latestScrollY)
-                viewModel.flushPagedRatio(chapterProgressRatio)
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> freezeViewport()
+                Lifecycle.Event.ON_RESUME -> viewportFrozen = false
+                else -> Unit
             }
         }
         readerLifecycleOwner.lifecycle.addObserver(observer)
         onDispose { readerLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(readerSettings.readingMode) {
+        pullDirection = 0
+        pullProgress = 0f
+        pullCommitting = false
+        pullThresholdClicked = false
     }
 
     LaunchedEffect(pullCommitting) {
@@ -439,10 +507,12 @@ fun ReaderScreen(
     // Entering Continuous Flow with a ratio in hand means Paged mode left off partway
     // through the chapter: scroll there. Entering Paged does the same in reverse through
     // initialProgressRatio, so both directions agree on one number.
-    LaunchedEffect(readerSettings.readingMode, uiState.currentChapterIndex) {
-        if (readerSettings.readingMode == ReaderMode.SCROLL && chapterProgressRatio > 0f) {
+    LaunchedEffect(readerSettings.readingMode, uiState.book?.id, uiState.currentChapterIndex) {
+        val changedMode = lastReaderMode != readerSettings.readingMode
+        if (changedMode && readerSettings.readingMode == ReaderMode.SCROLL && chapterProgressRatio > 0f) {
             scrollFractionTrigger = chapterProgressRatio to System.nanoTime()
         }
+        lastReaderMode = readerSettings.readingMode
     }
 
     // The bubble is time-boxed, not event-boxed: whatever sets a title, it goes
@@ -478,13 +548,12 @@ fun ReaderScreen(
     }
 
     BackHandler {
-        viewModel.saveScrollProgress(latestScrollY)
-        viewModel.flushPagedRatio(chapterProgressRatio)
+        freezeViewport()
         onBack()
     }
 
     LaunchedEffect(bookId) {
-        viewModel.openBook(bookId)
+        viewModel.openBook(bookId, readerSessionId)
     }
 
     LaunchedEffect(primaryAudiobook?.id, uiState.isLoading) {
@@ -512,13 +581,8 @@ fun ReaderScreen(
     // The follow/stop rule (Phase 15.2): following is on while TTS reads this chapter in
     // the reader, off when playback stops, and re-armed by a chapter change. A manual
     // scroll turns it off until one of those happens.
-    // Phase 15.6 — a chapter change starts the ratio again at the top; write that straight
-    // away so a TOC jump cannot leave the previous chapter's ratio attached to the new index.
-    LaunchedEffect(uiState.currentChapterIndex) {
-        if (readerSettings.readingMode == ReaderMode.PAGED) {
-            viewModel.flushPagedRatio(chapterProgressRatio)
-        }
-    }
+    // Do not write a placeholder ratio on composition/open. Only the
+    // actually presented page may update the saved viewport.
     LaunchedEffect(isTtsPlayingThisBook, ttsState.chapterIndex, uiState.currentChapterIndex) {
         followEnabled = isTtsPlayingThisBook && ttsState.chapterIndex == uiState.currentChapterIndex
     }
@@ -610,11 +674,16 @@ fun ReaderScreen(
                 // disagree: the chapter on screen has moved on, currentSentenceIndex has not.
                 // Using it anyway started reading the new chapter from wherever the previous one
                 // had got to. Only resume a position that belongs to the chapter being shown.
-                val startIdx = com.example.ui.TtsResumeRules.startSentence(
+                val savedStart = com.example.ui.TtsResumeRules.startSentence(
                     bookChapterIndex = uiState.book?.currentChapterIndex,
                     bookSentenceIndex = uiState.book?.currentSentenceIndex,
                     onScreenChapter = uiState.currentChapterIndex
                 )
+                val visible = pagedVisibleSentence.takeIf { idx ->
+                    readerSettings.readingMode == ReaderMode.PAGED &&
+                        uiState.webChapterPayload?.sentences?.getOrNull(idx)?.globalIndex == idx
+                }
+                val startIdx = visible ?: savedStart
                 viewModel.playFromSentence(startIdx)
             }
         }
@@ -691,6 +760,7 @@ fun ReaderScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .clipToBounds()
                     .onGloballyPositioned { webViewContainerSize = it.size }
             ) {
                 when {
@@ -723,8 +793,11 @@ fun ReaderScreen(
                                 fileKey = book.fileKey,
                                 isDirectPath = book.isDirectPath,
                                 chapterPayload = payload,
-                                prevChapterPayload = prevChapterNeighbor,
-                                nextChapterPayload = nextChapterNeighbor,
+                                // During a fast handoff the previous cache emissions can
+                                // still belong to the chapter we just left. Never animate
+                                // a wrong chapter as the newly requested neighbour.
+                                prevChapterPayload = prevChapterNeighbor?.takeIf { it.chapterIndex == payload.chapterIndex - 1 },
+                                nextChapterPayload = nextChapterNeighbor?.takeIf { it.chapterIndex == payload.chapterIndex + 1 },
                                 readerSettings = readerSettings,
                                 activeSentenceIndex = activeGlobalIdx,
                                 hasPrevChapter = uiState.currentChapterIndex > 0,
@@ -765,11 +838,11 @@ fun ReaderScreen(
                                         selectedSentenceForAction = -1
                                     }
                                 },
-                                initialPageOnLoad = uiState.initialPageOnLoad,
+                                initialPageOnLoad = if (chapterPresented) 0 else uiState.initialPageOnLoad,
                                 // Only when arriving from the other mode partway through the
                                 // chapter; a fresh open restores from its own saved position.
                                 initialProgressRatio = chapterProgressRatio
-                                    .takeIf { it > 0f && uiState.initialPageOnLoad == 0 },
+                                    .takeIf { it > 0f && (chapterPresented || uiState.initialPageOnLoad == 0) },
                                 initialAnchorOnLoad = uiState.initialAnchorOnLoad,
                                 targetPageTrigger = targetPageTrigger,
                                 pageFlipTrigger = pageFlipTrigger,
@@ -777,12 +850,24 @@ fun ReaderScreen(
                                 webActionTrigger = webActionTrigger,
                                 targetAnchorTrigger = targetAnchorTrigger,
                                 onPageStateChanged = { cur, tot ->
-                                    currentPage = cur
-                                    totalPages = tot
+                                    if (!viewportFrozen) {
+                                        currentPage = cur
+                                        totalPages = tot
+                                    }
+                                },
+                                followSpeech = followEnabled && isTtsPlayingThisBook,
+                                jumpToHighlightedSentence = !isTtsPlayingThisBook && uiState.jumpHighlightSentenceIndex >= 0,
+                                onUserPageNavigation = { followEnabled = false },
+                                onVisibleSentenceChanged = { idx ->
+                                    if (!viewportFrozen) pagedVisibleSentence = idx
                                 },
                                 onProgressRatioChanged = { ratio ->
-                                    chapterProgressRatio = ratio
-                                    viewModel.savePagedRatio(ratio)
+                                    if (!viewportFrozen) {
+                                        viewportPresented = true
+                                        chapterPresented = true
+                                        chapterProgressRatio = ratio
+                                        viewModel.savePagedRatio(ratio)
+                                    }
                                 },
                                 onCenterTapped = {
                                     if (selectedWordForRule.isNotBlank()) {
@@ -819,6 +904,7 @@ fun ReaderScreen(
                                 enableSentenceTap = false,
                                 onSentenceTapped = { _ -> },
                                 onPullPrevChapter = {
+                                    pullCommitting = true
                                     followEnabled = false
                                     if (uiState.currentChapterIndex > 0) {
                                         // Pulling back has to land at the END of the previous
@@ -828,6 +914,7 @@ fun ReaderScreen(
                                     }
                                 },
                                 onPullNextChapter = {
+                                    pullCommitting = true
                                     followEnabled = false
                                     if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
                                         // The bubble is raised by the effect below, once the
@@ -848,18 +935,20 @@ fun ReaderScreen(
                                 initialScrollY = latestScrollY,
                                 scrollFractionTrigger = scrollFractionTrigger,
                                 onScrollFractionChanged = { fraction ->
-                                    chapterProgressRatio = fraction
+                                    if (!viewportFrozen) chapterProgressRatio = fraction
                                 },
                                 followTrigger = followTrigger,
                                 followAnchorFraction = 0.4f,
                                 focusMode = followEnabled && isTtsPlayingThisBook,
                                 onUserScrollStarted = { followEnabled = false },
                                 onScrollChanged = { y ->
-                                    latestScrollY = y
-                                    // Written as the reader scrolls, not only on the way out:
-                                    // a swipe-away can kill the process before an exit-time
-                                    // save runs, which is why scroll mode reopened at the top.
-                                    viewModel.saveScrollProgressDebounced(y)
+                                    if (!viewportFrozen) {
+                                        viewportPresented = true
+                                        chapterPresented = true
+                                        latestScrollY = y
+                                        // Written while reading, not only on the way out.
+                                        viewModel.saveScrollProgressDebounced(y)
+                                    }
                                 },
                                 onTextSelectedWithSentence = { selected, sentIdx ->
                                     selectedWordForRule = selected.trim()
@@ -875,15 +964,17 @@ fun ReaderScreen(
                                         selectedSentenceForAction = -1
                                     }
                                 },
-                                initialPageOnLoad = uiState.initialPageOnLoad,
+                                initialPageOnLoad = if (chapterPresented) 0 else uiState.initialPageOnLoad,
                                 initialAnchorOnLoad = uiState.initialAnchorOnLoad,
                                 targetPageTrigger = targetPageTrigger,
                                 pageFlipTrigger = pageFlipTrigger,
                                 webActionTrigger = webActionTrigger,
                                 targetAnchorTrigger = targetAnchorTrigger,
                                 onPageStateChanged = { cur, tot ->
-                                    currentPage = cur
-                                    totalPages = tot
+                                    if (!viewportFrozen) {
+                                        currentPage = cur
+                                        totalPages = tot
+                                    }
                                 },
                                 onCenterTapped = {
                                     if (selectedWordForRule.isNotBlank()) {
@@ -910,7 +1001,9 @@ fun ReaderScreen(
                                         targetAnchorTrigger = anchor to System.nanoTime()
                                     }
                                 },
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    translationY = pullPaperOffsetDp.dp.toPx()
+                                },
                                 anchoredTerms = editedTerms,
                                 onPullProgress = { dir, progress ->
                                     pullDirection = when (dir) {
@@ -919,7 +1012,12 @@ fun ReaderScreen(
                                         ChapterPullDirection.NONE -> 0
                                     }
                                     pullProgress = progress
-                                    if (progress >= 1f) pullCommitting = true
+                                    if (dir == ChapterPullDirection.NONE) {
+                                        pullThresholdClicked = false
+                                    } else if (progress >= 1f && !pullThresholdClicked) {
+                                        pullThresholdClicked = true
+                                        pullHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
                                 }
                             )
                         }
@@ -930,10 +1028,9 @@ fun ReaderScreen(
                                 .padding(top = 12.dp)
                         )
                         ReaderPullRing(
-                            direction = pullDirection,
-                            progress = pullProgress,
+                            paperOffsetDp = if (readerSettings.readingMode == ReaderMode.SCROLL) pullPaperOffsetDp else 0f,
                             committing = pullCommitting,
-                            hasTarget = if (pullDirection >= 0) {
+                            hasTarget = if (pullPaperOffsetDp <= 0f) {
                                 uiState.currentChapterIndex < uiState.chapters.lastIndex
                             } else {
                                 uiState.currentChapterIndex > 0
@@ -1126,8 +1223,7 @@ fun ReaderScreen(
                     navigationIcon = {
                         IconButton(
                             onClick = {
-                                viewModel.saveScrollProgress(latestScrollY)
-                                viewModel.flushPagedRatio(chapterProgressRatio)
+                                freezeViewport()
                                 onBack()
                             },
                             modifier = Modifier.testTag("reader_back_button")
@@ -1280,7 +1376,10 @@ fun ReaderScreen(
                     totalPages = totalPages,
                     isTtsActive = isTtsPlayingThisBook,
                     onSelectChapter = { chIdx -> viewModel.selectChapter(chIdx) },
-                    onJumpToPage = { pg -> targetPageTrigger = pg to System.nanoTime() },
+                    onJumpToPage = { pg ->
+                        followEnabled = false
+                        targetPageTrigger = pg to System.nanoTime()
+                    },
                     onUpdateSettings = { transform -> viewModel.updateReaderSettings(transform) },
                     onOpenTypographySheet = { showAppearanceSheet = true },
                     onReadAloudClick = { triggerReadAloudAction() },
@@ -1388,6 +1487,7 @@ fun ReaderScreen(
                     modifier = Modifier
                         .clickable {
                             showMoreMenu = false
+                            freezeViewport()
                             onOpenPronunciationRules(bookId)
                         }
                         .testTag("reader_menu_pronunciation_rules")
@@ -1402,6 +1502,7 @@ fun ReaderScreen(
                             .clickable {
                                 showMoreMenu = false
                                 viewModel.syncCurrentProgressToAudiobook(primaryAudiobook) { aid ->
+                                    freezeViewport()
                                     onOpenAudiobook(aid)
                                 }
                             }
@@ -1418,6 +1519,7 @@ fun ReaderScreen(
                     modifier = Modifier
                         .clickable {
                             showMoreMenu = false
+                            freezeViewport()
                             onExportEditedBook(bookId)
                         }
                         .testTag("reader_export_edited_epub_button")
@@ -1462,6 +1564,7 @@ fun ReaderScreen(
                     modifier = Modifier
                         .clickable {
                             showMoreMenu = false
+                            freezeViewport()
                             onOpenBookDetails(bookId)
                         }
                         .testTag("reader_menu_book_details")
@@ -1605,7 +1708,10 @@ fun ReaderScreen(
             wholeBookError = wholeBookScan.errorMessage,
             multiVoiceEnabled = ttsState.multiVoiceEnabled,
             narrativeConfig = narrativeConfig,
+            pendingVerificationDiff = pendingVerificationDiff,
+            pendingChapterScriptDiff = pendingChapterScriptDiff,
             onSaveNarrativeConfig = { viewModel.saveNarrativeConfig(it) },
+            onUpdateNarratorVoice = { viewModel.updateNarratorVoice(it) },
             activeSpeakerName = ttsState.activeSpeakerName,
             isAnalyzing = isAnalyzingCast,
             errorMessage = castingError.orEmpty().ifBlank { ttsState.multiVoiceErrorMessage },
@@ -1627,30 +1733,56 @@ fun ReaderScreen(
             onPromoteCandidate = { viewModel.promoteCastCandidate(it) },
             onIgnoreCandidate = { viewModel.ignoreCastCandidate(it) },
             onCleanupCast = { viewModel.pruneWeakCast() },
-            onExportCast = {
-                val file = CharacterCastJsonStore.snapshotFile(context.filesDir, bookId)
-                if (!file.exists()) {
-                    Toast.makeText(
-                        context,
-                        "No cast snapshot saved yet. Run the whole-book scan first.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
-                    val uri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        file
-                    )
+            onShareForAi = {
+                viewModel.buildAiVerificationText { shareText ->
                     val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/json"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        putExtra(Intent.EXTRA_SUBJECT, "Lexi cast snapshot")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Verify cast: ${uiState.book?.title.orEmpty()}")
+                        putExtra(Intent.EXTRA_TEXT, shareText)
                     }
-                    context.startActivity(Intent.createChooser(send, "Share cast JSON"))
+                    context.startActivity(Intent.createChooser(send, "Share cast for AI verification"))
                 }
             },
             onImportCast = { castImportLauncher.launch(arrayOf("*/*")) },
+            onShareChapterForAi = {
+                viewModel.buildChapterAiShareText { shareText ->
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(
+                            Intent.EXTRA_SUBJECT,
+                            "Verify chapter ${uiState.currentChapterIndex + 1} speakers: ${uiState.book?.title.orEmpty()}"
+                        )
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                    }
+                    context.startActivity(Intent.createChooser(send, "Share chapter for AI verification"))
+                }
+            },
+            onImportChapterScript = { chapterScriptImportLauncher.launch(arrayOf("*/*")) },
+            onApplyVerificationDiff = { diff, applyGender, applyMerges, applyRemovals, approvedAdditions, applyAliasAdditions, allowRemovingApproved ->
+                viewModel.applyVerificationDiff(
+                    diff = diff,
+                    applyGenderUpdates = applyGender,
+                    applyMerges = applyMerges,
+                    applyRemovals = applyRemovals,
+                    approvedAdditionKeys = approvedAdditions,
+                    applyAliasAdditions = applyAliasAdditions,
+                    allowRemovingApprovedCharacters = allowRemovingApproved
+                ) { message ->
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+                pendingVerificationDiff = null
+            },
+            onDismissVerificationDiff = { pendingVerificationDiff = null },
+            onApplyChapterScriptDiff = { chapterDiff, replaceUserApproved ->
+                viewModel.applyChapterAiImport(
+                    result = chapterDiff,
+                    replaceUserApproved = replaceUserApproved
+                ) { message ->
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                }
+                pendingChapterScriptDiff = null
+            },
+            onDismissChapterScriptDiff = { pendingChapterScriptDiff = null },
             onClearCast = { viewModel.clearCast() },
             onTestVoice = { viewModel.testVoice(it) },
             onDismiss = { showCharacterCastSheet = false }
@@ -1713,7 +1845,10 @@ fun ReaderScreen(
                     // One export path: the metadata, cover and EPUBCheck choices now
                     // live in S13, so this opens the wizard instead of the old dialog.
                     // The dialog below is unreachable and is removed in the next patch.
-                    ReaderSettingsPanel.METADATA -> onExportEditedBook(bookId)
+                    ReaderSettingsPanel.METADATA -> {
+                        freezeViewport()
+                        onExportEditedBook(bookId)
+                    }
                     ReaderSettingsPanel.MISCELLANEOUS -> showReaderMiscSheet = true
                 }
             }
@@ -1912,6 +2047,7 @@ fun ReaderScreen(
                     onClick = {
                         showAudiobookAvailablePrompt = false
                         viewModel.syncCurrentProgressToAudiobook(primaryAudiobook) { aid ->
+                            freezeViewport()
                             onOpenAudiobook(aid)
                         }
                     },

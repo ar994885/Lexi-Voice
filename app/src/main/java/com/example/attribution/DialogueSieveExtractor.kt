@@ -119,7 +119,8 @@ internal class DialogueSieveExtractor {
             val spans = DialogueText.findQuotedRanges(text)
             if (spans.isEmpty()) continue
 
-            val paraQuotes = mutableListOf<QuoteExtraction>()
+            val allParaQuotes = mutableListOf<QuoteExtraction>()
+            val speechParaQuotes = mutableListOf<QuoteExtraction>()
             for (sIdx in spans.indices) {
                 val (qStart, qEnd) = spans[sIdx]
                 val prevEnd = if (sIdx > 0) spans[sIdx - 1].second else 0
@@ -144,6 +145,17 @@ internal class DialogueSieveExtractor {
                     endOffset = qEnd
                 )
 
+                val nonSpeechClass = NonSpeechClassifier.classifyNonSpeech(quoteBody, preContext, text)
+                if (nonSpeechClass != null) {
+                    q.isNonSpeech = true
+                    q.nonSpeechClass = nonSpeechClass
+                    q.speaker = null
+                    q.confidence = 0f
+                    q.method = AttributionMethod.NARRATOR
+                    allParaQuotes.add(q)
+                    continue
+                }
+
                 // Post-quote tags first: "Wait," said Lin, "don't open that door."
                 val postMatch = matchExplicitAttribution(
                     postContext, isPostQuote = true, firstPersonName = firstPersonName
@@ -163,9 +175,9 @@ internal class DialogueSieveExtractor {
                         // The name is already in the evidence table: it was counted when the
                         // paragraph was scanned. What the tag adds is proof this name speaks, and
                         // counting it as another mention made one occurrence read as three.
-                        val canon = collector.recordSpeechEvidence(chosen.speakerName, text)
+                        val canon = collector.recordSpeechEvidence(chosen.speakerName, text, paragraphIndex = pIdx)
                         q.speaker = aliasLookupProvider()[NameLexicon.key(canon)] ?: canon
-                        q.confidence = 1.0f
+                        q.confidence = chosen.confidence
                         q.method = chosen.method
                         q.deliveryCue = chosen.deliveryCue
                     } else if (chosen.pronoun != null) {
@@ -173,11 +185,13 @@ internal class DialogueSieveExtractor {
                         q.deliveryCue = chosen.deliveryCue
                     }
                 }
-                paraQuotes.add(q)
+                q.isInnerThought = NonSpeechClassifier.isInnerThought(preContext, postContext, q.deliveryCue)
+                speechParaQuotes.add(q)
+                allParaQuotes.add(q)
             }
 
-            linkSplitQuotes(paraQuotes)
-            quotes.addAll(paraQuotes)
+            linkSplitQuotes(speechParaQuotes)
+            quotes.addAll(allParaQuotes)
         }
         return quotes
     }
@@ -218,6 +232,10 @@ internal class DialogueSieveExtractor {
                 first.rawTargetPronoun = second.rawTargetPronoun
                 first.deliveryCue = second.deliveryCue
             }
+            if (first.isInnerThought || second.isInnerThought) {
+                first.isInnerThought = true
+                second.isInnerThought = true
+            }
         }
     }
 
@@ -242,7 +260,8 @@ internal class DialogueSieveExtractor {
         val speakerName: String?,
         val pronoun: String?,
         val deliveryCue: String,
-        val method: AttributionMethod
+        val method: AttributionMethod,
+        val confidence: Float = 1.0f
     )
 
     private fun matchExplicitAttribution(
@@ -316,6 +335,57 @@ internal class DialogueSieveExtractor {
                 if (pron == "i") return firstPersonMatch(verb)
                 return ExplicitMatch(null, pron, verb, AttributionMethod.HOBBS_PRONOUN)
             }
+            // Colon-introduced speech: `Lin Xiao smiled coldly: "..."` / `Elder Chen: "..."` / `He laughed: "..."`
+            if (cleaned.endsWith(':') || cleaned.endsWith('\uFF1A')) {
+                matchColonIntroducedAttribution(cleaned, firstPersonName)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun matchColonIntroducedAttribution(
+        cleaned: String,
+        firstPersonName: String?
+    ): ExplicitMatch? {
+        val body = cleaned.dropLast(1).trim()
+        if (body.isEmpty()) return null
+        val clauseStart = body.lastIndexOfAny(charArrayOf('.', '!', '?'))
+        val clause = if (clauseStart >= 0) body.substring(clauseStart + 1).trim() else body
+        if (clause.isEmpty() || clause.length > 90) return null
+
+        // `He smiled coldly:` / `She stepped forward:` / `I sighed:`
+        COLON_PRONOUN_ACTION_REGEX.find(clause)?.let { m ->
+            val pron = m.groupValues[1].lowercase(Locale.ROOT)
+            val verb = m.groupValues[2].lowercase(Locale.ROOT)
+            if (pron == "i") {
+                return ExplicitMatch(
+                    speakerName = firstPersonName?.takeIf { it.isNotBlank() } ?: "I",
+                    pronoun = null,
+                    deliveryCue = verb,
+                    method = AttributionMethod.FIRST_PERSON,
+                    confidence = 0.90f
+                )
+            }
+            return ExplicitMatch(null, pron, verb, AttributionMethod.HOBBS_PRONOUN, confidence = 0.90f)
+        }
+
+        // `Lin Xiao smiled coldly:` — use the clause's leading active subject so `A looked at B:` picks A.
+        COLON_SUBJECT_ACTION_REGEX.find(clause)?.let { m ->
+            val validName = NameLexicon.normalizeCandidateName(m.groupValues[1])
+            val verb = m.groupValues[2].lowercase(Locale.ROOT)
+            if (validName != null && verb !in SpeakerLexicon.STATIVE_NON_SPEAKER_VERBS &&
+                NameLexicon.key(validName) !in NON_COLON_LABELS
+            ) {
+                return ExplicitMatch(validName, null, verb, AttributionMethod.EXPLICIT_REGEX, confidence = 0.90f)
+            }
+        }
+
+        // Bare label script format: `Elder Chen:` / `Marcus:`
+        if (COLON_BARE_NAME_REGEX.matches(clause)) {
+            val validName = NameLexicon.normalizeCandidateName(clause)
+            if (validName != null && NameLexicon.key(validName) !in NON_COLON_LABELS) {
+                return ExplicitMatch(validName, null, "", AttributionMethod.EXPLICIT_REGEX, confidence = 0.90f)
+            }
         }
         return null
     }
@@ -341,6 +411,7 @@ internal class DialogueSieveExtractor {
 
         // ---- Sieve A: vocative exclusion (hard constraint, runs before B and C) ----
         for (q in quotes) {
+            if (q.isNonSpeech) continue
             val addressees = extractVocativeAddressees(q.quoteText, knownNames, aliasLookup)
             // Being addressed is evidence of a person, and it is the only evidence some characters
             // ever get: named inside someone else's line and given their own line by the decoder.
@@ -357,13 +428,25 @@ internal class DialogueSieveExtractor {
         // A split quote is one utterance, so its exclusions apply to both halves.
         val quoteById = quotes.associateBy { it.quoteId }
         for (q in quotes) {
+            if (q.isNonSpeech) continue
             val partner = q.splitPartnerQuoteId?.let { quoteById[it] } ?: continue
             q.excludedSpeakers.addAll(partner.excludedSpeakers)
             partner.excludedSpeakers.addAll(q.excludedSpeakers)
         }
 
+        // ---- Self-introduction inside dialogue: `"I am Elena."` ----
+        for (q in quotes) {
+            if (q.isNonSpeech || q.speaker != null && q.confidence >= 0.88f) continue
+            val selfIntro = findSelfIntroductionSpeaker(q.quoteText, knownNames, aliasLookup) ?: continue
+            if (isSpeakerExcluded(selfIntro, q.excludedSpeakers, aliasLookup)) continue
+            q.speaker = selfIntro
+            q.confidence = 0.88f
+            q.method = AttributionMethod.EXPLICIT_REGEX
+        }
+
         // ---- Sieve B: subject-action beat ----
         for (q in quotes) {
+            if (q.isNonSpeech) continue
             if (q.speaker != null && q.confidence >= 0.85f) continue
             if (q.rawTargetPronoun != null) continue // Sieve C owns this one.
 
@@ -378,7 +461,7 @@ internal class DialogueSieveExtractor {
 
             val canon = aliasLookup[NameLexicon.key(beat.name)] ?: beat.name
             // Evidence, not a mention: the paragraph scan already counted this name.
-            collector.recordSpeechEvidence(canon, q.fullParagraphText)
+            collector.recordSpeechEvidence(canon, q.fullParagraphText, paragraphIndex = q.paragraphIndex)
             if (q.speaker == null || beat.confidence > q.confidence) {
                 q.speaker = canon
                 q.confidence = beat.confidence
@@ -388,6 +471,7 @@ internal class DialogueSieveExtractor {
 
         // ---- Sieve C: backward Hobbs pronoun resolution ----
         for (q in quotes) {
+            if (q.isNonSpeech) continue
             if (q.speaker != null && q.confidence >= 0.72f) continue
 
             val targetPronoun = q.rawTargetPronoun
@@ -416,6 +500,27 @@ internal class DialogueSieveExtractor {
                 q.method = AttributionMethod.HOBBS_PRONOUN
             }
         }
+    }
+
+    private fun findSelfIntroductionSpeaker(
+        quoteText: String,
+        knownNames: Set<String>,
+        aliasLookup: Map<String, String>
+    ): String? {
+        for (m in SELF_INTRO_REGEX.findAll(quoteText)) {
+            val end = m.range.last + 1
+            if (end < quoteText.length) {
+                val tail = quoteText.substring(end)
+                if (tail.startsWith("'s", ignoreCase = true) || tail.startsWith("\u2019s", ignoreCase = true)) {
+                    continue
+                }
+            }
+            val raw = m.groupValues[1].trim().trimEnd('.', ',', '!', '?', ';', ':')
+            val key = NameLexicon.key(raw)
+            aliasLookup[key]?.let { return it }
+            if (key in knownNames) return raw
+        }
+        return null
     }
 
     /** A character addressed inside the quote, plus the confidence that we read the address right. */
@@ -482,14 +587,11 @@ internal class DialogueSieveExtractor {
             return ActionBeat(sameParaNames.first(), 0.85f)
         }
 
-        // 3. The next paragraph opens with a *reaction* beat and names exactly one character, and
-        //    that paragraph is pure narration. This is the "…" / blank line / "Elena winced."
-        //    shape. Movement beats (bowed, left, stepped) are excluded on purpose: they usually
-        //    describe somebody leaving the scene, not answering the line.
+        // 3. The next paragraph opens with a speech lead-in (`As Elena spoke...`) or a *reaction*
+        //    beat and names exactly one character, and that paragraph is pure narration.
         val nextIndex = quote.paragraphIndex + 1
         val next = paragraphs.getOrNull(nextIndex) ?: return null
         if (next.isSceneBreak || next.rawText.isBlank()) return null
-        if (next.rawText.length > REACTION_PARAGRAPH_MAX_CHARS) return null
         if (paragraphSceneIds.getOrNull(nextIndex) != quote.sceneId) return null
         if (DialogueText.containsDialogueQuotes(next.rawText)) return null
 
@@ -497,14 +599,62 @@ internal class DialogueSieveExtractor {
             .map { aliasLookup[NameLexicon.key(it.first)] ?: it.first }
             .distinctBy { NameLexicon.key(it) }
             .filterNot { isSpeakerExcluded(it, quote.excludedSpeakers, aliasLookup) }
-        if (nextNames.size != 1) return null
+
         val openingSentence = firstSentence(next.rawText)
+        // 3a. Next-paragraph speech lead-in (`As Lin spoke, ...` / `Lin said that ...`)
+        NEXT_PARA_SPEECH_LEAD_REGEX.find(openingSentence)?.let { m ->
+            val rawName = NameLexicon.normalizeCandidateName(m.groupValues[1])
+            if (rawName != null) {
+                val canon = aliasLookup[NameLexicon.key(rawName)] ?: rawName
+                if (!isSpeakerExcluded(canon, quote.excludedSpeakers, aliasLookup) &&
+                    (nextNames.isEmpty() || nextNames.any { NameLexicon.key(it) == NameLexicon.key(canon) })
+                ) {
+                    return ActionBeat(canon, 0.82f)
+                }
+            }
+        }
+
+        if (next.rawText.length > REACTION_PARAGRAPH_MAX_CHARS) return null
+        if (nextNames.size != 1) return null
         val beatVerb = openingBeatVerb(openingSentence) ?: return null
         if (beatVerb !in SpeakerLexicon.REACTION_BEAT_VERBS) return null
         val openingBeat = extractActiveSubjectFromSpan(openingSentence, aliasLookup) ?: return null
         val canon = aliasLookup[NameLexicon.key(openingBeat)] ?: openingBeat
         if (!canon.equals(nextNames.first(), ignoreCase = true)) return null
         return ActionBeat(canon, 0.78f)
+    }
+
+    /**
+     * Returns the single distinct active speech/action subject named immediately beside [quote],
+     * or `null` when zero or multiple characters are active there. Used by the proximity self-audit.
+     */
+    fun findSoleActiveBeatSpeaker(
+        quote: QuoteExtraction,
+        aliasLookup: Map<String, String>
+    ): String? {
+        val found = linkedSetOf<String>()
+        for (span in listOf(quote.preContext, quote.postContext)) {
+            val cleaned = span.trim()
+            if (cleaned.isEmpty() || hasNegatedSpeechPattern(cleaned)) continue
+            for (m in SpeakerLexicon.SUBJECT_ACTION_BEAT_REGEX.findAll(cleaned)) {
+                val verb = m.groupValues[2].lowercase(Locale.ROOT)
+                if (verb in SpeakerLexicon.STATIVE_NON_SPEAKER_VERBS) continue
+                val valid = NameLexicon.normalizeCandidateName(m.groupValues[1].trim()) ?: continue
+                val canon = aliasLookup[NameLexicon.key(valid)] ?: valid
+                if (!isSpeakerExcluded(canon, quote.excludedSpeakers, aliasLookup)) {
+                    found.add(canon)
+                }
+            }
+            for (m in SpeakerLexicon.POST_SUBJECT_VERB_REGEX.findAll(cleaned)) {
+                val valid = NameLexicon.normalizeCandidateName(m.groupValues[1].trim()) ?: continue
+                val canon = aliasLookup[NameLexicon.key(valid)] ?: valid
+                if (!isSpeakerExcluded(canon, quote.excludedSpeakers, aliasLookup)) {
+                    found.add(canon)
+                }
+            }
+        }
+        val distinct = found.distinctBy { NameLexicon.key(it) }
+        return distinct.singleOrNull()
     }
 
     /** The action verb of the first `Name + verb` pair in [sentence], if there is one. */
@@ -679,6 +829,10 @@ internal class DialogueSieveExtractor {
                 q.method = partner.method
                 q.deliveryCue = partner.deliveryCue
             }
+            if (q.isInnerThought || partner.isInnerThought) {
+                q.isInnerThought = true
+                partner.isInnerThought = true
+            }
         }
     }
 
@@ -693,5 +847,29 @@ internal class DialogueSieveExtractor {
 
         /** A reaction beat is short; anything longer is a new narrative beat, not an answer. */
         const val REACTION_PARAGRAPH_MAX_CHARS = 140
+
+        val SELF_INTRO_REGEX = Regex(
+            """\b(?:I\s+am|I'm|I\u2019m|my\s+name\s+is|call\s+me)\s+([A-Z][A-Za-z.'\u2019\-]{1,22}(?:\s+[A-Z][A-Za-z.'\u2019\-]{1,22})?)"""
+        )
+
+        val COLON_PRONOUN_ACTION_REGEX = Regex(
+            """^(?:Then\s+|Still\s+)?(?i:(he|she|i))\s+(?:[a-z]+ly\s+)?(?i:([a-z]+ed|[a-z]+s))\b"""
+        )
+
+        val COLON_SUBJECT_ACTION_REGEX = Regex(
+            """^(${SpeakerLexicon.NAME_PHRASE_PATTERN})\s+(?:[a-z]+ly\s+)?(?i:([a-z]+ed|[a-z]+s))\b"""
+        )
+
+        val COLON_BARE_NAME_REGEX = Regex("""^${SpeakerLexicon.NAME_PHRASE_PATTERN}$""")
+
+        val NEXT_PARA_SPEECH_LEAD_REGEX = Regex(
+            """^(?:As\s+|When\s+|While\s+|After\s+)?(${SpeakerLexicon.NAME_PHRASE_PATTERN})\s+(?:[a-z]+ly\s+)?(?i:(spoke|said|asked|replied|answered|whispered|muttered|murmured|shouted|called|added|continued|finished))\b"""
+        )
+
+        val NON_COLON_LABELS = setOf(
+            "note", "warning", "system", "status", "chapter", "tip", "ps",
+            "author", "translator", "editor", "notice", "prompt", "mission",
+            "quest", "reward", "skill", "trait", "talent", "name", "age", "realm"
+        )
     }
 }

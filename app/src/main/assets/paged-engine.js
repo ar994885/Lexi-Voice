@@ -145,12 +145,16 @@
     clones: null,
     turn: null,
     raf: null,
+    pendingLayoutRefresh: false,
+    holdingChapter: false,
+    chapterHoldSequence: 0,
     neighbors: { next: null, prev: null },
     chapters: { hasPrev: null, hasNext: null },
     suppressClickUntil: 0,
-    pendingRatio: null,
-    pendingRatioUntil: 0,
-    pendingRatioTimer: null,
+    // A restore destination is a durable intent, not an index in a provisional
+    // column measurement. Retain it until an actual navigation replaces it.
+    restoreRatio: null,
+    speechFollowSuppressed: false,
     bg: null,
     vh: 0,
     paper: null,
@@ -257,6 +261,10 @@
         'pointer-events:none;overflow:hidden;display:none;}' +
         '#lexi-turn-stage.lexi-on{display:block;}' +
         '#lexi-turn-stage .lexi-layer{position:absolute;left:0;top:0;right:0;bottom:0;overflow:hidden;}' +
+        // The copies are temporary page surfaces, not a second live document.
+        // Prevent publisher marquees/keyframes from animating all offscreen clones.
+        '#lexi-turn-stage .lexi-clone,#lexi-turn-stage .lexi-clone *{' +
+        'animation-play-state:paused!important;-webkit-animation-play-state:paused!important;}' +
         '#lexi-turn-stage .lexi-clone{position:absolute;left:0;top:0;' +
         'height:calc(100vh - 28px)!important;margin:14px 0!important;' +
         'padding:0 ' + m + 'px!important;box-sizing:border-box!important;' +
@@ -373,10 +381,78 @@
     } catch (e) {}
   }
 
+  // Internal positioning does not clear the saved ratio. Public goToPage
+  // and committed gestures do, so an explicit jump always takes precedence.
+  function moveToPage(idx, animate) {
+    var target = clamp(Math.round(idx || 0), 0, S.total - 1);
+    if (target === S.index) {
+      jumpTo(target, false);
+      notifyPageState();
+      return API;
+    }
+    if (animate && Math.abs(target - S.index) === 1) {
+      flip(target > S.index ? 1 : -1);
+      return API;
+    }
+    S.index = target;
+    jumpTo(target, false);
+    notifyPageState();
+    return API;
+  }
+
+  // A sentence may straddle columns: use its individual line rectangles,
+  // not a union bounding box that starts on an earlier page.
+  function visibleRect(rect) {
+    return rect && rect.right > 0 && rect.left < viewportW() &&
+      rect.bottom > 0 && rect.top < viewportH() &&
+      rect.right > rect.left && rect.bottom > rect.top;
+  }
+
+  function sentenceRects(el) {
+    return el.getClientRects ? el.getClientRects() : [el.getBoundingClientRect()];
+  }
+
+  function visibleSentenceIndex() {
+    var nodes = document.body ? document.body.querySelectorAll('.lexi-s[data-idx]') : [];
+    var lastBefore = -1, firstAfter = -1;
+    for (var i = 0; i < nodes.length; i++) {
+      var idx = parseInt(nodes[i].getAttribute('data-idx'), 10);
+      if (!isFinite(idx) || idx < 0) continue;
+      var rects = sentenceRects(nodes[i]);
+      for (var j = 0; j < rects.length; j++) {
+        var rect = rects[j];
+        if (visibleRect(rect)) return idx;
+        if (rect.right <= 0 && rect.right > rect.left) lastBefore = idx;
+        if (rect.left >= viewportW() && rect.right > rect.left && firstAfter < 0) firstAfter = idx;
+      }
+    }
+    // An ornamental final page can have no speech. Prefer the next readable
+    // sentence if there is one; at chapter end use the last real sentence.
+    return firstAfter >= 0 ? firstAfter : lastBefore;
+  }
+
+  function userPageNavigation() {
+    // Suppress locally before the asynchronous Kotlin callback, so a new
+    // spoken sentence cannot undo a swipe that is already underway.
+    S.speechFollowSuppressed = true;
+    callBridge('onUserPageNavigation');
+  }
+
   function notifyPageState() {
     global.__lexiCurrentPage = S.index;
     global.__lexiTotalPages = S.total;
-    callBridge('onPageStateChanged', S.index, S.total);
+    // Report the actual visible page separately from the saved destination.
+    // A provisional reflow must never quantize the persisted chapter ratio.
+    var b = bridge();
+    if (b && typeof b.onPagedPositionChanged === 'function') {
+      try {
+        var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+        var token = marker ? marker.getAttribute('content') : '';
+        b.onPagedPositionChanged(S.index, S.total, API.getSavedRatio(), visibleSentenceIndex(), token);
+      } catch (e) {}
+    } else {
+      callBridge('onPageStateChanged', S.index, S.total);
+    }
   }
 
   /* ====================================================================== */
@@ -822,16 +898,35 @@
     renderTurn(S.turn);
   }
 
+  // Re-measure real document geometry only once a drag/animation settles.
+  function flushPendingLayout() {
+    if (S.pendingLayoutRefresh && S.enabled && !S.turn && !S.holdingChapter) {
+      API.recalc();
+      return true;
+    }
+    return false;
+  }
+
   function commitTurn(turn) {
     var kind = turn.targetKind;
     var page = turn.targetPageIndex;
+    // Only a committed turn supersedes the restored location. A cancelled
+    // drag must leave that intent intact for late font/image measurements.
+    S.restoreRatio = null;
 
     if (kind === 'next-chapter' || kind === 'prev-chapter') {
       S.turn = null;
+      S.holdingChapter = true;
+      var holdSequence = ++S.chapterHoldSequence;
       // Keep the revealed neighbor chapter page visible while Kotlin loads the new chapter,
       // with a safety timer to hide the stage if chapter navigation is declined.
       setTimeout(function () {
-        if (!S.turn) hideStage();
+        if (holdSequence !== S.chapterHoldSequence) return;
+        S.holdingChapter = false;
+        if (!S.turn) {
+          hideStage();
+          flushPendingLayout();
+        }
       }, 1500);
       callBridge('onPageBoundaryReached', kind === 'next-chapter' ? 1 : -1);
       return;
@@ -844,7 +939,7 @@
     // The turn worked on clones. They are detached now, so the paint has to be rebuilt
     // against the live nodes or the lit word is left on a page that no longer exists.
     if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
-    notifyPageState();
+    if (!flushPendingLayout()) notifyPageState();
   }
 
   function hideStage() {
@@ -866,6 +961,7 @@
       else {
         hideStage();
         S.turn = null;
+        flushPendingLayout();
       }
       return;
     }
@@ -893,6 +989,7 @@
         else {
           hideStage();
           S.turn = null;
+          flushPendingLayout();
         }
       }
     }
@@ -924,6 +1021,7 @@
       try { global.lexiTurnSound(); } catch (e) {}
     }
 
+    userPageNavigation();
     startTurn(dir, target, fingerYRatio);
     if (S.turn) animateTurn(S.turn, true);
     return true;
@@ -1026,6 +1124,7 @@
       }
       G.mode = 'curl';
       G.dragged = true;
+      userPageNavigation();
       startTurn(dir, target, clamp(y / viewportH(), 0.05, 0.95));
       if (!S.turn) {
         G.active = false;
@@ -1120,6 +1219,7 @@
         if (S.turn && !S.turn.animating) {
           hideStage();
           S.turn = null;
+          flushPendingLayout();
         }
       }, true);
       return;
@@ -1318,6 +1418,9 @@
           S.raf = null;
         }
         S.turn = null;
+        S.pendingLayoutRefresh = false;
+        S.holdingChapter = false;
+        ++S.chapterHoldSequence;
         destroyStage();
         if (document.body) document.body.style.transform = '';
       }
@@ -1330,10 +1433,23 @@
 
     /**
      * Exact page-count calculation (`column-width + column-gap`).
-     * Respects an active 220 ms debounced pending ratio lock so late font/image
-     * measurements re-snap to the user's restored chapter ratio instead of yanking to page 0.
+     * Retains the saved ratio through late measurements, even after the first
+     * visible frame. Only explicit navigation replaces the destination.
      */
     recalc: function (jumpToPage) {
+      // Background image/font/viewport/style refreshes must not destroy an
+      // active turn (which otherwise snaps back to the original page). A
+      // numeric explicit navigation request still takes precedence.
+      if ((S.turn || S.holdingChapter) && typeof jumpToPage !== 'number') {
+        S.pendingLayoutRefresh = true;
+        return API;
+      }
+      S.pendingLayoutRefresh = false;
+      if (typeof jumpToPage === 'number') {
+        S.holdingChapter = false;
+        ++S.chapterHoldSequence;
+        S.restoreRatio = jumpToPage === -1 ? 1 : null;
+      }
       if (typeof global.__lexiPagedMode === 'boolean' && global.__lexiPagedMode !== S.enabled) {
         S.enabled = global.__lexiPagedMode;
       }
@@ -1358,8 +1474,8 @@
       }
 
       var target;
-      if (S.pendingRatio != null && now() <= S.pendingRatioUntil) {
-        target = Math.round(clamp(S.pendingRatio, 0, 1) * Math.max(0, total - 1));
+      if (S.restoreRatio != null) {
+        target = Math.round(clamp(S.restoreRatio, 0, 1) * Math.max(0, total - 1));
       } else if (jumpToPage === -1) {
         target = total - 1;
       } else if (typeof jumpToPage === 'number' && jumpToPage >= 0) {
@@ -1390,50 +1506,25 @@
 
     goToPage: function (idx, animate) {
       if (!S.enabled) return API;
-      var target = clamp(Math.round(idx || 0), 0, S.total - 1);
-      if (target === S.index) {
-        jumpTo(target, false);
-        notifyPageState();
-        return API;
-      }
-      if (animate) {
-        var steps = Math.abs(target - S.index);
-        if (steps === 1) {
-          flip(target > S.index ? 1 : -1);
-          return API;
-        }
-      }
-      S.index = target;
-      jumpTo(target, false);
-      notifyPageState();
-      return API;
+      S.restoreRatio = null;
+      return moveToPage(idx, animate);
     },
 
-    /** 0..1 position inside the chapter. */
+    /** 0..1 of the currently visible page. */
     getRatio: function () {
       return S.total <= 1 ? 0 : S.index / Math.max(1, S.total - 1);
     },
 
-    /**
-     * Restores a 0..1 chapter progress ratio with a 220 ms debounce lock so
-     * multi-pass measurements (mount, 80 ms, image load, fonts.ready) preserve
-     * the target ratio instead of resetting to page 0.
-     */
+    /** Unquantized resume intent, until the reader actually navigates. */
+    getSavedRatio: function () {
+      return S.restoreRatio == null ? API.getRatio() : S.restoreRatio;
+    },
+
+    /** Restore without letting a temporary page count overwrite the bookmark. */
     goToRatio: function (ratio, animate) {
-      var r = clamp(typeof ratio === 'number' ? ratio : 0, 0, 1);
-      S.pendingRatio = r;
-      S.pendingRatioUntil = now() + 220;
-      if (S.pendingRatioTimer) clearTimeout(S.pendingRatioTimer);
-      S.pendingRatioTimer = setTimeout(function () {
-        if (S.pendingRatio != null) {
-          var finalPage = Math.round(clamp(S.pendingRatio, 0, 1) * Math.max(0, S.total - 1));
-          S.pendingRatio = null;
-          S.pendingRatioUntil = 0;
-          API.goToPage(finalPage, false);
-        }
-      }, 220);
-      var page = Math.round(r * Math.max(0, S.total - 1));
-      return API.goToPage(page, animate);
+      if (!S.enabled) return API;
+      S.restoreRatio = clamp(typeof ratio === 'number' && isFinite(ratio) ? ratio : 0, 0, 1);
+      return moveToPage(Math.round(S.restoreRatio * Math.max(0, S.total - 1)), animate);
     },
 
     flip: function (delta, fingerYRatio) {
@@ -1452,12 +1543,26 @@
       return clamp(Math.floor((unshiftedX + 4) / W), 0, Math.max(0, S.total - 1));
     },
 
+    getVisibleSentenceIndex: visibleSentenceIndex,
+
+    setSpeechFollow: function (enabled) {
+      S.speechFollowSuppressed = !enabled;
+      return API;
+    },
+
+    /** Explicit slider jumps are user navigation, unlike sentence following. */
+    goToUserPage: function (idx) {
+      userPageNavigation();
+      return API.goToPage(idx, false);
+    },
+
     getState: function () {
       return {
         enabled: S.enabled,
         page: S.index,
         total: S.total,
         ratio: API.getRatio(),
+        savedRatio: API.getSavedRatio(),
         pageW: S.pageW,
         style: CFG.pageAnimation,
         speedMs: CFG.speedMs,
@@ -1651,7 +1756,7 @@
       global.CSS.highlights.set('lexi-tts-word', hl);
     };
 
-    global.lexiHighlightSentence = function (idx, shouldScroll) {
+    global.lexiHighlightSentence = function (idx, shouldScroll, forceJump) {
       var prev = document.querySelectorAll('.lexi-s.lexi-active');
       for (var i = 0; i < prev.length; i++) {
         prev[i].classList.remove('lexi-active');
@@ -1677,8 +1782,19 @@
           }
         } catch (e) {}
       };
-      if (shouldScroll && targets.length > 0) {
-        var targetPage = API.pageForElement(targets[0]);
+      if (shouldScroll && targets.length > 0 && !S.turn &&
+          (forceJump || !S.speechFollowSuppressed)) {
+        // If the spoken sentence continues onto the current page, do not
+        // snap back to the column containing its first line.
+        var liveTargets = document.body.querySelectorAll('.lexi-s[data-idx="' + idx + '"]');
+        var onCurrent = false;
+        for (var k = 0; k < liveTargets.length && !onCurrent; k++) {
+          var rects = sentenceRects(liveTargets[k]);
+          for (var r = 0; r < rects.length; r++) {
+            if (visibleRect(rects[r])) { onCurrent = true; break; }
+          }
+        }
+        var targetPage = liveTargets.length === 0 || (onCurrent && !forceJump) ? S.index : API.pageForElement(liveTargets[0]);
         if (targetPage !== S.index) {
           API.goToPage(targetPage, false);
         }
@@ -1723,7 +1839,11 @@
     document.addEventListener('load', function (ev) {
       var t = ev && ev.target;
       if (t && (t.tagName === 'IMG' || t.tagName === 'SVG' || t.tagName === 'IMAGE')) {
-        if (S.enabled) API.recalc();
+        // Capturing load sees copied image nodes in the turn stage and
+        // hidden neighbor-measurement probes too. Neither changed the live
+        // chapter geometry. In particular, creating clones must not cancel
+        // the animation that created them.
+        if (S.enabled && document.body && document.body.contains(t)) API.recalc();
       }
     }, true);
 

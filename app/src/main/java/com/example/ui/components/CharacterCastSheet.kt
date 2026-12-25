@@ -1,9 +1,12 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -16,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
@@ -23,19 +27,20 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,10 +51,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.attribution.CastCandidate
 import com.example.attribution.CastNarrativeConfig
+import com.example.attribution.CastVerificationPack
+import com.example.attribution.ChapterScriptSharePack
 import com.example.attribution.Gender
 import com.example.data.db.BookCharacterEntity
 import com.example.tts.CharacterVoiceCatalog
@@ -59,15 +67,11 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Character Voices: the cast of the book on screen, and the voice each one speaks in.
+ * Character Voices bottom sheet: clean `Cast Name (Gender) = Voice` layout with top-level
+ * Main POV selector, Narrator voice picker, and Male/Female unify toggles + voice pools.
  *
- * Everything here is local. A voice is an engine, a voice name, a language and a pitch,
- * all from engines already installed on the phone. A voice that needs the network is
- * labelled "Needs internet" rather than hidden, so an engine that only offers online
- * voices still appears — with the reason it may pause.
- *
- * Analysis is a button, never automatic: pressing it runs the offline engine on the
- * chapter on screen and writes a script the reader and the exporter then reuse.
+ * Per-character speed/pitch sliders have been intentionally removed. All available TTS voices
+ * (including network-required ones, labeled "Needs internet") remain selectable.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -75,23 +79,22 @@ fun CharacterCastSheet(
     bookTitle: String,
     characters: List<BookCharacterEntity>,
     availableVoices: List<TtsVoiceOption>,
-    /** One row per installed engine the picker was built from, with its load status. */
     catalogs: List<TtsEngineCatalog> = emptyList(),
-    /** Names the last analysis found but did not promote, for review. */
     candidates: List<CastCandidate> = emptyList(),
     multiVoiceEnabled: Boolean,
-    /** Who narration is voicing right now, if anything is playing. */
     activeSpeakerName: String = "",
     isAnalyzing: Boolean,
     errorMessage: String,
-    /** True while a whole-book scan is running, from either entry point. */
     isScanningWholeBook: Boolean = false,
     wholeBookProgressLabel: String = "",
     wholeBookMessage: String = "",
     wholeBookError: String = "",
     narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
+    pendingVerificationDiff: CastVerificationPack.DiffResult.Ready? = null,
+    pendingChapterScriptDiff: ChapterScriptSharePack.ImportResult.Ready? = null,
     onToggleMultiVoice: (Boolean) -> Unit,
     onSaveNarrativeConfig: (CastNarrativeConfig) -> Unit = {},
+    onUpdateNarratorVoice: (TtsVoiceOption) -> Unit = {},
     onAnalyzeChapter: () -> Unit,
     onAnalyzeWholeBook: () -> Unit = {},
     onReanalyzeWholeBook: () -> Unit = {},
@@ -103,11 +106,25 @@ fun CharacterCastSheet(
     onPromoteCandidate: (CastCandidate) -> Unit = {},
     onIgnoreCandidate: (CastCandidate) -> Unit = {},
     onCleanupCast: () -> Unit = {},
-    /** Hands the saved cast snapshot to the share sheet, for offline tuning. */
-    onExportCast: () -> Unit = {},
-    /** Merges a cast snapshot the reader picked from storage into this book. */
+    onShareForAi: () -> Unit = {},
     onImportCast: () -> Unit = {},
-    /** Deletes every character for this book, once the reader confirms. */
+    onShareChapterForAi: () -> Unit = {},
+    onImportChapterScript: () -> Unit = {},
+    onApplyVerificationDiff: (
+        diff: CastVerificationPack.DiffResult.Ready,
+        applyGenderUpdates: Boolean,
+        applyMerges: Boolean,
+        applyRemovals: Boolean,
+        approvedAdditionKeys: Set<String>,
+        applyAliasAdditions: Boolean,
+        allowRemovingApprovedCharacters: Boolean
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDismissVerificationDiff: () -> Unit = {},
+    onApplyChapterScriptDiff: (
+        result: ChapterScriptSharePack.ImportResult.Ready,
+        replaceUserApproved: Boolean
+    ) -> Unit = { _, _ -> },
+    onDismissChapterScriptDiff: () -> Unit = {},
     onClearCast: () -> Unit = {},
     onTestVoice: (BookCharacterEntity) -> Unit,
     onDismiss: () -> Unit
@@ -115,7 +132,20 @@ fun CharacterCastSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var confirmingClear by remember { mutableStateOf(false) }
     var pickingFor by remember { mutableStateOf<BookCharacterEntity?>(null) }
+    var pickingNarratorVoice by remember { mutableStateOf(false) }
+    var editingGenderPool by remember { mutableStateOf<Gender?>(null) }
     var addingCharacter by remember { mutableStateOf(false) }
+
+    val narratorRow = remember(characters) {
+        characters.firstOrNull {
+            it.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)
+        }
+    }
+    val nonNarratorCast = remember(characters) {
+        characters
+            .filterNot { it.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true) }
+            .sortedWith(compareByDescending<BookCharacterEntity> { it.mentionCount }.thenBy { it.canonicalName })
+    }
 
     if (confirmingClear) {
         AlertDialog(
@@ -151,8 +181,8 @@ fun CharacterCastSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -164,9 +194,6 @@ fun CharacterCastSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    // The one place the live speaker is shown. The docked bar keeps its
-                    // Phase 15 layout (speed and pitch chips), so a character chip would
-                    // have to displace one of those; here it costs nothing.
                     if (activeSpeakerName.isNotBlank()) {
                         Text(
                             text = "Speaking now: $activeSpeakerName",
@@ -174,30 +201,6 @@ fun CharacterCastSheet(
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            onClick = onExportCast,
-                            modifier = Modifier.testTag("export_cast_json")
-                        ) {
-                            Text("Share cast JSON", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(
-                            onClick = onImportCast,
-                            modifier = Modifier.testTag("import_cast_json")
-                        ) {
-                            Text("Import cast JSON", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    TextButton(
-                        onClick = { confirmingClear = true },
-                        modifier = Modifier.testTag("clear_cast_button")
-                    ) {
-                        Text(
-                            text = "Delete all characters",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error
                         )
                     }
                 }
@@ -212,12 +215,12 @@ fun CharacterCastSheet(
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text("Read with character voices", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "Each character speaks in their own voice. Off, the whole book is read in the voice chosen in the player.",
+                            text = "Off reads the whole book in the player voice.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    androidx.compose.material3.Switch(
+                    Switch(
                         checked = multiVoiceEnabled,
                         onCheckedChange = onToggleMultiVoice,
                         modifier = Modifier.testTag("multi_voice_switch")
@@ -243,11 +246,16 @@ fun CharacterCastSheet(
             }
 
             item {
-                NarrativeSetupSection(
+                VoicePoolAndPovCard(
                     config = narrativeConfig,
-                    onSave = onSaveNarrativeConfig
+                    sortedCast = nonNarratorCast,
+                    narrator = narratorRow,
+                    onSaveConfig = onSaveNarrativeConfig,
+                    onPickNarratorVoice = { pickingNarratorVoice = true },
+                    onTestNarrator = { narratorRow?.let(onTestVoice) },
+                    onEditMalePool = { editingGenderPool = Gender.MALE },
+                    onEditFemalePool = { editingGenderPool = Gender.FEMALE }
                 )
-                HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
             }
 
             item {
@@ -281,7 +289,11 @@ fun CharacterCastSheet(
                             .heightIn(min = 48.dp)
                             .testTag("auto_reassign_voices_button")
                     ) {
-                        Icon(Icons.Default.Shuffle, contentDescription = "Give every character a different voice", modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Default.Shuffle,
+                            contentDescription = "Balance voices across characters",
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text("Balance", modifier = Modifier.padding(start = 6.dp), maxLines = 1)
                     }
                 }
@@ -341,31 +353,71 @@ fun CharacterCastSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = "A chapter is analysed when you ask. The whole book is only scanned when you " +
-                            "press the button above — never on import, on open, or on export. Until then it " +
-                            "reads in the narrator's voice, and a saved analysis is reused every time after.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = onShareForAi,
+                            enabled = nonNarratorCast.isNotEmpty(),
+                            modifier = Modifier.testTag("share_for_ai_button")
+                        ) {
+                            Text("Share for AI", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = onImportCast,
+                            modifier = Modifier.testTag("import_cast_json")
+                        ) {
+                            Text("Import Verified", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = onShareChapterForAi,
+                            enabled = nonNarratorCast.isNotEmpty(),
+                            modifier = Modifier.testTag("share_chapter_ai_button")
+                        ) {
+                            Text("Share Chapter", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = onImportChapterScript,
+                            modifier = Modifier.testTag("import_chapter_script_button")
+                        ) {
+                            Text("Import Chapter", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = { confirmingClear = true },
+                            enabled = characters.isNotEmpty(),
+                            modifier = Modifier.testTag("clear_cast_button")
+                        ) {
+                            Text(
+                                text = "Delete all",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
                 }
             }
 
-            if (characters.isEmpty()) {
+            if (nonNarratorCast.isEmpty()) {
                 item {
                     Text(
-                        text = "No cast yet. Analyze a chapter to find the characters in it.",
+                        text = "No cast yet. Analyze a chapter or the whole book to detect characters.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            } else {
+                item {
+                    Text(
+                        text = "Cast (${nonNarratorCast.size}) · tap gender or voice to edit",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
-            items(characters, key = { it.id }) { character ->
+            items(nonNarratorCast, key = { it.id }) { character ->
                 CharacterCastRow(
                     character = character,
-                    availableVoices = availableVoices,
                     onPickVoice = { pickingFor = character },
                     onUpdate = onUpdateCharacter,
                     onTest = { onTestVoice(character) },
@@ -376,7 +428,7 @@ fun CharacterCastSheet(
             if (candidates.isNotEmpty()) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+                        HorizontalDivider(modifier = Modifier.padding(top = 6.dp, bottom = 6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -389,12 +441,10 @@ fun CharacterCastSheet(
                             TextButton(
                                 onClick = onCleanupCast,
                                 modifier = Modifier.testTag("cleanup_cast_button")
-                            ) { Text("Clean up cast") }
+                            ) { Text("Clean up") }
                         }
                         Text(
-                            text = "Named in the text but never given a line. Nothing here is voiced until " +
-                                "you add it. Clean up removes auto-detected characters that never speak and " +
-                                "leaves your own characters and their voices alone.",
+                            text = "Mentioned without clear speech tags. Nothing here is voiced until you add it.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -409,7 +459,7 @@ fun CharacterCastSheet(
                             .fillMaxWidth()
                             .testTag("cast_candidate_${candidate.canonicalName}")
                     ) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -420,10 +470,9 @@ fun CharacterCastSheet(
                                     )
                                     Text(
                                         text = buildString {
-                                            append("Mentioned ${candidate.mentionCount}×")
+                                            append("${candidate.mentionCount}×")
                                             if (candidate.aliases.isNotEmpty()) {
-                                                append(" · also ")
-                                                append(candidate.aliases.take(2).joinToString(", "))
+                                                append(" · also ${candidate.aliases.take(2).joinToString(", ")}")
                                             }
                                         },
                                         style = MaterialTheme.typography.labelSmall,
@@ -435,7 +484,6 @@ fun CharacterCastSheet(
                                 TextButton(onClick = { onPromoteCandidate(candidate) }) { Text("Add") }
                                 TextButton(onClick = { onIgnoreCandidate(candidate) }) { Text("Ignore") }
                             }
-                            // The line that put this name here, so the decision needs no guessing.
                             if (candidate.triggerLine.isNotBlank()) {
                                 Text(
                                     text = "“${candidate.triggerLine}”",
@@ -468,7 +516,7 @@ fun CharacterCastSheet(
 
     pickingFor?.let { target ->
         LocalVoicePickerDialog(
-            character = target,
+            title = "Voice · ${target.canonicalName}",
             availableVoices = availableVoices,
             catalogs = catalogs,
             onPick = { voice ->
@@ -477,12 +525,47 @@ fun CharacterCastSheet(
                         localVoiceName = voice.name,
                         localEnginePackage = voice.enginePackage,
                         localLocaleTag = voice.localeTag,
+                        pitchOffset = 1.0f,
+                        rateOffset = 1.0f,
                         isUserCustomized = true
                     )
                 )
                 pickingFor = null
             },
             onDismiss = { pickingFor = null }
+        )
+    }
+
+    if (pickingNarratorVoice) {
+        LocalVoicePickerDialog(
+            title = "Narrator voice",
+            availableVoices = availableVoices,
+            catalogs = catalogs,
+            onPick = { voice ->
+                onUpdateNarratorVoice(voice)
+                pickingNarratorVoice = false
+            },
+            onDismiss = { pickingNarratorVoice = false }
+        )
+    }
+
+    editingGenderPool?.let { gender ->
+        val isMale = gender == Gender.MALE
+        VoicePoolPickerDialog(
+            title = if (isMale) "Male voices pool" else "Female voices pool",
+            initialSelectedKeys = if (isMale) narrativeConfig.selectedMaleVoiceKeys else narrativeConfig.selectedFemaleVoiceKeys,
+            availableVoices = availableVoices,
+            catalogs = catalogs,
+            onSave = { keys ->
+                onSaveConfigSafely(
+                    config = narrativeConfig,
+                    isMale = isMale,
+                    keys = keys,
+                    onSave = onSaveNarrativeConfig
+                )
+                editingGenderPool = null
+            },
+            onDismiss = { editingGenderPool = null }
         )
     }
 
@@ -495,427 +578,362 @@ fun CharacterCastSheet(
             onDismiss = { addingCharacter = false }
         )
     }
+
+    pendingVerificationDiff?.let { diff ->
+        VerificationDiffDialog(
+            diff = diff,
+            onApply = { applyGender, applyMerges, applyRemovals, approvedAdditions, applyAliasAdditions, allowRemovingApproved ->
+                onApplyVerificationDiff(
+                    diff,
+                    applyGender,
+                    applyMerges,
+                    applyRemovals,
+                    approvedAdditions,
+                    applyAliasAdditions,
+                    allowRemovingApproved
+                )
+            },
+            onDismiss = onDismissVerificationDiff
+        )
+    }
+
+    pendingChapterScriptDiff?.let { chapterDiff ->
+        ChapterScriptDiffDialog(
+            result = chapterDiff,
+            onApply = { replaceApproved ->
+                onApplyChapterScriptDiff(chapterDiff, replaceApproved)
+            },
+            onDismiss = onDismissChapterScriptDiff
+        )
+    }
 }
 
-/**
- * Narrator and first-person setup.
- *
- * Two facts the engine cannot infer from the text and that change every attribution after
- * them: who is telling the story, and — for a novel written as "I said" — which name that
- * "I" belongs to. Without the second one, every first-person line is left to the narrator.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun NarrativeSetupSection(
+private fun onSaveConfigSafely(
     config: CastNarrativeConfig,
+    isMale: Boolean,
+    keys: List<String>,
     onSave: (CastNarrativeConfig) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    var narratorGender by remember(config) { mutableStateOf(config.narratorGender) }
-    var protagonistName by remember(config) { mutableStateOf(config.firstPersonProtagonistName) }
-    var protagonistGender by remember(config) { mutableStateOf(config.firstPersonProtagonistGender) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text("Narrator setup", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = if (protagonistName.isBlank()) {
-                        "Narrator voice, and the name behind a first-person \"I\""
-                    } else {
-                        "Narrator: ${narratorGender.name.lowercase()} · I is $protagonistName"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            TextButton(
-                onClick = { expanded = !expanded },
-                modifier = Modifier.testTag("narrator_setup_toggle")
-            ) { Text(if (expanded) "Hide" else "Set up") }
-        }
-
-        if (expanded) {
-            Text("Narrator voice", style = MaterialTheme.typography.labelLarge)
-            GenderChips(selected = narratorGender) { narratorGender = it }
-
-            Text("First-person protagonist (optional)", style = MaterialTheme.typography.labelLarge)
-            OutlinedTextField(
-                value = protagonistName,
-                onValueChange = { protagonistName = it },
-                singleLine = true,
-                label = { Text("Name used for \"I\"") },
-                placeholder = { Text("e.g. Wei Wuxian") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("narrator_protagonist_name")
-            )
-            if (protagonistName.isNotBlank()) {
-                GenderChips(selected = protagonistGender) { protagonistGender = it }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        onSave(
-                            config.copy(
-                                narratorGender = narratorGender,
-                                firstPersonProtagonistName = protagonistName.trim(),
-                                firstPersonProtagonistGender = if (protagonistName.isBlank()) {
-                                    Gender.UNKNOWN
-                                } else {
-                                    protagonistGender
-                                }
-                            )
-                        )
-                        expanded = false
-                    },
-                    modifier = Modifier.testTag("narrator_setup_save")
-                ) { Text("Save setup") }
-                TextButton(onClick = {
-                    narratorGender = config.narratorGender
-                    protagonistName = config.firstPersonProtagonistName
-                    protagonistGender = config.firstPersonProtagonistGender
-                    expanded = false
-                }) { Text("Cancel") }
-            }
-        }
-    }
+    onSave(
+        if (isMale) config.copy(selectedMaleVoiceKeys = keys)
+        else config.copy(selectedFemaleVoiceKeys = keys)
+    )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GenderChips(selected: Gender, onSelect: (Gender) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(
-            Gender.MALE to "Male",
-            Gender.FEMALE to "Female",
-            Gender.NEUTRAL to "Neutral"
-        ).forEach { (value, label) ->
-            FilterChip(
-                selected = selected == value,
-                onClick = { onSelect(value) },
-                label = { Text(label) }
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CharacterCastRow(
-    character: BookCharacterEntity,
-    availableVoices: List<TtsVoiceOption>,
-    onPickVoice: () -> Unit,
-    onUpdate: (BookCharacterEntity) -> Unit,
-    onTest: () -> Unit,
-    onDelete: () -> Unit
+private fun VoicePoolAndPovCard(
+    config: CastNarrativeConfig,
+    sortedCast: List<BookCharacterEntity>,
+    narrator: BookCharacterEntity?,
+    onSaveConfig: (CastNarrativeConfig) -> Unit,
+    onPickNarratorVoice: () -> Unit,
+    onTestNarrator: () -> Unit,
+    onEditMalePool: () -> Unit,
+    onEditFemalePool: () -> Unit
 ) {
-    val isNarrator = character.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)
-    val engineLabel = remember(character.localEnginePackage, availableVoices) {
-        availableVoices.firstOrNull { it.enginePackage == character.localEnginePackage }?.engineLabel
-            ?: character.localEnginePackage.substringAfterLast('.')
-    }
+    var povMenuExpanded by remember { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    color = runCatching { Color(android.graphics.Color.parseColor(character.colorHex)) }
-                        .getOrDefault(MaterialTheme.colorScheme.primary),
-                    shape = CircleShape,
-                    modifier = Modifier.size(10.dp)
-                ) {}
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Main POV dropdown (sorted most appearing -> least appearing)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Text(
-                    text = character.canonicalName,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(start = 8.dp).weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = "Main POV",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(end = 12.dp)
                 )
-                if (character.confidence < 0.9f && !isNarrator) {
-                    Text(
-                        text = "${(character.confidence * 100).roundToInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(onClick = onTest, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Hear this voice", modifier = Modifier.size(20.dp))
-                }
-                if (!isNarrator) {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Default.Delete, contentDescription = "Remove ${character.canonicalName}", modifier = Modifier.size(18.dp))
+                Box {
+                    OutlinedButton(
+                        onClick = { povMenuExpanded = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("main_pov_selector")
+                    ) {
+                        Text(
+                            text = config.firstPersonProtagonistName.ifBlank { "None / Third-person" },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            Icons.Default.ArrowDropDown,
+                            contentDescription = "Choose Main POV character",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = povMenuExpanded,
+                        onDismissRequest = { povMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("None / Third-person") },
+                            onClick = {
+                                povMenuExpanded = false
+                                onSaveConfig(
+                                    config.copy(
+                                        firstPersonProtagonistName = "",
+                                        firstPersonProtagonistGender = Gender.UNKNOWN
+                                    )
+                                )
+                            }
+                        )
+                        sortedCast.forEach { character ->
+                            val label = "${character.canonicalName} (${character.mentionCount})"
+                            DropdownMenuItem(
+                                text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                onClick = {
+                                    povMenuExpanded = false
+                                    val parsedGender = when (character.gender.uppercase(Locale.ROOT)) {
+                                        "MALE" -> Gender.MALE
+                                        "FEMALE" -> Gender.FEMALE
+                                        else -> Gender.NEUTRAL
+                                    }
+                                    onSaveConfig(
+                                        config.copy(
+                                            firstPersonProtagonistName = character.canonicalName,
+                                            firstPersonProtagonistGender = parsedGender
+                                        )
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    CharacterVoiceCatalog.GENDER_MALE to "Male",
-                    CharacterVoiceCatalog.GENDER_FEMALE to "Female",
-                    CharacterVoiceCatalog.GENDER_NEUTRAL to "Neutral"
-                ).forEach { (value, label) ->
-                    FilterChip(
-                        selected = character.gender.equals(value, ignoreCase = true),
-                        onClick = { onUpdate(character.copy(gender = value, isUserCustomized = true)) },
-                        label = { Text(label) }
-                    )
-                }
-            }
+            HorizontalDivider()
 
-            OutlinedButton(
-                onClick = onPickVoice,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pick_local_voice_${character.id}")
+            // Narrator voice row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(horizontalAlignment = Alignment.Start, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Narrator", style = MaterialTheme.typography.labelLarge)
                     Text(
-                        text = "Local voice" + if (engineLabel.isNotBlank()) " · $engineLabel" else "",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = narrator?.localVoiceName?.ifBlank { "Automatic" } ?: "Automatic",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (narrator != null) {
+                    IconButton(onClick = onTestNarrator, modifier = Modifier.testTag("test_narrator_voice")) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Hear narrator voice", modifier = Modifier.size(20.dp))
+                    }
+                }
+                TextButton(
+                    onClick = onPickNarratorVoice,
+                    modifier = Modifier.testTag("pick_narrator_voice_button")
+                ) {
+                    Text("Change")
+                }
+            }
+
+            HorizontalDivider()
+
+            // Male voices control: Unify + Select pool
+            GenderPoolControlRow(
+                label = "Male voices",
+                unified = config.unifyMaleVoices,
+                selectedCount = config.selectedMaleVoiceKeys.size,
+                switchTag = "unify_male_voices_switch",
+                buttonTag = "select_male_voices_button",
+                onToggleUnified = { onSaveConfig(config.copy(unifyMaleVoices = it)) },
+                onSelectPool = onEditMalePool
+            )
+
+            // Female voices control: Unify + Select pool
+            GenderPoolControlRow(
+                label = "Female voices",
+                unified = config.unifyFemaleVoices,
+                selectedCount = config.selectedFemaleVoiceKeys.size,
+                switchTag = "unify_female_voices_switch",
+                buttonTag = "select_female_voices_button",
+                onToggleUnified = { onSaveConfig(config.copy(unifyFemaleVoices = it)) },
+                onSelectPool = onEditFemalePool
+            )
+        }
+    }
+}
+
+@Composable
+private fun GenderPoolControlRow(
+    label: String,
+    unified: Boolean,
+    selectedCount: Int,
+    switchTag: String,
+    buttonTag: String,
+    onToggleUnified: (Boolean) -> Unit,
+    onSelectPool: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = if (unified) "One shared voice" else "Rotate across pool",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        TextButton(
+            onClick = onSelectPool,
+            modifier = Modifier.testTag(buttonTag)
+        ) {
+            Text(if (selectedCount == 0) "All voices" else "$selectedCount selected")
+        }
+        Switch(
+            checked = unified,
+            onCheckedChange = onToggleUnified,
+            modifier = Modifier.testTag(switchTag)
+        )
+    }
+}
+
+@Composable
+private fun CharacterCastRow(
+    character: BookCharacterEntity,
+    onPickVoice: () -> Unit,
+    onUpdate: (BookCharacterEntity) -> Unit,
+    onTest: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var genderMenuExpanded by remember { mutableStateOf(false) }
+    val genderShort = when (character.gender.uppercase(Locale.ROOT)) {
+        CharacterVoiceCatalog.GENDER_MALE -> "M"
+        CharacterVoiceCatalog.GENDER_FEMALE -> "F"
+        else -> "N"
+    }
+    val voiceDisplay = character.localVoiceName.ifBlank { "Auto" }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("cast_row_${character.canonicalName}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = runCatching { Color(android.graphics.Color.parseColor(character.colorHex)) }
+                    .getOrDefault(MaterialTheme.colorScheme.primary),
+                shape = CircleShape,
+                modifier = Modifier.size(10.dp)
+            ) {}
+
+            // Readable two-line stack: Name (M/F/N) on line 1, = Voice on line 2.
+            // Keeps long character names and voice IDs legible beside Play/Delete buttons.
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 10.dp, end = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = character.localVoiceName.ifBlank {
-                            "Automatic (${String.format(Locale.US, "%.2fx", character.pitchOffset)})"
-                        },
+                        text = character.canonicalName,
                         style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "($genderShort)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { genderMenuExpanded = true }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .testTag("gender_picker_${character.id}")
+                        )
+                        DropdownMenu(
+                            expanded = genderMenuExpanded,
+                            onDismissRequest = { genderMenuExpanded = false }
+                        ) {
+                            listOf(
+                                CharacterVoiceCatalog.GENDER_MALE to "Male (M)",
+                                CharacterVoiceCatalog.GENDER_FEMALE to "Female (F)",
+                                CharacterVoiceCatalog.GENDER_NEUTRAL to "Neutral (N)"
+                            ).forEach { (value, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        genderMenuExpanded = false
+                                        onUpdate(character.copy(gender = value, isUserCustomized = true))
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    if (character.confidence < 0.9f) {
+                        Text(
+                            text = "${(character.confidence * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onPickVoice)
+                        .testTag("pick_local_voice_${character.id}")
+                ) {
+                    Text(
+                        text = "= $voiceDisplay",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            // Speed, not pitch. Two voices from the same engine differ far more by rate than
-            // by pitch, and a rate offset is what a reader actually hears as "this one talks
-            // faster". The pitch offset is still honoured at playback and export; it is just
-            // no longer the slider offered here.
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Speed",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.2fx", character.rateOffset),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-                Slider(
-                    value = character.rateOffset.coerceIn(0.70f, 1.40f),
-                    onValueChange = { next ->
-                        onUpdate(character.copy(rateOffset = next, isUserCustomized = true))
-                    },
-                    valueRange = 0.70f..1.40f,
-                    modifier = Modifier.testTag("character_speed_${character.id}")
+            IconButton(onClick = onTest, modifier = Modifier.testTag("test_voice_${character.id}")) {
+                Icon(
+                    Icons.Default.PlayArrow,
+                    contentDescription = "Hear ${character.canonicalName}",
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_character_${character.id}")) {
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "Remove ${character.canonicalName}",
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LocalVoicePickerDialog(
-    character: BookCharacterEntity,
-    availableVoices: List<TtsVoiceOption>,
-    catalogs: List<TtsEngineCatalog>,
-    onPick: (TtsVoiceOption) -> Unit,
-    onDismiss: () -> Unit
-) {
-    // The engine list is built from the catalog first and only then from the voices.
-    // Building it from voices alone is why an engine whose voices all need the network,
-    // or one that failed to start, disappeared from this dialog as if it were not
-    // installed: it had no surviving voices to be named by.
-    val engines = remember(availableVoices, catalogs) {
-        (catalogs.map { it.enginePackage to it.engineLabel } +
-            availableVoices.map { it.enginePackage to it.engineLabel })
-            .filter { it.first.isNotBlank() }
-            .distinctBy { it.first }
-            .sortedBy { it.second.lowercase(Locale.ROOT) }
-    }
-    var engineFilter by remember { mutableStateOf<String?>(null) }
-    val visible = remember(availableVoices, engineFilter) {
-        val list = if (engineFilter == null) availableVoices
-        else availableVoices.filter { it.enginePackage == engineFilter }
-        list.sortedWith(compareBy({ it.localeTag }, { it.name }))
-    }
-    // Engines first, then voices by language, which is the order the review asked for:
-    // "is my engine here?" is the first question, "which voice?" the second.
-    val byLanguage = remember(visible) {
-        visible.groupBy { it.localeTag.ifBlank { "und" } }
-    }
-    val activeCatalog = remember(catalogs, engineFilter) {
-        catalogs.firstOrNull { it.enginePackage == engineFilter }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Voice · ${character.canonicalName}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = engineFilter == null,
-                        onClick = { engineFilter = null },
-                        label = { Text("All engines (${engines.size})") }
-                    )
-                    engines.forEach { (pkg, label) ->
-                        FilterChip(
-                            selected = engineFilter == pkg,
-                            onClick = { engineFilter = pkg },
-                            label = { Text(label.ifBlank { pkg.substringAfterLast('.') }, maxLines = 1) }
-                        )
-                    }
-                }
-
-                // Why a chosen engine shows nothing. Silence used to be the only signal.
-                val engineNote = when {
-                    activeCatalog == null -> ""
-                    activeCatalog.errorMessage.isNotBlank() -> activeCatalog.errorMessage
-                    activeCatalog.voiceCount == 0 ->
-                        "This engine reported no voices for any language."
-                    else -> ""
-                }
-                if (engineNote.isNotBlank()) {
-                    Text(
-                        text = engineNote,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (visible.isEmpty()) {
-                    Text(
-                        text = if (engines.isEmpty()) {
-                            "No speech engine is enabled. Turn one on in Settings › Speech engines."
-                        } else {
-                            "No voices for this engine. It may need voice data installed in Android's text-to-speech settings."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    byLanguage.forEach { (localeTag, voices) ->
-                        item(key = "lang_$localeTag") {
-                            Text(
-                                text = runCatching { java.util.Locale.forLanguageTag(localeTag).displayName }
-                                    .getOrNull().orEmpty().ifBlank { localeTag },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                            )
-                        }
-                        items(voices, key = { "${it.enginePackage}::${it.name}" }) { voice ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        voice.name.ifBlank { "Engine default" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        // A network voice is labelled, not hidden. Android engines
-                                        // that only offer online voices still work, and the
-                                        // reader deserves to know why a line may pause.
-                                        text = buildString {
-                                            append(voice.engineLabel)
-                                            if (voice.isNetworkRequired) append(" · Needs internet")
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (voice.isNetworkRequired) {
-                                            MaterialTheme.colorScheme.tertiary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                TextButton(onClick = { onPick(voice) }) { Text("Use") }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AddCharacterDialog(
-    onAdd: (name: String, gender: String, archetype: String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var tone by remember { mutableStateOf("") }
-    var gender by remember { mutableStateOf(CharacterVoiceCatalog.GENDER_NEUTRAL) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add a character") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Name") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = tone,
-                    onValueChange = { tone = it },
-                    label = { Text("Tone (optional)") },
-                    placeholder = { Text("e.g. calm, dry") },
-                    singleLine = true
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        CharacterVoiceCatalog.GENDER_MALE to "Male",
-                        CharacterVoiceCatalog.GENDER_FEMALE to "Female",
-                        CharacterVoiceCatalog.GENDER_NEUTRAL to "Neutral"
-                    ).forEach { (value, label) ->
-                        FilterChip(
-                            selected = gender == value,
-                            onClick = { gender = value },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onAdd(name, gender, tone) },
-                enabled = name.isNotBlank()
-            ) { Text("Add") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
 }

@@ -50,6 +50,10 @@ object CharacterVoiceCatalog {
      * Allocates a distinct local Android TTS voice across all installed engines and locales,
      * preferring gender-matched voices and spreading characters across different speech
      * engines when multiple engines are installed on the device.
+     *
+     * When [unifiedVoiceKey] is provided, that exact voice is returned even if it requires network
+     * access (the user explicitly selected it). When [allowedVoiceKeys] is non-empty, selection is
+     * restricted to those explicitly selected voices.
      */
     fun pickMultiEngineLocalVoice(
         gender: String,
@@ -58,27 +62,57 @@ object CharacterVoiceCatalog {
         alreadyUsedVoiceKeys: Map<String, Int>,
         alreadyUsedEngines: Map<String, Int>,
         characterOrdinal: Int,
-        isNarrator: Boolean = false
+        isNarrator: Boolean = false,
+        allowedVoiceKeys: Set<String>? = null,
+        unifiedVoiceKey: String? = null
     ): AllocatedLocalVoice {
         val normGender = normalizeGender(gender)
-        // Second gate on the same rule: even if a caller hands us a list that still holds a
-        // network-required voice, it cannot be assigned.
-        val offlineVoices = availableVoices.filterNot { it.isNetworkRequired }
-        val localeMatches = filterVoicesByLocale(offlineVoices, preferredLocaleTag)
-        val pool = if (localeMatches.isNotEmpty()) localeMatches else offlineVoices
 
-        val genderMatched = pool.filter { classifyLocalVoiceGender(it.name) == normGender }
-        val candidates = when {
-            genderMatched.isNotEmpty() -> genderMatched
-            pool.isNotEmpty() -> pool
-            else -> emptyList()
+        // 1. Explicit unify mode: reuse the exact chosen voice if available on the device.
+        if (!isNarrator && !unifiedVoiceKey.isNullOrBlank()) {
+            val match = availableVoices.firstOrNull {
+                voiceKey(it.enginePackage, it.name).equals(unifiedVoiceKey, ignoreCase = true)
+            }
+            if (match != null) {
+                return AllocatedLocalVoice(
+                    enginePackage = match.enginePackage,
+                    voiceName = match.name,
+                    localeTag = match.localeTag.ifBlank { preferredLocaleTag },
+                    pitchOffset = 1.0f
+                )
+            }
+        }
+
+        // 2. Explicit user-selected voice pool (honors online voices the user deliberately checked).
+        val userPool = if (!isNarrator && !allowedVoiceKeys.isNullOrEmpty()) {
+            availableVoices.filter {
+                voiceKey(it.enginePackage, it.name) in allowedVoiceKeys
+            }
+        } else {
+            emptyList()
+        }
+
+        val candidates: List<TtsVoiceOption> = if (userPool.isNotEmpty()) {
+            userPool
+        } else {
+            val offlineVoices = availableVoices.filterNot { it.isNetworkRequired }
+            val localeMatches = filterVoicesByLocale(offlineVoices, preferredLocaleTag)
+            val pool = if (localeMatches.isNotEmpty()) localeMatches else offlineVoices
+            val genderMatched = pool.filter { classifyLocalVoiceGender(it.name) == normGender }
+            when {
+                genderMatched.isNotEmpty() -> genderMatched
+                // Never hand a known opposite-gender voice when gender is explicitly MALE or FEMALE.
+                normGender == GENDER_MALE || normGender == GENDER_FEMALE ->
+                    pool.filter { classifyLocalVoiceGender(it.name) == GENDER_NEUTRAL }.ifEmpty { pool }
+                pool.isNotEmpty() -> pool
+                else -> emptyList()
+            }
         }
 
         val chosen: TtsVoiceOption? = if (isNarrator) {
             candidates.firstOrNull { !it.isNetworkRequired }
                 ?: candidates.firstOrNull()
         } else {
-            // Sort by least-used voice key, then least-used engine package, then offline availability
             candidates.sortedWith(
                 compareBy<TtsVoiceOption> { v ->
                     alreadyUsedVoiceKeys[voiceKey(v.enginePackage, v.name)] ?: 0
@@ -93,30 +127,63 @@ object CharacterVoiceCatalog {
         val chosenVoiceName = chosen?.name.orEmpty()
         val chosenEngine = chosen?.enginePackage.orEmpty()
         val chosenLocale = chosen?.localeTag?.ifBlank { preferredLocaleTag } ?: preferredLocaleTag
-        val key = voiceKey(chosenEngine, chosenVoiceName)
-        val usageCount = if (chosenVoiceName.isNotBlank()) (alreadyUsedVoiceKeys[key] ?: 0) else characterOrdinal
-
-        val pitchOffset = when {
-            isNarrator -> 1.0f
-            normGender == GENDER_MALE -> {
-                val offsets = floatArrayOf(0.88f, 0.80f, 0.94f, 0.74f, 0.91f)
-                offsets[(usageCount + characterOrdinal).coerceAtLeast(0) % offsets.size]
-            }
-            normGender == GENDER_FEMALE -> {
-                val offsets = floatArrayOf(1.12f, 1.20f, 1.06f, 1.26f, 1.16f)
-                offsets[(usageCount + characterOrdinal).coerceAtLeast(0) % offsets.size]
-            }
-            else -> {
-                val offsets = floatArrayOf(1.0f, 0.95f, 1.05f, 0.92f)
-                offsets[(usageCount + characterOrdinal).coerceAtLeast(0) % offsets.size]
-            }
-        }
 
         return AllocatedLocalVoice(
             enginePackage = chosenEngine,
             voiceName = chosenVoiceName,
             localeTag = chosenLocale,
-            pitchOffset = pitchOffset
+            pitchOffset = 1.0f
+        )
+    }
+
+    /** Convenience wrapper applying male/female unify toggles and pools from [config]. */
+    fun pickLocalVoiceForConfig(
+        gender: String,
+        config: com.example.attribution.CastNarrativeConfig,
+        availableVoices: List<TtsVoiceOption>,
+        preferredLocaleTag: String,
+        alreadyUsedVoiceKeys: Map<String, Int>,
+        alreadyUsedEngines: Map<String, Int>,
+        characterOrdinal: Int,
+        isNarrator: Boolean = false
+    ): AllocatedLocalVoice {
+        val normGender = normalizeGender(gender)
+        val allowedKeys: Set<String>? = when {
+            isNarrator -> null
+            normGender == GENDER_MALE && config.selectedMaleVoiceKeys.isNotEmpty() ->
+                config.selectedMaleVoiceKeys.toSet()
+            normGender == GENDER_FEMALE && config.selectedFemaleVoiceKeys.isNotEmpty() ->
+                config.selectedFemaleVoiceKeys.toSet()
+            else -> null
+        }
+        val unifyKey: String? = when {
+            isNarrator -> null
+            normGender == GENDER_MALE && config.unifyMaleVoices -> {
+                config.selectedMaleVoiceKeys.firstOrNull()
+                    ?: availableVoices
+                        .filterNot { it.isNetworkRequired }
+                        .firstOrNull { classifyLocalVoiceGender(it.name) == GENDER_MALE }
+                        ?.let { voiceKey(it.enginePackage, it.name) }
+            }
+            normGender == GENDER_FEMALE && config.unifyFemaleVoices -> {
+                config.selectedFemaleVoiceKeys.firstOrNull()
+                    ?: availableVoices
+                        .filterNot { it.isNetworkRequired }
+                        .firstOrNull { classifyLocalVoiceGender(it.name) == GENDER_FEMALE }
+                        ?.let { voiceKey(it.enginePackage, it.name) }
+            }
+            else -> null
+        }
+        return pickMultiEngineLocalVoice(
+            gender = normGender,
+            availableVoices = availableVoices,
+            preferredLocaleTag = preferredLocaleTag,
+            alreadyUsedVoiceKeys = alreadyUsedVoiceKeys,
+            alreadyUsedEngines = alreadyUsedEngines,
+            characterOrdinal = characterOrdinal,
+            isNarrator = isNarrator,
+            allowedVoiceKeys = allowedKeys,
+            unifiedVoiceKey = unifyKey
         )
     }
 
@@ -151,25 +218,37 @@ object CharacterVoiceCatalog {
         return voices.filter { it.localeTag.startsWith(baseLang, ignoreCase = true) }
     }
 
+    private val KOKORO_FEMALE_PREFIX = Regex("""^(af|bf|ef|ff|hf|if|jf|pf|zf)[_\-]""", RegexOption.IGNORE_CASE)
+    private val KOKORO_MALE_PREFIX = Regex("""^(am|bm|em|fm|hm|im|jm|pm|zm)[_\-]""", RegexOption.IGNORE_CASE)
+
     /**
-     * Best-effort gender hint from common Android TTS voice naming conventions
-     * (Google Speech Services codes like iob/iog/iom/sfg/tpf/tpd/rjs, Samsung, Sherpa/Piper, RHVoice, etc.).
+     * Best-effort gender hint from common Android TTS voice naming conventions:
+     * Kokoro (`af_`/`bf_` female, `am_`/`bm_` male), Google Speech Services (`iob`/`iog`/`iom`/`sfg`),
+     * Samsung, Sherpa/Piper, RHVoice, etc.
      */
     fun classifyLocalVoiceGender(voiceName: String): String {
-        val lower = voiceName.lowercase(Locale.ROOT)
-        val maleHints = listOf(
-            "male", "-man", "_man", "-m-", "_m_", "iom", "iob", "tpd", "iol", "rjs",
-            "gba", "gbb", "gbd", "aud", "auc", "aum", "sfb", "sfd", "baritone",
-            "david", "mark", "james", "ryan", "alan", "joe", "danny", "bryce", "john", "arthur"
-        )
+        val trimmed = voiceName.trim()
+        val lower = trimmed.lowercase(Locale.ROOT)
+        // Check Kokoro prefixes strictly first so `bf_alice` / `bf_isabella` are never misclassified.
+        if (KOKORO_FEMALE_PREFIX.containsMatchIn(lower)) return GENDER_FEMALE
+        if (KOKORO_MALE_PREFIX.containsMatchIn(lower)) return GENDER_MALE
+
         val femaleHints = listOf(
             "female", "-woman", "_woman", "-f-", "_f_", "sfg", "tpf", "tpc", "iog",
             "gbf", "gbc", "auf", "aua", "sfa", "sfc", "soprano",
-            "samantha", "karen", "emma", "aria", "amy", "alba", "cori", "jenny", "kristin", "ljspeech"
+            "samantha", "karen", "emma", "aria", "amy", "alba", "cori", "jenny", "kristin",
+            "ljspeech", "alice", "isabella", "lily", "ember", "bella", "sarah", "nicole",
+            "sky", "jessica", "nova", "alloy", "heart"
+        )
+        val maleHints = listOf(
+            "male", "-man", "_man", "-m-", "_m_", "iom", "iob", "tpd", "iol", "rjs",
+            "gba", "gbb", "gbd", "aud", "auc", "aum", "sfb", "sfd", "baritone",
+            "david", "mark", "james", "ryan", "alan", "joe", "danny", "bryce", "john",
+            "arthur", "adam", "michael", "george", "daniel", "eric", "liam", "echo", "onyx",
+            "fenrir", "puck", "lewis", "fable"
         )
         if (femaleHints.any { lower.contains(it) }) return GENDER_FEMALE
         if (maleHints.any { lower.contains(it) }) return GENDER_MALE
         return GENDER_NEUTRAL
     }
-
 }

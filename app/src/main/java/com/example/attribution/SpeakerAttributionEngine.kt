@@ -43,7 +43,14 @@ class SpeakerAttributionEngine {
          */
         commonWords: Set<String> = emptySet()
     ): ChapterAttributionResult {
-        val paragraphs = if (!rawXhtml.isNullOrBlank()) {
+        val aligned = if (sentences.isNotEmpty()) {
+            XhtmlParagraphPreprocessor.fromReaderSentencesWithSceneBreaks(sentences, rawXhtml)
+        } else {
+            null
+        }
+        val paragraphs = if (aligned != null && aligned.paragraphs.isNotEmpty()) {
+            aligned.paragraphs
+        } else if (!rawXhtml.isNullOrBlank()) {
             val parsed = XhtmlParagraphPreprocessor.parseXhtml(rawXhtml)
             if (parsed.isNotEmpty()) parsed else XhtmlParagraphPreprocessor.fromSentences(sentences)
         } else {
@@ -55,7 +62,8 @@ class SpeakerAttributionEngine {
             existingCast = existingCast,
             narrativeConfig = narrativeConfig,
             ignoredNames = ignoredNames,
-            commonWords = commonWords
+            commonWords = commonWords,
+            sentenceSpansByParagraph = aligned?.sentenceSpansByParagraph
         )
     }
 
@@ -66,12 +74,18 @@ class SpeakerAttributionEngine {
         existingCast: List<CharacterProfile> = emptyList(),
         narrativeConfig: CastNarrativeConfig = CastNarrativeConfig(),
         ignoredNames: Set<String> = emptySet(),
-        commonWords: Set<String> = emptySet()
+        commonWords: Set<String> = emptySet(),
+        sentenceSpansByParagraph: Map<Int, List<XhtmlParagraphPreprocessor.AlignedSentenceSpan>>? = null
     ): ChapterAttributionResult {
         val collector = CharacterEvidenceCollector()
-        // A name the reader already owns is never dropped by the common-word test: their decision
-        // outranks the book's statistics.
-        val protectedKeys = existingCast.map { NameLexicon.key(it.canonicalName) }.toSet()
+        // Protect both canonical names and explicitly stored aliases from common-word pruning.
+        val protectedKeys = buildSet {
+            existingCast.forEach { profile ->
+                add(NameLexicon.key(profile.canonicalName))
+                profile.aliases.forEach { add(NameLexicon.key(it)) }
+            }
+        }
+        val explicitAliasMap = buildUnambiguousExplicitAliasMap(existingCast)
         val existingGenderMap = linkedMapOf<String, Pair<Gender, Float>>()
 
         // "Ignore in this book" is applied before anything is scanned, so an ignored name
@@ -124,7 +138,8 @@ class SpeakerAttributionEngine {
             // altogether.
             val mentions = (evidence.first + evidence.second.filter { mention ->
                 NameLexicon.key(mention.first) in strongNames ||
-                    mention.first.trim().split(' ').size >= 2
+                    mention.first.trim().split(' ').size >= 2 ||
+                    NameLexicon.hasTitleToken(mention.first)
             })
                 .sortedBy { it.second }
                 .filterNot { mention ->
@@ -140,12 +155,8 @@ class SpeakerAttributionEngine {
         }
 
         // Consolidate aliases early so "Lin" and "Lin Feng" do not split the vote in Pass 1.
-        var aliasLookup = classifier.buildAliasCanonicalMap(
-            mutableMapOf<String, CharacterEvidence>().apply {
-                collector.evidenceMap().forEach { (k, v) -> put(k, v) }
-            },
-            emptyMap()
-        )
+        // Uses immediate honorific/lexicon gender fallback when decisions are not yet available.
+        var aliasLookup = rebuildAliasLookup(collector, classifier, emptyMap(), explicitAliasMap, mergeEvidence = false)
 
         // ---- Pass 1: explicit speech tags ----
         val quotes = extractor.extractQuotes(
@@ -156,11 +167,10 @@ class SpeakerAttributionEngine {
             firstPersonName = firstPersonName
         )
 
-        aliasLookup = rebuildAliasLookup(collector, classifier)
-        extractor.canonicalizeQuoteSpeakers(quotes, aliasLookup)
-
-        // ---- Pass 4 (preliminary): genders, so the pronoun sieve knows who "she" can be ----
+        // ---- Pass 4 (preliminary): genders, so alias merging & the pronoun sieve know who "she" can be ----
         var decisions = classifier.classifyAll(collector.evidenceMap(), existingGenderMap, narrativeConfig)
+        aliasLookup = rebuildAliasLookup(collector, classifier, decisions, explicitAliasMap, mergeEvidence = false)
+        extractor.canonicalizeQuoteSpeakers(quotes, aliasLookup)
         var genderOf: (String) -> Gender = { name ->
             decisions[NameLexicon.key(name)]?.gender ?: classifier.inferImmediateGender(name)
         }
@@ -189,6 +199,7 @@ class SpeakerAttributionEngine {
             genderOf = genderOf
         )
         extractor.propagateSplitQuotePartners(quotes)
+        auditAssignments(quotes, aliasLookup)
 
         // Anyone the decoder or a sieve named must exist in the table, or they would speak a line
         // and then be missing from the chapter's cast.
@@ -196,9 +207,20 @@ class SpeakerAttributionEngine {
             q.speaker?.let { collector.ensureKnown(it) }
         }
 
-        // ---- Pass 4 (final) and Pass 5: genders and the cast ----
-        aliasLookup = rebuildAliasLookup(collector, classifier)
+        // ---- Pass 4 (final) and Pass 5: genders and balanced alias merge (once!) ----
+        decisions = classifier.classifyAll(collector.evidenceMap(), existingGenderMap, narrativeConfig)
+        aliasLookup = rebuildAliasLookup(collector, classifier, decisions, explicitAliasMap, mergeEvidence = true)
         extractor.canonicalizeQuoteSpeakers(quotes, aliasLookup)
+        for (q in quotes) {
+            val sp = q.speaker ?: continue
+            if (!q.isNonSpeech && q.method != AttributionMethod.EXPLICIT_REGEX &&
+                extractor.isSpeakerExcluded(sp, q.excludedSpeakers, aliasLookup)
+            ) {
+                q.speaker = null
+                q.confidence = 0f
+                q.method = AttributionMethod.NARRATOR
+            }
+        }
         decisions = classifier.classifyAll(collector.evidenceMap(), existingGenderMap, narrativeConfig)
         genderOf = { name -> decisions[NameLexicon.key(name)]?.gender ?: classifier.inferImmediateGender(name) }
 
@@ -228,8 +250,11 @@ class SpeakerAttributionEngine {
             narrativeConfig = narrativeConfig
         )
 
-        val sentenceAssignments = alignToReaderSentences(
+        val effectiveSpans = sentenceSpansByParagraph ?: buildFallbackSpans(paragraphs, sentences)
+        val (sentenceAssignments, quoteExports) = alignToReaderSentences(
+            paragraphs = paragraphs,
             sentences = sentences,
+            sentenceSpansByParagraph = effectiveSpans,
             quotes = quotes,
             aliasLookup = aliasLookup
         )
@@ -238,8 +263,39 @@ class SpeakerAttributionEngine {
             segments = segments,
             sentenceSpeakers = sentenceAssignments,
             characters = finalProfiles,
-            candidates = withReviewOnlyCandidates(cast.candidates, collector.reviewOnlyCandidates())
+            candidates = withReviewOnlyCandidates(cast.candidates, collector.reviewOnlyCandidates()),
+            quotes = quoteExports
         )
+    }
+
+    /**
+     * Builds an authoritative alias map from saved/imported cast profiles, omitting any alias
+     * claimed by two different canonical characters so ambiguity never routes silently.
+     */
+    private fun buildUnambiguousExplicitAliasMap(
+        existingCast: List<CharacterProfile>
+    ): Map<String, String> {
+        val owners = linkedMapOf<String, MutableSet<String>>()
+        val canonicalByKey = linkedMapOf<String, String>()
+        for (profile in existingCast) {
+            val canon = profile.canonicalName.trim()
+            if (canon.isEmpty() || canon.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true)) continue
+            val canonKey = NameLexicon.key(canon)
+            canonicalByKey[canonKey] = canon
+            owners.getOrPut(canonKey) { linkedSetOf() }.add(canonKey)
+            for (alias in profile.aliases) {
+                val aKey = NameLexicon.key(alias)
+                if (aKey.isNotEmpty()) owners.getOrPut(aKey) { linkedSetOf() }.add(canonKey)
+            }
+        }
+        val map = linkedMapOf<String, String>()
+        for ((aliasKey, ownerSet) in owners) {
+            if (ownerSet.size == 1) {
+                val ownerKey = ownerSet.first()
+                canonicalByKey[ownerKey]?.let { map[aliasKey] = it }
+            }
+        }
+        return map
     }
 
     /**
@@ -289,11 +345,20 @@ class SpeakerAttributionEngine {
 
     private fun rebuildAliasLookup(
         collector: CharacterEvidenceCollector,
-        classifier: BayesianGenderClassifier
+        classifier: BayesianGenderClassifier,
+        decisions: Map<String, GenderDecision>,
+        explicitAliasMap: Map<String, String>,
+        mergeEvidence: Boolean
     ): Map<String, String> {
         val mutable = mutableMapOf<String, CharacterEvidence>()
         collector.evidenceMap().forEach { (k, v) -> mutable[k] = v }
-        return classifier.buildAliasCanonicalMap(mutable, emptyMap())
+        val built = classifier.buildAliasCanonicalMap(mutable, decisions, mergeEvidence = mergeEvidence)
+            .toMutableMap()
+        // Explicit cast aliases always win so imported/user-approved aliases never drift.
+        explicitAliasMap.forEach { (aliasKey, canonName) ->
+            built[aliasKey] = canonName
+        }
+        return built
     }
 
     // -----------------------------------------------------------------------------------------
@@ -323,8 +388,11 @@ class SpeakerAttributionEngine {
             )
 
         for ((_, sceneQuotes) in quotes.groupBy { it.sceneId }) {
-            if (sceneQuotes.isEmpty()) continue
-            val ordered = sceneQuotes.sortedBy { it.quoteId }
+            // Non-speech spans and inner thoughts never advance or flip spoken alternation.
+            val ordered = sceneQuotes
+                .filterNot { it.isNonSpeech || it.isInnerThought }
+                .sortedBy { it.quoteId }
+            if (ordered.isEmpty()) continue
 
             // Candidate pool: everyone who speaks, is named, or is addressed in this scene.
             val roster = linkedSetOf<String>()
@@ -333,7 +401,23 @@ class SpeakerAttributionEngine {
                 paragraphMentions.getOrNull(q.paragraphIndex).orEmpty().forEach { roster.add(canon(it.first)) }
                 q.excludedSpeakers.forEach { roster.add(canon(it)) }
             }
-            if (roster.size < 2) allKnown.take(MAX_CANDIDATES).forEach { roster.add(it) }
+            // Names in narration belong to the local scene even if they never occur in
+            // the quote's own paragraph. Do not fill a one-person scene with people from
+            // another scene just to make a two-speaker decoder.
+            val sceneId = ordered.first().sceneId
+            val spokenParagraphs = ordered.mapTo(hashSetOf()) { it.paragraphIndex }
+            val thoughtOnlyParagraphs = sceneQuotes.filter { it.isInnerThought || it.isNonSpeech }
+                .mapTo(hashSetOf()) { it.paragraphIndex } - spokenParagraphs
+            for (pIdx in paragraphs.indices) {
+                if (paragraphSceneIds[pIdx] == sceneId && !paragraphs[pIdx].isSceneBreak &&
+                    pIdx !in thoughtOnlyParagraphs
+                ) {
+                    paragraphMentions[pIdx].forEach { roster.add(canon(it.first)) }
+                }
+            }
+            if (roster.isEmpty() && ordered.any { it.rawTargetPronoun != null }) {
+                allKnown.take(MAX_CANDIDATES).forEach { roster.add(it) }
+            }
             val candidates = roster
                 .filter { it.isNotBlank() && !it.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true) }
                 .distinctBy { NameLexicon.key(it) }
@@ -351,7 +435,7 @@ class SpeakerAttributionEngine {
                 for (delta in -2..2) {
                     val pIdx = q.paragraphIndex + delta
                     if (pIdx !in paragraphs.indices) continue
-                    if (paragraphSceneIds[pIdx] != q.sceneId) continue
+                    if (paragraphSceneIds[pIdx] != q.sceneId || pIdx in thoughtOnlyParagraphs) continue
                     val decay = when (delta) {
                         0 -> 1.0
                         -1, 1 -> 0.4
@@ -362,8 +446,10 @@ class SpeakerAttributionEngine {
                         weights[key] = (weights[key] ?: 0.0) + decay
                     }
                 }
-                val introduced = paragraphMentions.getOrNull(q.paragraphIndex - 1).orEmpty()
-                    .map { canon(it.first) }
+                val prevIdx = q.paragraphIndex - 1
+                val introduced = if (paragraphSceneIds.getOrNull(prevIdx) == q.sceneId && prevIdx !in thoughtOnlyParagraphs) {
+                    paragraphMentions.getOrNull(prevIdx).orEmpty().map { canon(it.first) }
+                } else emptyList()
                 val addressedAdjacent = ordered
                     .filter { it.paragraphIndex != q.paragraphIndex && kotlin.math.abs(it.quoteId - q.quoteId) <= 1 }
                     .flatMap { other -> other.excludedSpeakers.map { canon(it) } }
@@ -389,8 +475,27 @@ class SpeakerAttributionEngine {
                 if (q.speaker != null && q.confidence >= 0.70f) continue
                 if (extractor.isSpeakerExcluded(speaker, q.excludedSpeakers, aliasLookup)) continue
                 q.speaker = speaker
-                q.confidence = confidence.coerceAtLeast(0.55f)
+                q.confidence = confidence.coerceIn(0f, 1f)
                 q.method = AttributionMethod.VITERBI_HMM
+            }
+        }
+    }
+
+    /**
+     * Post-decode vocative safety audit: only clears low-confidence decoder guesses that
+     * violate hard vocative exclusion (never wipes valid turns just because a listener reacted).
+     */
+    private fun auditAssignments(
+        quotes: List<QuoteExtraction>,
+        aliasLookup: Map<String, String>
+    ) {
+        for (q in quotes) {
+            if (q.isNonSpeech || q.method != AttributionMethod.VITERBI_HMM || q.confidence >= 0.70f) continue
+            val assigned = q.speaker ?: continue
+            if (extractor.isSpeakerExcluded(assigned, q.excludedSpeakers, aliasLookup)) {
+                q.speaker = null
+                q.confidence = 0f
+                q.method = AttributionMethod.NARRATOR
             }
         }
     }
@@ -421,7 +526,7 @@ class SpeakerAttributionEngine {
         narrativeConfig: CastNarrativeConfig
     ): List<DialogueSegment> {
         val segments = mutableListOf<DialogueSegment>()
-        val quotesByParagraph = quotes.groupBy { it.paragraphIndex }
+        val quotesByParagraph = quotes.filterNot { it.isNonSpeech }.groupBy { it.paragraphIndex }
 
         fun narrationSegment(paragraphIndex: Int, text: String) {
             val trimmed = text.trim()
@@ -483,56 +588,151 @@ class SpeakerAttributionEngine {
         return segments
     }
 
+    private fun buildFallbackSpans(
+        paragraphs: List<ParagraphNode>,
+        sentences: List<ReaderSentence>
+    ): Map<Int, List<XhtmlParagraphPreprocessor.AlignedSentenceSpan>> {
+        if (sentences.isEmpty()) return emptyMap()
+        val out = linkedMapOf<Int, List<XhtmlParagraphPreprocessor.AlignedSentenceSpan>>()
+        val grouped = sentences.groupBy { it.paragraphIndex }
+        val validParaIndices = paragraphs.filterNot { it.isSceneBreak }.map { it.index }.toSet()
+        for ((pIdx, list) in grouped) {
+            if (pIdx !in validParaIndices) continue
+            val spans = mutableListOf<XhtmlParagraphPreprocessor.AlignedSentenceSpan>()
+            var cursor = 0
+            for (s in list.sortedBy { it.globalIndex }) {
+                val clean = NameLexicon.foldForNames(ChapterScriptSupport.stripZeroWidthChars(s.text))
+                val start = if (s.startInParagraph >= cursor) s.startInParagraph else cursor
+                spans.add(XhtmlParagraphPreprocessor.AlignedSentenceSpan(s, start, start + clean.length))
+                cursor = start + clean.length + 1
+            }
+            out[pIdx] = spans
+        }
+        return out
+    }
+
     /**
-     * Maps every reader sentence to a speaker, so the TTS layer can switch voices mid-paragraph.
+     * Exact character-offset aligner between extracted quotes and reader sentences.
      *
-     * A sentence is attributed to a quote when it contains that quote's text (or the quote contains
-     * the sentence, for a quote split across sentences); everything else is narration.
+     * - Pure single-speaker quote coverage (including multi-sentence quotes like `"1234. 567. 890"`)
+     *   keeps every overlapping sentence locked to that exact speaker.
+     * - Pure narration stays with `Narrator`.
+     * - Any sentence mixing narration and dialogue — or containing two distinct speakers — is NOT
+     *   assigned to the first speaker; it keeps its sentence ID, falls back safely to `Narrator`,
+     *   and is flagged `isMixed = true` for review.
      */
     private fun alignToReaderSentences(
+        paragraphs: List<ParagraphNode>,
         sentences: List<ReaderSentence>,
+        sentenceSpansByParagraph: Map<Int, List<XhtmlParagraphPreprocessor.AlignedSentenceSpan>>,
         quotes: List<QuoteExtraction>,
         aliasLookup: Map<String, String>
-    ): Map<Int, SentenceSpeakerAssignment> {
-        if (sentences.isEmpty()) return emptyMap()
+    ): Pair<Map<Int, SentenceSpeakerAssignment>, List<QuoteExportEntry>> {
+        val canon = { name: String -> aliasLookup[NameLexicon.key(name)] ?: name }
+        val speechQuotes = quotes.filterNot { it.isNonSpeech }
+        val quotesByRealPara = speechQuotes.groupBy { q ->
+            paragraphs.getOrNull(q.paragraphIndex)?.index ?: -1
+        }
+        val quoteSentenceIndices = mutableMapOf<Int, MutableList<Int>>()
+        val quoteIsMixed = mutableMapOf<Int, Boolean>()
+
         val assignments = linkedMapOf<Int, SentenceSpeakerAssignment>()
-        val quotesByParagraph = quotes.groupBy { it.paragraphIndex }
-
         for (sentence in sentences) {
-            val text = sentence.text.trim()
-            val paragraphQuotes = quotesByParagraph[sentence.paragraphIndex].orEmpty()
+            val paraSpans = sentenceSpansByParagraph[sentence.paragraphIndex].orEmpty()
+            val span = paraSpans.firstOrNull { it.sentence.globalIndex == sentence.globalIndex }
+            val paraQuotes = quotesByRealPara[sentence.paragraphIndex].orEmpty()
 
-            var matched = paragraphQuotes.firstOrNull { q ->
-                q.quoteText.isNotBlank() && (
-                    text.contains(q.quoteText, ignoreCase = true) ||
-                        q.quoteText.contains(DialogueText.stripOuterQuotes(text), ignoreCase = true) ||
-                        DialogueText.tokenOverlapRatio(text, q.quoteText) >= 0.55f
-                    )
+            if (span == null || paraQuotes.isEmpty()) {
+                assignments[sentence.globalIndex] = SentenceSpeakerAssignment(
+                    sentenceIndex = sentence.globalIndex,
+                    speakerName = CharacterVoiceCatalog.NARRATOR_NAME
+                )
+                continue
             }
 
-            // Paragraph numbering can differ between the raw XHTML and the reader's sentences, so
-            // fall back to a chapter-wide search when the sentence clearly holds dialogue.
-            if (matched == null && DialogueText.containsDialogueQuotes(text)) {
-                val stripped = DialogueText.stripOuterQuotes(text)
-                matched = quotes.firstOrNull { q ->
-                    q.quoteText.isNotBlank() && (
-                        text.contains(q.quoteText, ignoreCase = true) ||
-                            (stripped.length >= 4 && q.quoteText.contains(stripped, ignoreCase = true)) ||
-                            DialogueText.tokenOverlapRatio(stripped, q.quoteText) >= 0.65f
-                        )
-                }
+            val overlapping = paraQuotes.filter { q ->
+                q.startOffset < span.endOffset && q.endOffset > span.startOffset
             }
 
-            val speaker = matched?.speaker?.let { aliasLookup[NameLexicon.key(it)] ?: it }
-                ?: CharacterVoiceCatalog.NARRATOR_NAME
+            if (overlapping.isEmpty()) {
+                assignments[sentence.globalIndex] = SentenceSpeakerAssignment(
+                    sentenceIndex = sentence.globalIndex,
+                    speakerName = CharacterVoiceCatalog.NARRATOR_NAME
+                )
+                continue
+            }
 
-            assignments[sentence.globalIndex] = SentenceSpeakerAssignment(
-                sentenceIndex = sentence.globalIndex,
-                speakerName = speaker,
-                deliveryCue = matched?.deliveryCue.orEmpty()
+            overlapping.forEach { q ->
+                quoteSentenceIndices.getOrPut(q.quoteId) { mutableListOf() }.add(sentence.globalIndex)
+            }
+
+            val paraText = paragraphs.firstOrNull { !it.isSceneBreak && it.index == sentence.paragraphIndex }?.rawText.orEmpty()
+            val hasNarrationOutsideQuotes = hasWordCharsOutsideRanges(
+                text = paraText,
+                spanStart = span.startOffset,
+                spanEnd = span.endOffset,
+                quoteRanges = overlapping.map { it.startOffset to it.endOffset }
+            )
+            val distinctSpeakers = overlapping.map { q ->
+                q.speaker?.let { canon(it) } ?: CharacterVoiceCatalog.NARRATOR_NAME
+            }.distinctBy { NameLexicon.key(it) }
+
+            val isMixed = hasNarrationOutsideQuotes || distinctSpeakers.size > 1 || overlapping.size > 1
+            if (isMixed) {
+                overlapping.forEach { q -> quoteIsMixed[q.quoteId] = true }
+                assignments[sentence.globalIndex] = SentenceSpeakerAssignment(
+                    sentenceIndex = sentence.globalIndex,
+                    speakerName = CharacterVoiceCatalog.NARRATOR_NAME,
+                    deliveryCue = "",
+                    source = com.example.tts.AssignmentSource.AUTO,
+                    isMixed = true
+                )
+            } else {
+                val chosen = overlapping.first()
+                val speaker = chosen.speaker?.let { canon(it) } ?: CharacterVoiceCatalog.NARRATOR_NAME
+                assignments[sentence.globalIndex] = SentenceSpeakerAssignment(
+                    sentenceIndex = sentence.globalIndex,
+                    speakerName = speaker,
+                    deliveryCue = chosen.deliveryCue,
+                    source = com.example.tts.AssignmentSource.AUTO,
+                    isMixed = false
+                )
+            }
+        }
+
+        val quoteExports = speechQuotes.map { q ->
+            val realParaIndex = paragraphs.getOrNull(q.paragraphIndex)?.index ?: q.paragraphIndex
+            QuoteExportEntry(
+                quoteId = q.quoteId,
+                paragraphIndex = realParaIndex,
+                quoteText = q.quoteText,
+                preContext = q.preContext.takeLast(80),
+                postContext = q.postContext.take(80),
+                speaker = q.speaker?.let { canon(it) } ?: CharacterVoiceCatalog.NARRATOR_NAME,
+                deliveryCue = q.deliveryCue,
+                sentenceIndices = quoteSentenceIndices[q.quoteId].orEmpty().distinct().sorted(),
+                isMixed = quoteIsMixed[q.quoteId] == true
             )
         }
-        return assignments
+        return assignments to quoteExports
+    }
+
+    private fun hasWordCharsOutsideRanges(
+        text: String,
+        spanStart: Int,
+        spanEnd: Int,
+        quoteRanges: List<Pair<Int, Int>>
+    ): Boolean {
+        if (text.isEmpty()) return false
+        val safeStart = spanStart.coerceIn(0, text.length)
+        val safeEnd = spanEnd.coerceIn(safeStart, text.length)
+        for (i in safeStart until safeEnd) {
+            val ch = text[i]
+            if (!ch.isLetterOrDigit()) continue
+            val insideAnyQuote = quoteRanges.any { (qs, qe) -> i in qs until qe }
+            if (!insideAnyQuote) return true
+        }
+        return false
     }
 
     private companion object {

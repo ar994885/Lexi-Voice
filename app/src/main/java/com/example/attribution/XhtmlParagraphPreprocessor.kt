@@ -46,6 +46,17 @@ object XhtmlParagraphPreprocessor {
         "&hellip;" to "..."
     )
 
+    data class AlignedSentenceSpan(
+        val sentence: ReaderSentence,
+        val startOffset: Int,
+        val endOffset: Int
+    )
+
+    data class AlignedParagraphSet(
+        val paragraphs: List<ParagraphNode>,
+        val sentenceSpansByParagraph: Map<Int, List<AlignedSentenceSpan>>
+    )
+
     fun parseXhtml(rawXhtml: String): List<ParagraphNode> {
         if (rawXhtml.isBlank()) return emptyList()
         val xmlNodes = runCatching { parseStrictlySafeXml(rawXhtml) }.getOrNull()
@@ -53,16 +64,142 @@ object XhtmlParagraphPreprocessor {
         return parseHtmlFallback(rawXhtml)
     }
 
+    /**
+     * Builds ordered [ParagraphNode] blocks directly from the reader's [sentences], preserving
+     * each sentence's real [ReaderSentence.paragraphIndex] and exact `[startOffset, endOffset)`
+     * spans (honoring [ReaderSentence.startInParagraph] / [ReaderSentence.endInParagraph] when
+     * consistent after zero-width normalization), while injecting synthetic scene-break nodes
+     * (`index = -1, isSceneBreak = true`) wherever [rawXhtml] has `<hr/>`, blank separators,
+     * or separator lines between paragraphs.
+     */
+    fun fromReaderSentencesWithSceneBreaks(
+        sentences: List<ReaderSentence>,
+        rawXhtml: String?
+    ): AlignedParagraphSet {
+        if (sentences.isEmpty()) return AlignedParagraphSet(emptyList(), emptyMap())
+
+        val grouped = sentences.groupBy { it.paragraphIndex }.toSortedMap()
+        val sceneBreakBeforeParagraphs = if (!rawXhtml.isNullOrBlank()) {
+            detectSceneBreakParagraphs(rawXhtml, grouped)
+        } else {
+            emptySet()
+        }
+
+        val paragraphs = mutableListOf<ParagraphNode>()
+        val spansByPara = linkedMapOf<Int, List<AlignedSentenceSpan>>()
+
+        for ((realParaIndex, rawParaSentences) in grouped) {
+            val ordered = rawParaSentences.sortedBy { it.globalIndex }
+            val sb = StringBuilder()
+            val spans = mutableListOf<AlignedSentenceSpan>()
+            var lastEnd = 0
+            for ((idx, sentence) in ordered.withIndex()) {
+                val clean = NameLexicon.foldForNames(ChapterScriptSupport.stripZeroWidthChars(sentence.text))
+                val targetStart = ChapterScriptSupport.stripZeroWidthChars(sentence.text).let {
+                    if (idx == 0 && sentence.startInParagraph == 0) 0
+                    else if (sentence.startInParagraph >= lastEnd && sentence.startInParagraph - lastEnd <= 4) {
+                        sentence.startInParagraph
+                    } else {
+                        if (sb.isNotEmpty()) lastEnd + 1 else 0
+                    }
+                }
+                while (sb.length < targetStart) sb.append(' ')
+                val startOffset = sb.length
+                sb.append(clean)
+                val endOffset = sb.length
+                spans.add(AlignedSentenceSpan(sentence = sentence, startOffset = startOffset, endOffset = endOffset))
+                lastEnd = endOffset
+            }
+
+            val joined = sb.toString()
+            if (joined.isBlank()) {
+                if (paragraphs.lastOrNull()?.isSceneBreak == false) {
+                    paragraphs.add(ParagraphNode(index = -1, rawText = "", isSceneBreak = true))
+                }
+                continue
+            }
+
+            if (realParaIndex in sceneBreakBeforeParagraphs && paragraphs.lastOrNull()?.isSceneBreak == false) {
+                paragraphs.add(ParagraphNode(index = -1, rawText = "", isSceneBreak = true))
+            }
+
+            if (isSceneBreakText(joined)) {
+                if (paragraphs.lastOrNull()?.isSceneBreak == false) {
+                    paragraphs.add(ParagraphNode(index = -1, rawText = "", isSceneBreak = true))
+                }
+            } else {
+                paragraphs.add(ParagraphNode(index = realParaIndex, rawText = joined, isSceneBreak = false))
+                spansByPara[realParaIndex] = spans
+            }
+        }
+        return AlignedParagraphSet(paragraphs, spansByPara)
+    }
+
+    private fun detectSceneBreakParagraphs(
+        rawXhtml: String,
+        grouped: Map<Int, List<ReaderSentence>>
+    ): Set<Int> {
+        val xhtmlNodes = parseXhtml(rawXhtml)
+        if (xhtmlNodes.none { it.isSceneBreak }) return emptySet()
+
+        val breakBefore = mutableSetOf<Int>()
+        val paraEntries = grouped.entries.toList()
+        var pCursor = 0
+        var pendingBreak = false
+
+        fun normForMatch(s: String): String =
+            NameLexicon.foldForNames(ChapterScriptSupport.stripZeroWidthChars(s))
+                .replace('\u00A0', ' ')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .lowercase(Locale.ROOT)
+
+        for (node in xhtmlNodes) {
+            if (node.isSceneBreak) {
+                pendingBreak = true
+                continue
+            }
+            val nodeKey = normForMatch(node.rawText)
+            if (nodeKey.isEmpty()) continue
+            var foundIdx = -1
+            val searchLimit = minOf(paraEntries.size, pCursor + 6)
+            for (k in pCursor until searchLimit) {
+                val paraKey = normForMatch(paraEntries[k].value.joinToString(" ") { it.text })
+                if (paraKey.isEmpty()) continue
+                if (paraKey == nodeKey ||
+                    (nodeKey.length >= 12 && paraKey.contains(nodeKey.take(12))) ||
+                    (paraKey.length >= 12 && nodeKey.contains(paraKey.take(12)))
+                ) {
+                    foundIdx = k
+                    break
+                }
+            }
+            if (foundIdx >= 0) {
+                if (pendingBreak) {
+                    breakBefore.add(paraEntries[foundIdx].key)
+                    pendingBreak = false
+                }
+                pCursor = foundIdx + 1
+            }
+        }
+        return breakBefore
+    }
+
     fun fromSentences(sentences: List<ReaderSentence>): List<ParagraphNode> {
         if (sentences.isEmpty()) return emptyList()
         val grouped = sentences.groupBy { it.paragraphIndex }.toSortedMap()
         val nodes = mutableListOf<ParagraphNode>()
-        var idx = 0
-        for ((_, paraSentences) in grouped) {
+        for ((paraIndex, paraSentences) in grouped) {
             val joined = cleanWhitespace(paraSentences.joinToString(" ") { it.text })
             if (joined.isEmpty()) continue
             val isBreak = isSceneBreakText(joined)
-            nodes.add(ParagraphNode(index = idx++, rawText = if (isBreak) "" else joined, isSceneBreak = isBreak))
+            nodes.add(
+                ParagraphNode(
+                    index = if (isBreak) -1 else paraIndex,
+                    rawText = if (isBreak) "" else joined,
+                    isSceneBreak = isBreak
+                )
+            )
         }
         return nodes
     }

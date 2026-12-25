@@ -139,10 +139,12 @@ internal object SpeakerLexicon {
             "Sect|Clan|Hall|Peak|Pavilion|Supreme|Heavenly|Demon|Immortal|Divine|Royal|Crown|" +
             "Vice|Inner|Outer|Core|Elder|Deputy|Acting)\\s+)?" +
             "(?:Elder|Master|Sister|Brother|Uncle|Aunt|Nephew|Niece|Patriarch|Matriarch|Ancestor|" +
-            "Leader|Lord|Lady|Sir|Madam|Madame|Dame|Duke|Duchess|Count|Countess|Baron|Baroness|" +
+            "Leader|Lord|Lady|Sir|Madam|Madame|Dame|Granny|Grandma|Grandpa|Nanny|Matron|Abbess|" +
+            "Duke|Duchess|Count|Countess|Baron|Baroness|Marquis|Viscount|Dowager|" +
             "Prince|Princess|King|Queen|Emperor|Empress|Consort|Concubine|General|Captain|" +
-            "Commander|Lieutenant|Sergeant|Officer|Doctor|Dr\\.|Professor|Prof\\.|Mr\\.|Mrs\\.|" +
-            "Ms\\.|Miss|Father|Mother|Saint|Saintess|Fairy|Disciple|Senior|Junior)"
+            "Commander|Lieutenant|Sergeant|Officer|Prefect|Governor|Protector|Doctor|Dr\\.|" +
+            "Professor|Prof\\.|Mr\\.|Mrs\\.|Ms\\.|Miss|Father|Mother|Saint|Saintess|Fairy|" +
+            "Abbot|Monk|Daoist|Taoist|Disciple|Senior|Junior)"
 
     /** A name phrase: optional title prefix plus one to three capitalised words. */
     val NAME_PHRASE_PATTERN: String =
@@ -398,12 +400,15 @@ internal object SpeakerLexicon {
     val SINGLE_WORD_HONORIFICS: Set<String> = setOf(
         "mr", "mrs", "ms", "miss", "mx", "dr", "doctor", "prof", "professor",
         "sir", "madam", "madame", "dame", "lord", "lady", "duke", "duchess",
-        "count", "countess", "earl", "viscount", "baron", "baroness",
+        "count", "countess", "earl", "viscount", "baron", "baroness", "marquis",
+        "dowager", "granny", "grandma", "grandmother", "grandpa", "grandfather",
+        "nanny", "matron", "abbess", "abbot", "priestess", "mistress",
         "king", "queen", "prince", "princess", "emperor", "empress", "consort",
-        "elder", "master", "patriarch", "matriarch", "ancestor",
+        "concubine", "elder", "master", "patriarch", "matriarch", "ancestor",
         "brother", "sister", "uncle", "aunt", "father", "mother",
         "captain", "general", "commander", "lieutenant", "sergeant", "admiral",
-        "colonel", "major", "saint", "saintess", "fairy"
+        "colonel", "major", "prefect", "governor", "protector", "saint", "saintess",
+        "fairy", "monk", "daoist", "taoist"
     )
 
     /**
@@ -500,25 +505,63 @@ internal object SpeakerLexicon {
      */
     val FEMALE_HONORIFICS: List<String> = listOf(
         "senior sister", "junior sister", "martial sister", "martial aunt", "martial niece",
-        "young miss", "young lady", "old madam", "crown princess", "imperial consort",
-        "mrs.", "mrs", "ms.", "ms", "miss", "madam", "madame", "dame", "lady",
+        "young miss", "young lady", "old madam", "old woman", "crown princess", "imperial consort",
+        "empress dowager", "mrs.", "mrs", "ms.", "ms", "miss", "madam", "madame", "dame", "lady",
+        "mistress", "granny", "grandma", "grandmother", "nanny", "matron", "abbess", "priestess",
         "duchess", "countess", "baroness", "queen", "princess", "empress", "consort",
         "concubine", "matriarch", "saintess", "fairy", "sister", "aunt", "mother",
-        "goddess", "girl", "daughter", "wife", "widow"
+        "goddess", "girl", "daughter", "wife", "widow", "maiden", "damsel", "dowager"
     )
 
     val MALE_HONORIFICS: List<String> = listOf(
         "senior brother", "junior brother", "martial brother", "martial uncle",
-        "martial nephew", "young master", "young lord", "old master", "crown prince",
-        "mr.", "mr", "sir", "lord", "duke", "count", "earl", "viscount", "baron",
+        "martial nephew", "young master", "young lord", "old master", "old man", "crown prince",
+        "mr.", "mr", "sir", "lord", "duke", "count", "earl", "viscount", "baron", "marquis",
+        "grandpa", "grandfather", "abbot", "monk",
         "king", "prince", "emperor", "patriarch", "brother", "uncle", "father",
         "boy", "son", "husband", "widower"
     )
 
     /**
-     * Given names with a strong, well-known gender in English and romanised Chinese. Used as a
-     * name prior only when the narrative pronouns said nothing — a name is much weaker evidence
-     * than "she" appearing six times next to it.
+     * Common romanised Chinese surnames. In *Surname Given* order, the first token is the surname
+     * and carries NO gender signal — treating `"Lin"` in `"Lin Qingyi"` as male biased every female
+     * character of that family toward `MALE`.
+     */
+    val CHINESE_SURNAMES: Set<String> = setOf(
+        "bai", "cai", "cao", "chen", "cheng", "cui", "deng", "ding", "dong", "du", "duan",
+        "fan", "fang", "feng", "fu", "gao", "gu", "guo", "han", "he", "hong", "hou", "hu",
+        "huang", "ji", "jia", "jiang", "jin", "kang", "kong", "lai", "lan", "lei", "li",
+        "liang", "liao", "lin", "liu", "long", "lu", "luo", "ma", "mao", "meng", "mo", "mu",
+        "ni", "ning", "ou", "pan", "peng", "qi", "qian", "qiao", "qin", "qiu", "qu", "ren",
+        "ruan", "shao", "shen", "shi", "song", "su", "sun", "tan", "tang", "tao", "tian",
+        "tong", "wan", "wang", "wei", "wen", "wu", "xia", "xiang", "xiao", "xie", "xin",
+        "xiong", "xu", "xue", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yu", "yuan",
+        "yue", "zeng", "zhang", "zhao", "zheng", "zhong", "zhou", "zhu", "zhuang", "zou"
+    )
+
+    /**
+     * Generic unnamed role labels that should stay in review candidates rather than being
+     * auto-promoted into the speaking cast as if they were unique individuals.
+     */
+    val GENERIC_ROLE_NAMES: Set<String> = setOf(
+        "imperial guard", "royal guard", "city guard", "palace guard", "guard", "guards",
+        "old man", "old woman", "old beggar", "old monk", "old taoist", "old daoist",
+        "blind old man", "blind man", "blind woman", "beggar", "young miss", "young master",
+        "young lady", "young man", "young woman", "martial saint", "martial artist",
+        "taoist", "daoist", "monk", "priest", "priestess", "prefect", "protector",
+        "commander", "general", "captain", "elder", "master", "sect leader", "sect master",
+        "clan leader", "servant", "maid", "butler", "steward", "soldier", "bandit",
+        "assassin", "spy", "messenger", "scout", "doctor", "physician", "shopkeeper",
+        "innkeeper", "waiter", "driver", "coachman", "merchant", "villager", "bystander",
+        "passerby", "onlooker", "stranger", "youth", "disciple", "narrator", "marquis",
+        "duke", "prince", "princess", "emperor", "empress", "king", "queen", "minister",
+        "official", "scholar", "hunter", "farmer", "fisherman", "child", "boy", "girl"
+    )
+
+    /**
+     * Unambiguously gendered given names (Western + strongly gendered romanised names).
+     * Common surnames and unisex tokens are deliberately excluded so surname-first names are never
+     * mis-gendered.
      */
     val FEMALE_NAME_LEXICON: Set<String> = setOf(
         "elena", "elaina", "aria", "mei", "lyra", "claire", "clara", "sarah", "sara",
@@ -531,14 +574,13 @@ internal object SpeakerLexicon {
         "skylar", "lucy", "paisley", "everly", "anna", "caroline", "nova", "genesis",
         "emilia", "kennedy", "samantha", "maya", "willow", "kinsley", "naomi", "aaliyah",
         "alice", "rachel", "rebecca", "jessica", "jennifer", "amanda",
-        "melissa", "nicole", "michelle", "kim", "amy", "angela", "helen", "diana",
-        "ruth", "rose", "iris", "ivy", "jade", "ruby", "pearl", "qing", "xue", "yan",
-        "yao", "wan", "ning", "rou", "lan", "ying", "fei", "yu", "zi", "ling", "yun",
+        "melissa", "nicole", "michelle", "amy", "angela", "helen", "diana",
+        "ruth", "rose", "iris", "ivy", "jade", "ruby", "pearl",
         "catherine", "katherine", "kate", "mary", "margaret", "anne", "jane", "susan"
     )
 
     val MALE_NAME_LEXICON: Set<String> = setOf(
-        "marcus", "chen", "lin", "feng", "arthur", "john", "james", "robert", "michael",
+        "marcus", "arthur", "john", "james", "robert", "michael",
         "william", "david", "richard", "joseph", "thomas", "charles", "christopher",
         "daniel", "matthew", "anthony", "mark", "donald", "steven", "paul", "andrew",
         "joshua", "kenneth", "kevin", "brian", "george", "edward", "ronald", "timothy",
@@ -550,8 +592,7 @@ internal object SpeakerLexicon {
         "noah", "gerald", "carl", "terry", "sean", "austin", "lucas", "liam",
         "mason", "logan", "oliver", "elijah", "aiden", "jackson", "sebastian", "mateo",
         "owen", "wyatt", "luke", "jayden", "dylan", "grayson", "levi", "isaac", "gabriel",
-        "julian", "leo", "jaxon", "lincoln", "hao", "long", "wei", "jian", "xuan",
-        "tian", "ming", "han", "zhao", "kai", "yang", "victor", "vincent", "leon", "roland"
+        "julian", "leo", "jaxon", "lincoln", "victor", "vincent", "leon", "roland"
     )
 }
 
@@ -805,10 +846,42 @@ internal object NameLexicon {
         return null
     }
 
-    /** The given name used for the lexicon and morphology priors. */
+    /**
+     * The given name used for the lexicon and morphology priors.
+     *
+     * For two-word names starting with a common Chinese surname (e.g. `Lin Qingyi`), returns the
+     * second token rather than the surname so surnames never bias gender.
+     */
     fun extractGivenNameToken(name: String): String {
         val stripped = stripLeadingHonorific(name)
-        return stripped.split(WHITESPACE).firstOrNull().orEmpty()
+        val tokens = stripped.split(WHITESPACE).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return ""
+        val firstLower = tokens.first().lowercase(Locale.ROOT).trimEnd('.')
+        if (tokens.size >= 2 && firstLower in SpeakerLexicon.CHINESE_SURNAMES) {
+            return tokens[1]
+        }
+        return tokens.first()
+    }
+
+    /** True when [name] is a bare unnamed role label like `Imperial Guard` or `Old Beggar`. */
+    fun isGenericRoleName(name: String): Boolean {
+        val normalized = name.trim().lowercase(Locale.ROOT).replace(WHITESPACE, " ")
+        if (normalized in SpeakerLexicon.GENERIC_ROLE_NAMES) return true
+        val tokens = normalized.split(' ').filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return true
+        // Single-word honorific/role without a proper name
+        if (tokens.size == 1 && (tokens[0] in SpeakerLexicon.HONORIFIC_ONLY_WORDS || tokens[0] in SpeakerLexicon.GENERIC_ROLE_NAMES)) {
+            return true
+        }
+        return false
+    }
+
+    /** True when [name] is purely `<Title> <Surname>` (e.g. `General Shen`, `Brother Bai`, `Emperor Ji`). */
+    fun isTitlePlusSingleToken(name: String): Boolean {
+        val honorific = extractLeadingHonorific(name) ?: return false
+        val stripped = stripLeadingHonorific(name)
+        val tokens = stripped.split(WHITESPACE).filter { it.isNotBlank() }
+        return honorific.isNotBlank() && tokens.size == 1
     }
 
     /** Whole-word, case-insensitive containment. `sister` must not match `stepsister`. */

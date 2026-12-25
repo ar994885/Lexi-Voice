@@ -63,14 +63,34 @@ data class CharacterProfile(
     val assignedLocaleTag: String = "",
     val colorHex: String = "#C96528",
     /** Times this name sat beside a speech verb, summed across the chapters that found it. */
-    val speechTagHits: Int = 0
+    val speechTagHits: Int = 0,
+    /** Raw distance-weighted pronoun evidence, carried for book-wide Bayesian reconciliation. */
+    val malePronounWeight: Double = 0.0,
+    val femalePronounWeight: Double = 0.0,
+    val neutralPronounWeight: Double = 0.0,
+    val malePronounHits: Int = 0,
+    val femalePronounHits: Int = 0,
+    /** Up to 5 short real text snippets evidencing this character (used for optional AI verification). */
+    val evidenceSnippets: List<String> = emptyList()
 )
 
-/** Narrator voice plus the optional first-person protagonist used to resolve `I said`. */
+/**
+ * Narrator voice, optional first-person protagonist / Main POV, and per-gender voice pool settings.
+ *
+ * All new fields default to backward-compatible values so older JSON snapshots parse cleanly.
+ */
 data class CastNarrativeConfig(
     val narratorGender: Gender = Gender.NEUTRAL,
     val firstPersonProtagonistName: String = "",
-    val firstPersonProtagonistGender: Gender = Gender.NEUTRAL
+    val firstPersonProtagonistGender: Gender = Gender.NEUTRAL,
+    /** When true, every male character reuses the first voice in [selectedMaleVoiceKeys] (or first eligible male voice). */
+    val unifyMaleVoices: Boolean = false,
+    /** User-selected TTS voice keys (`enginePackage::voiceName`) eligible for male auto-assignment. Empty = all available. */
+    val selectedMaleVoiceKeys: List<String> = emptyList(),
+    /** When true, every female character reuses the first voice in [selectedFemaleVoiceKeys] (or first eligible female voice). */
+    val unifyFemaleVoices: Boolean = false,
+    /** User-selected TTS voice keys (`enginePackage::voiceName`) eligible for female auto-assignment. Empty = all available. */
+    val selectedFemaleVoiceKeys: List<String> = emptyList()
 )
 
 /** The whole persisted cast for one book. */
@@ -128,13 +148,28 @@ data class CastCandidate(
     val firstParagraphIndex: Int = -1
 )
 
+/** One extracted speech quote with its stable ID, surrounding context, and overlapping reader sentence indices. */
+data class QuoteExportEntry(
+    val quoteId: Int,
+    val paragraphIndex: Int,
+    val quoteText: String,
+    val preContext: String,
+    val postContext: String,
+    val speaker: String,
+    val deliveryCue: String = "",
+    val sentenceIndices: List<Int> = emptyList(),
+    val isMixed: Boolean = false
+)
+
 /** Everything one chapter produces. */
 data class ChapterAttributionResult(
     val segments: List<DialogueSegment>,
     val sentenceSpeakers: Map<Int, SentenceSpeakerAssignment>,
     val characters: List<CharacterProfile>,
     /** Names that were found but not promoted, for the reader to review. */
-    val candidates: List<CastCandidate> = emptyList()
+    val candidates: List<CastCandidate> = emptyList(),
+    /** Stable extracted speech quotes mapped to their reader sentence indices. */
+    val quotes: List<QuoteExportEntry> = emptyList()
 )
 
 // ---------------------------------------------------------------------------------------------
@@ -170,7 +205,12 @@ internal data class QuoteExtraction(
     /** Characters addressed *inside* this quote; they can never be its speaker. */
     val excludedSpeakers: MutableSet<String> = linkedSetOf(),
     /** The other half of a `"…," he said, "…"` split quote in the same paragraph. */
-    var splitPartnerQuoteId: Int? = null
+    var splitPartnerQuoteId: Int? = null,
+    /** True when the quoted span is a panel, title, term reference, or placeholder rather than speech. */
+    var isNonSpeech: Boolean = false,
+    var nonSpeechClass: String = "",
+    /** True when the quote is an internal thought and must not flip spoken dialogue alternation. */
+    var isInnerThought: Boolean = false
 )
 
 /**
@@ -209,7 +249,9 @@ internal data class CharacterEvidence(
     var seededAsPerson: Boolean = false,
     /** The sentence the name first appeared in, shown when a candidate is reviewed. */
     var firstMentionLine: String = "",
-    var firstParagraphIndex: Int = -1
+    var firstParagraphIndex: Int = -1,
+    /** Short real sentences mentioning/tagging this character (capped at 5 per chapter). */
+    val evidenceSnippets: MutableList<String> = mutableListOf()
 )
 
 /**

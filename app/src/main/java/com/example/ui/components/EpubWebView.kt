@@ -47,7 +47,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -138,6 +137,10 @@ private class EpubZipHolder(
 
 private class LexiBookWebView(context: Context) : WebView(context) {
     var isDestroyedOrDead: Boolean = false
+    var chapterLoadToken = 0L
+    var initializedChapterToken = 0L
+    var appliedReaderSettings: ReaderSettings? = null
+    var appliedForceScroll = false
     var isPagedMode: Boolean = false
     var hasPrevChapter: Boolean = false
     var hasNextChapter: Boolean = false
@@ -157,6 +160,10 @@ private class LexiBookWebView(context: Context) : WebView(context) {
     private var isHorizontalSwipe = false
     private var activePull = ChapterPullDirection.NONE
     private var currentProgress = 0f
+    private var pullStartRawY = 0f
+    private var startedAtTop = false
+    private var startedAtBottom = false
+    private var lastDragRawY = 0f
     private val touchSlop by lazy { ViewConfiguration.get(context).scaledTouchSlop.toFloat() }
     private val swipeThresholdPx by lazy { 42f * resources.displayMetrics.density }
     private val triggerThresholdPx by lazy { 150f * resources.displayMetrics.density }
@@ -216,7 +223,7 @@ private class LexiBookWebView(context: Context) : WebView(context) {
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
-        if (!isPagedMode && abs(t - oldt) > 24) {
+        if (!isPagedMode && chapterLoadToken == initializedChapterToken && abs(t - oldt) > 24) {
             onScrollPositionChanged?.invoke(t)
             // Same position, expressed as a share of what can actually scroll. Read from the
             // view rather than from the page, so it needs no JS round trip.
@@ -225,6 +232,11 @@ private class LexiBookWebView(context: Context) : WebView(context) {
                 if (scrollable > 0) (t.toFloat() / scrollable).coerceIn(0f, 1f) else 0f
             )
         }
+    }
+
+    fun currentScrollFraction(): Float {
+        val available = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(0)
+        return if (available > 0) (scrollY.toFloat() / available).coerceIn(0f, 1f) else 0f
     }
 
     /**
@@ -293,7 +305,6 @@ private class LexiBookWebView(context: Context) : WebView(context) {
     }
 
     override fun onDetachedFromWindow() {
-        handler?.removeCallbacksAndMessages(null)
         activeActionMode = null
         super.onDetachedFromWindow()
     }
@@ -305,6 +316,7 @@ private class LexiBookWebView(context: Context) : WebView(context) {
             isHorizontalSwipe = false
             activePull = ChapterPullDirection.NONE
             currentProgress = 0f
+            onPullStateChanged?.invoke(ChapterPullDirection.NONE, 0f)
             return super.onTouchEvent(event)
         }
 
@@ -312,12 +324,12 @@ private class LexiBookWebView(context: Context) : WebView(context) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     touchStartX = event.x
-                    touchStartY = event.y
+                    touchStartY = event.rawY
                     isHorizontalSwipe = false
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.x - touchStartX
-                    val dy = event.y - touchStartY
+                    val dy = event.rawY - touchStartY
                     if (!isHorizontalSwipe && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.15f) {
                         isHorizontalSwipe = true
                         val cancelEvent = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
@@ -350,13 +362,17 @@ private class LexiBookWebView(context: Context) : WebView(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touchStartX = event.x
-                touchStartY = event.y
+                touchStartY = event.rawY
+                lastDragRawY = event.rawY
+                val maxScrollY = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(0)
+                startedAtTop = scrollY <= 3
+                startedAtBottom = maxScrollY <= 8 || scrollY >= (maxScrollY - 4).coerceAtLeast(0)
                 activePull = ChapterPullDirection.NONE
                 currentProgress = 0f
                 userScrollReported = false
             }
             MotionEvent.ACTION_MOVE -> {
-                val dy = event.y - touchStartY
+                val dy = event.rawY - touchStartY
                 // A drag, not a tap: the reader is taking the page, so follow yields once
                 // per gesture (Phase 15.2).
                 if (!userScrollReported && abs(dy) > touchSlop) {
@@ -380,6 +396,18 @@ private class LexiBookWebView(context: Context) : WebView(context) {
                         activePull = ChapterPullDirection.PREV
                     }
                     if (activePull != ChapterPullDirection.NONE) {
+                        // Only distance dragged after reaching the edge counts. Otherwise
+                        // a long normal scroll could accidentally commit a chapter change.
+                        pullStartRawY = when {
+                            activePull == ChapterPullDirection.NEXT && startedAtBottom -> touchStartY - 24f
+                            activePull == ChapterPullDirection.PREV && startedAtTop -> touchStartY + 24f
+                            else -> lastDragRawY
+                        }
+                        // Cancel Chromium's drag before moving the paper. Use raw screen
+                        // coordinates above so the moving viewport cannot feed back into dy.
+                        val cancelEvent = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                        super.onTouchEvent(cancelEvent)
+                        cancelEvent.recycle()
                         // A vertical drag over text otherwise starts a selection and
                         // leaves a stray blue span behind.
                         runCatching {
@@ -393,23 +421,24 @@ private class LexiBookWebView(context: Context) : WebView(context) {
 
                 when (activePull) {
                     ChapterPullDirection.NEXT -> {
-                        val pullPx = (-dy - 24f).coerceAtLeast(0f)
+                        val pullPx = (pullStartRawY - event.rawY).coerceAtLeast(0f)
                         // Resistance: progress trails the finger, so the further you
                         // pull the more it costs. A linear ratio felt weightless.
                         currentProgress = pullProgressFor(pullPx)
                         onPullStateChanged?.invoke(ChapterPullDirection.NEXT, currentProgress)
-                        if (pullPx > 8f) return true
+                        return true
                     }
                     ChapterPullDirection.PREV -> {
-                        val pullPx = (dy - 24f).coerceAtLeast(0f)
+                        val pullPx = (event.rawY - pullStartRawY).coerceAtLeast(0f)
                         currentProgress = pullProgressFor(pullPx)
                         onPullStateChanged?.invoke(ChapterPullDirection.PREV, currentProgress)
-                        if (pullPx > 8f) return true
+                        return true
                     }
-                    ChapterPullDirection.NONE -> Unit
+                    ChapterPullDirection.NONE -> lastDragRawY = event.rawY
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val hadPull = activePull != ChapterPullDirection.NONE
                 val firedDir = if (event.actionMasked == MotionEvent.ACTION_UP && currentProgress >= 1.0f) {
                     activePull
                 } else {
@@ -428,6 +457,7 @@ private class LexiBookWebView(context: Context) : WebView(context) {
                     onPullTriggered?.invoke(firedDir)
                     return true
                 }
+                if (hadPull) return true
             }
         }
         return super.onTouchEvent(event)
@@ -440,23 +470,24 @@ private fun destroyWebViewSafely(wv: LexiBookWebView) {
     wv.onScrollFractionChanged = null
     wv.onFlipPageRequested = null
     wv.onCenterTapped = null
+    wv.onUserScrollStarted = null
     if (wv.isDestroyedOrDead) {
         runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
         return
     }
     wv.isDestroyedOrDead = true
-    runCatching {
-        wv.handler?.removeCallbacksAndMessages(null)
-        wv.stopLoading()
-        wv.onPause()
-        wv.removeJavascriptInterface("LexiBridge")
-        wv.webViewClient = WebViewClient()
-        wv.webChromeClient = null
-        wv.clearHistory()
-        wv.removeAllViews()
-        (wv.parent as? ViewGroup)?.removeView(wv)
-        wv.destroy()
-    }
+    runCatching { wv.finishActiveActionMode() }
+    // Never clear the ViewRoot handler: the incoming renderer and the host
+    // can be sharing it. Every deferred callback is identity/token fenced.
+    runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+    runCatching { wv.stopLoading() }
+    runCatching { wv.onPause() }
+    runCatching { wv.removeJavascriptInterface("LexiBridge") }
+    runCatching { wv.webViewClient = WebViewClient() }
+    runCatching { wv.webChromeClient = null }
+    runCatching { wv.clearHistory() }
+    runCatching { wv.removeAllViews() }
+    runCatching { wv.destroy() }
 }
 
 /**
@@ -660,12 +691,11 @@ fun EpubWebView(
     var zipHolder by remember(fileKey, isDirectPath) { mutableStateOf<EpubZipHolder?>(null) }
     var zipOpenCompleted by remember(fileKey, isDirectPath) { mutableStateOf(fileKey.isBlank()) }
     var webViewRef by remember { mutableStateOf<LexiBookWebView?>(null) }
+    var surfaceRef by remember { mutableStateOf<ReaderChapterSurface<LexiBookWebView>?>(null) }
     var lastLoadedKey by remember { mutableStateOf("") }
     var pageLoadedKey by remember { mutableStateOf("") }
     var renderGeneration by remember { mutableIntStateOf(0) }
     var consecutiveRendererFailures by remember { mutableIntStateOf(0) }
-    var pullDir by remember { mutableStateOf(ChapterPullDirection.NONE) }
-    var pullProgress by remember { mutableFloatStateOf(0f) }
     val effectivePagedMode = IN_WEBVIEW_PAGING_ENABLED
     val latestEnableSentenceTap by rememberUpdatedState(enableSentenceTap)
     val latestOnSentenceTapped by rememberUpdatedState(onSentenceTapped)
@@ -710,32 +740,17 @@ fun EpubWebView(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     isLifecycleResumed = true
-                    webViewRef?.let { wv ->
-                        if (!wv.isDestroyedOrDead) {
-                            runCatching {
-                                wv.onResume()
-                                wv.resumeTimers()
-                            }
-                        }
-                    }
+                    surfaceRef?.resumeRendering()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     isLifecycleResumed = false
-                    webViewRef?.let { wv ->
-                        if (!wv.isDestroyedOrDead) {
-                            runCatching {
-                                wv.onPause()
-                                wv.pauseTimers()
-                            }
-                        }
-                    }
+                    surfaceRef?.pauseRendering()
                 }
                 Lifecycle.Event.ON_DESTROY -> {
                     isLifecycleResumed = false
-                    webViewRef?.let { wv ->
-                        destroyWebViewSafely(wv)
-                        webViewRef = null
-                    }
+                    surfaceRef?.dispose()
+                    surfaceRef = null
+                    webViewRef = null
                 }
                 else -> Unit
             }
@@ -767,10 +782,19 @@ zipHolder = null
 val contentKey = remember(fileKey, chapterPayload.chapterIndex, chapterPayload.htmlWithSentenceSpans, renderGeneration) {
     "$fileKey#${chapterPayload.chapterIndex}#${chapterPayload.htmlWithSentenceSpans.length}#${chapterPayload.htmlWithSentenceSpans.hashCode()}#$renderGeneration"
 }
-LaunchedEffect(readerSettings, forceScrollMode, pageLoadedKey, isLifecycleResumed) {
+val latestContentKey by rememberUpdatedState(contentKey)
+fun isRequested(wv: LexiBookWebView): Boolean =
+    !wv.isDestroyedOrDead && wv === webViewRef && lastLoadedKey == latestContentKey
+fun isDisplayed(wv: LexiBookWebView): Boolean =
+    isRequested(wv) && wv.chapterLoadToken != 0L && wv.initializedChapterToken == wv.chapterLoadToken
+
+LaunchedEffect(readerSettings, forceScrollMode, contentKey, pageLoadedKey, isLifecycleResumed) {
 val wv = webViewRef ?: return@LaunchedEffect
-if (isLifecycleResumed && pageLoadedKey.isNotBlank() && !wv.isDestroyedOrDead) {
+if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead &&
+    (wv.appliedReaderSettings != readerSettings || wv.appliedForceScroll != forceScrollMode)) {
 runCatching {
+wv.appliedReaderSettings = readerSettings
+wv.appliedForceScroll = forceScrollMode
 wv.evaluateJavascript(buildFontFaceInjectionScript(readerSettings.customFontName), null)
 wv.evaluateJavascript(buildThemeInjectionScript(readerSettings, forceScrollMode), null)
 wv.evaluateJavascript(buildUserCustomCssScript(readerSettings.customCss), null)
@@ -821,19 +845,25 @@ if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) 
 wv.setSentenceFocus(focusMode, activeSentenceIndex)
 }
 }
+var lastHandledPageJumpTs by remember { mutableLongStateOf(0L) }
 LaunchedEffect(targetPageTrigger, pageLoadedKey, isLifecycleResumed) {
 val trigger = targetPageTrigger ?: return@LaunchedEffect
+if (trigger.second == lastHandledPageJumpTs) return@LaunchedEffect
 val wv = webViewRef ?: return@LaunchedEffect
 if (isLifecycleResumed && pageLoadedKey == contentKey && effectivePagedMode && !wv.isDestroyedOrDead) {
+lastHandledPageJumpTs = trigger.second
 runCatching {
 wv.evaluateJavascript("window.lexiGoToPage && window.lexiGoToPage(${trigger.first}, false);", null)
 }
 }
 }
+    var lastHandledFlipTs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(pageFlipTrigger, pageLoadedKey, isLifecycleResumed) {
         val trigger = pageFlipTrigger ?: return@LaunchedEffect
+        if (trigger.second == lastHandledFlipTs) return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
         if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+            lastHandledFlipTs = trigger.second
             runCatching {
                 if (effectivePagedMode) {
                     wv.evaluateJavascript("window.lexiFlipPage && window.lexiFlipPage(${trigger.first});", null)
@@ -924,6 +954,7 @@ modifier = Modifier
 .fillMaxSize()
 .testTag("epub_webview"),
 factory = { ctx ->
+ReaderChapterSurface(ctx, createContent = {
 LexiBookWebView(ctx).apply {
 layoutParams = ViewGroup.LayoutParams(
 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -934,8 +965,6 @@ isHorizontalScrollBarEnabled = false
 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
 }
-onResume()
-resumeTimers()
 settings.apply {
 javaScriptEnabled = true
 domStorageEnabled = false
@@ -965,11 +994,11 @@ LexiWebJsBridge(
 isAliveProvider = { !this@apply.isDestroyedOrDead },
 enableSentenceTapProvider = { latestEnableSentenceTap },
 onSentenceTappedCallback = { idx ->
-post { if (!this@apply.isDestroyedOrDead) latestOnSentenceTapped(idx) }
+post { if (isDisplayed(this@apply)) latestOnSentenceTapped(idx) }
 },
 onTextSelectedCallback = { rectInfo ->
 post {
-    if (!this@apply.isDestroyedOrDead) {
+    if (isDisplayed(this@apply)) {
         this@apply.hasActiveJsSelection = rectInfo.text.isNotBlank()
         latestOnTextSelected(rectInfo.text, rectInfo.sentenceIndex)
         latestOnTextSelectedRect(rectInfo)
@@ -977,11 +1006,11 @@ post {
 }
 },
 onPageStateChangedCallback = { curPage, totalPages ->
-post { if (!this@apply.isDestroyedOrDead) latestOnPageStateChanged(curPage, totalPages) }
+post { if (isDisplayed(this@apply)) latestOnPageStateChanged(curPage, totalPages) }
 },
 onPageBoundaryReachedCallback = { dir ->
 post {
-if (this@apply.isDestroyedOrDead) return@post
+if (!isDisplayed(this@apply)) return@post
 if (dir < 0 && latestHasPrevChapter) {
 latestOnPullPrev()
 } else if (dir > 0) {
@@ -994,48 +1023,46 @@ latestOnEndOfBook()
 }
 },
 onCenterTappedCallback = {
-post { if (!this@apply.isDestroyedOrDead) latestOnCenterTapped() }
+post { if (isDisplayed(this@apply)) latestOnCenterTapped() }
 },
 onExternalLinkClickedCallback = { url ->
-post { if (!this@apply.isDestroyedOrDead) latestOnExternalLink(url) }
+post { if (isDisplayed(this@apply)) latestOnExternalLink(url) }
 },
 onHighlightTappedCallback = { id ->
-post { if (!this@apply.isDestroyedOrDead) latestOnHighlightTapped(id) }
+post { if (isDisplayed(this@apply)) latestOnHighlightTapped(id) }
 },
 onInternalLinkClickedCallback = { url ->
-post { if (!this@apply.isDestroyedOrDead) latestOnInternalLink(url) }
+post { if (isDisplayed(this@apply)) latestOnInternalLink(url) }
 }
 ),
 "LexiBridge"
 )
 onPullStateChanged = { dir, prog ->
-pullDir = dir
-pullProgress = prog
-post { if (!this@apply.isDestroyedOrDead) latestOnPullProgress(dir, prog) }
+if (isDisplayed(this@apply)) latestOnPullProgress(dir, prog)
 }
 onPullTriggered = { dir ->
-when (dir) {
+if (isDisplayed(this@apply)) when (dir) {
 ChapterPullDirection.NEXT -> if (latestHasNextChapter) latestOnPullNext() else latestOnEndOfBook()
 ChapterPullDirection.PREV -> latestOnPullPrev()
 ChapterPullDirection.NONE -> Unit
 }
 }
 onScrollPositionChanged = { y ->
-latestOnScroll(y)
+if (isDisplayed(this@apply)) latestOnScroll(y)
 }
 // `this.` because the composable above takes a parameter of the same name: an
 // unqualified assignment binds to that parameter (a val) and the compiler rejects it.
 // onCenterTapped below is qualified for the same reason (Phase 15.7).
 this.onScrollFractionChanged = { fraction ->
-latestOnScrollFraction(fraction)
+if (isDisplayed(this@apply)) latestOnScrollFraction(fraction)
 }
 onFlipPageRequested = { delta ->
-if (!isDestroyedOrDead) {
+if (isDisplayed(this@apply)) {
 evaluateJavascript("window.lexiFlipPage && window.lexiFlipPage($delta);", null)
 }
 }
 this.onCenterTapped = {
-latestOnCenterTapped()
+if (isDisplayed(this@apply)) latestOnCenterTapped()
 }
 webViewClient = object : WebViewClient() {
 override fun shouldOverrideUrlLoading(
@@ -1047,11 +1074,11 @@ val url = request?.url?.toString().orEmpty()
 // Only http(s) may be handed to the host. Everything else — intent://,
 // file://, content://, javascript:, custom schemes — is swallowed here.
 if (!url.startsWith(EpubParser.ASSET_BASE_URL) && isSafeExternalUrl(url)) {
-post { if (!this@apply.isDestroyedOrDead) latestOnExternalLink(url) }
+post { if (isDisplayed(this@apply)) latestOnExternalLink(url) }
 return true
 }
 if (url.startsWith(EpubParser.ASSET_BASE_URL) || url.startsWith("content://") || url.startsWith("file://") || url.startsWith("about:blank#") || url.startsWith("#")) {
-post { if (!this@apply.isDestroyedOrDead) latestOnInternalLink(url) }
+post { if (isDisplayed(this@apply)) latestOnInternalLink(url) }
 return true
 }
 return true
@@ -1136,9 +1163,11 @@ null
 }
 override fun onPageFinished(view: WebView?, url: String?) {
 super.onPageFinished(view, url)
-if ((view as? LexiBookWebView)?.isDestroyedOrDead == true) return
-consecutiveRendererFailures = 0
-pageLoadedKey = lastLoadedKey
+val wv = view as? LexiBookWebView ?: return
+if (!isRequested(wv)) return
+val surface = wv.parent as? ReaderChapterSurface<*> ?: return
+surface.acceptDocument { token ->
+    if (!isRequested(wv) || wv.chapterLoadToken != token) return@acceptDocument
 val anchoredJson = JSONArray().apply {
     latestAnchoredTerms.filter { it.termScope == "WORD" && it.isEnabled }.forEach { term ->
         put(
@@ -1154,45 +1183,29 @@ val anchoredJson = JSONArray().apply {
 }
 val settingsNow = latestSettings
 val isPagedNow = IN_WEBVIEW_PAGING_ENABLED
-view?.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName), null)
-view?.evaluateJavascript(buildThemeInjectionScript(settingsNow, latestForceScroll), null)
-view?.evaluateJavascript(buildUserCustomCssScript(settingsNow.customCss), null)
-view?.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
+wv.appliedReaderSettings = settingsNow
+wv.appliedForceScroll = latestForceScroll
+wv.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName), null)
+wv.evaluateJavascript(buildThemeInjectionScript(settingsNow, latestForceScroll), null)
+wv.evaluateJavascript(buildUserCustomCssScript(settingsNow.customCss), null)
+wv.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
+// Apply text edits before measuring the final destination, not on a delayed timer.
+wv.evaluateJavascript("window.lexiApplyAnchoredTerms && window.lexiApplyAnchoredTerms($anchoredJson);", null)
 val initPage = latestInitialPage
 val initAnchor = latestInitialAnchor
 val activeIdx = latestActiveSentence
-val anchorJs = if (!initAnchor.isNullOrBlank()) {
-    "requestAnimationFrame(function(){ requestAnimationFrame(function(){ setTimeout(function(){ window.lexiScrollToAnchor && window.lexiScrollToAnchor(${JSONObject.quote(initAnchor)}); }, 40); }); });"
-} else ""
-view?.evaluateJavascript(
-"""
-(function(){
-window.__lexiPagedMode = ${if (isPagedNow) "true" else "false"};
-if (window.lexiRecalcPagination) {
-window.lexiRecalcPagination($initPage);
+val restoreY = if (!initialScrollApplied.get()) latestInitialScrollY else 0
+surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, activeIdx, restoreY, isPagedNow), canPresent = { isRequested(wv) && wv.chapterLoadToken == token }) {
+    if (!isRequested(wv) || wv.chapterLoadToken != token) return@present
+    consecutiveRendererFailures = 0
+    initialScrollApplied.set(true)
+    wv.initializedChapterToken = token
+    // Publishing the loaded key only now keeps queued effects away from the outgoing document.
+    pageLoadedKey = lastLoadedKey
+    // The real restored position becomes authoritative. Loading-time scroll events were suppressed.
+    latestOnScroll(wv.scrollY)
+    latestOnScrollFraction(wv.currentScrollFraction())
 }
-$anchorJs
-${if (initPage < 0) "setTimeout(function(){ if (window.lexiScrollToEnd) window.lexiScrollToEnd(); }, 60);" else ""}
-setTimeout(function(){ if (window.lexiApplyAnchoredTerms) window.lexiApplyAnchoredTerms($anchoredJson); }, 50);
-${if (activeIdx >= 0) "setTimeout(function(){ window.lexiHighlightSentence && window.lexiHighlightSentence($activeIdx, true); }, 60);" else ""}
-})();
-""".trimIndent(),
-null
-)
-// Restore the offset only for the first page this composition loads, and only after the
-// content exists: applying it before layout would land at 0.
-if (initialScrollApplied.compareAndSet(false, true)) {
-    val restoreY = latestInitialScrollY
-    if (restoreY > 0) {
-        view?.evaluateJavascript(
-            // $restoreY is a View offset in device pixels (it comes from onScrollChanged);
-            // window.scrollTo() takes CSS pixels. Restoring one as the other multiplied the
-            // position by the density (2.8125 on the test device) and then clamped at the
-            // chapter end, so every re-entry landed further down (Phase 14C).
-            "setTimeout(function(){ window.scrollTo(0, $restoreY / (window.devicePixelRatio || 1)); }, 80);",
-            null
-        )
-    }
 }
 }
 override fun onRenderProcessGone(
@@ -1204,20 +1217,12 @@ Log.w(
 "WebView renderer terminated (didCrash=${detail?.didCrash()}); recovering cleanly."
 )
 val dead = view as? LexiBookWebView
-if (dead != null) {
-destroyWebViewSafely(dead)
-if (webViewRef === dead) {
+if (dead?.isDestroyedOrDead == true) return true
+val owner = dead?.parent as? ReaderChapterSurface<*>
+if (owner != null) owner.dispose()
+else if (dead != null) destroyWebViewSafely(dead)
+if (owner !== surfaceRef) return true
 webViewRef = null
-}
-} else {
-view?.let { v ->
-runCatching {
-v.stopLoading()
-(v.parent as? ViewGroup)?.removeView(v)
-v.destroy()
-}
-}
-}
 lastLoadedKey = ""
 pageLoadedKey = ""
 consecutiveRendererFailures++
@@ -1227,32 +1232,47 @@ renderGeneration++
 return true
 }
 }
-webViewRef = this
 }
+}, destroyContent = ::destroyWebViewSafely).also { surfaceRef = it }
 },
-update = { wv ->
+update = { surface ->
+if (!surface.isDisposed && zipOpenCompleted && lastLoadedKey != contentKey) {
+lastLoadedKey = contentKey
+pageLoadedKey = ""
+webViewRef = null // outgoing renderer is now display-only
+val (wv, token) = surface.beginLoad(effectiveBgColor.toArgb()) {
+    lastLoadedKey = ""
+} ?: return@AndroidView
+webViewRef = wv
 wv.hasPrevChapter = hasPrevChapter
 wv.hasNextChapter = hasNextChapter
 wv.isPagedMode = effectivePagedMode
 wv.setBackgroundColor(effectiveBgColor.toArgb())
-wv.onUserScrollStarted = { latestOnUserScrollStarted() }
-if (zipOpenCompleted && lastLoadedKey != contentKey && !wv.isDestroyedOrDead) {
-lastLoadedKey = contentKey
-pageLoadedKey = ""
-wv.scrollTo(0, 0)
+wv.chapterLoadToken = token
+wv.onUserScrollStarted = {
+    if (isDisplayed(wv)) latestOnUserScrollStarted()
+}
+Log.d("LexiReaderRender", "scroll load chapter=${chapterPayload.chapterIndex} token=$token")
 wv.loadDataWithBaseURL(
 chapterPayload.baseUrl,
-chapterPayload.htmlWithSentenceSpans,
+stampReaderChapterDocument(chapterPayload.htmlWithSentenceSpans, token),
 "text/html",
 "UTF-8",
 null
 )
 }
+webViewRef?.takeIf { !it.isDestroyedOrDead }?.let { wv ->
+    wv.hasPrevChapter = hasPrevChapter
+    wv.hasNextChapter = hasNextChapter
+    wv.isPagedMode = effectivePagedMode
+    wv.setBackgroundColor(effectiveBgColor.toArgb())
+}
 },
-onRelease = { wv ->
-destroyWebViewSafely(wv)
-if (webViewRef === wv) {
-webViewRef = null
+onRelease = { surface ->
+surface.dispose()
+if (surfaceRef === surface) {
+    surfaceRef = null
+    webViewRef = null
 }
 }
 )
@@ -1716,13 +1736,73 @@ internal fun buildThemeInjectionScript(
             }
           }
 
-          // A chapter that arrives in scroll mode slides up instead of appearing.
-          if (!${if (isPaged) "true" else "false"}) {
-            window.lexiChapterIn();
-          }
+          // Styling is not a navigation event. The scroll host explicitly requests the
+          // entry effect for a loaded document; the paged engine owns its own transforms.
         })();
     """.trimIndent()
 }
+
+/** The token belongs to the render copy only; persisted payloads and sentence IDs are unchanged. */
+internal fun stampReaderChapterDocument(html: String, token: Long): String {
+    val meta = "<meta name=\"lexi-chapter-load\" content=\"$token\">"
+    val head = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(html)
+    if (head != null) {
+        val at = head.range.last + 1
+        return html.substring(0, at) + meta + html.substring(at)
+    }
+    // EpubParser's empty/error document has html and body but no head.
+    val root = Regex("<html(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(html)
+    if (root != null) {
+        val at = root.range.last + 1
+        return html.substring(0, at) + "<head>$meta</head>" + html.substring(at)
+    }
+    return "<head>$meta</head>$html"
+}
+
+internal fun buildChapterReadyProbe(): String =
+    """
+        (function(){
+          if (document.readyState !== 'complete') return null;
+          var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+          return marker ? marker.content : null;
+        })();
+    """.trimIndent()
+
+/** One non-animated destination, evaluated only after the incoming fonts settle. */
+internal fun buildScrollChapterPositionScript(
+    initialPage: Int, anchor: String?, activeSentence: Int, restoreY: Int, paged: Boolean
+): String {
+    val anchorJson = anchor?.let { JSONObject.quote(it) } ?: "null"
+    return """
+        (function(){
+          window.__lexiPagedMode = $paged;
+          if (window.lexiRecalcPagination) window.lexiRecalcPagination($initialPage);
+          if ($paged) return;
+          // Never paint the start of a chapter before restoring its end.
+          window.scrollTo({top: 0, behavior: 'instant'});
+          if ($initialPage < 0) window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'});
+          var id = $anchorJson;
+          var a = id && (document.getElementById(id) || (document.getElementsByName && document.getElementsByName(id)[0]));
+          if (a) a.scrollIntoView({behavior:'instant', block:'start'});
+          if ($activeSentence >= 0) {
+            if (window.lexiHighlightSentence) window.lexiHighlightSentence($activeSentence, false);
+            var sentence = document.querySelector('.lexi-s[data-idx="' + $activeSentence + '"]');
+            if (sentence) sentence.scrollIntoView({behavior:'instant', block:'center'});
+          }
+          if ($restoreY > 0) window.scrollTo({top: $restoreY / (window.devicePixelRatio || 1), behavior:'instant'});
+        })();
+    """.trimIndent()
+}
+
+internal fun buildChapterEntryAnimationScript(): String =
+    """
+        (function(){
+          if (window.__lexiPagedMode || window.__lexiChapterEntryPlayed ||
+              typeof window.lexiChapterIn !== 'function') return;
+          window.__lexiChapterEntryPlayed = true;
+          window.lexiChapterIn();
+        })();
+    """.trimIndent()
 
 internal fun buildUserCustomCssScript(customCss: String): String {
     val escaped = escapeForJsSingleQuotedString(customCss.trim())

@@ -12,6 +12,8 @@ import com.example.audiobook.SyncAlignmentSerializer
 import com.example.data.db.AudiobookEntity
 import com.example.attribution.CastCandidate
 import com.example.attribution.CastNarrativeConfig
+import com.example.attribution.CastVerificationPack
+import com.example.attribution.ChapterScriptSharePack
 import com.example.attribution.Gender
 import com.example.data.db.BookCharacterEntity
 import com.example.data.db.BookEntity
@@ -33,6 +35,7 @@ import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsSessionContent
 import com.example.tts.TtsSourceType
 import com.example.tts.TtsStateHolder
+import com.example.tts.TtsVoiceOption
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -61,7 +65,12 @@ data class ReaderUiState(
     val jumpHighlightSentenceIndex: Int = -1,
     val initialPageOnLoad: Int = 0,
     val initialAnchorOnLoad: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    // These are a one-time seed for this particular open/navigation, not
+    // the mutable/stale BookEntity held by the activity-scoped ViewModel.
+    val readerSessionId: Long = 0L,
+    val initialScrollOffset: Int = 0,
+    val initialPagedRatio: Float = 0f
 )
 
 class ReaderViewModel(application: Application) : AndroidViewModel(application) {
@@ -197,15 +206,60 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // The chapters either side of the one on screen, parsed ahead of time so a page turned
-    // past the end of a chapter lands on the neighbour's real first page instead of a blank
-    // sheet. Only Paged mode reads these; Continuous Flow never asks.
+    // Only two parsed neighbour payloads are retained alongside the current chapter.
+    // Both reading modes reuse them on navigation; Paged also uses them for its turn preview.
+    private data class NeighborKey(
+        val bookId: Long,
+        val fileKey: String,
+        val isDirectPath: Boolean,
+        val index: Int,
+        val href: String,
+        val title: String,
+        val continuationHrefs: List<String>,
+        val visualRules: List<com.example.data.db.PronunciationRuleEntity>
+    )
+    // Published from Main as an immutable list, read by the IO parser. At most two entries.
+    private val cachedNeighbors = ReaderNeighborCache<NeighborKey, EpubParser.WebChapterPayload>()
+
+    private fun neighborKey(
+        book: BookEntity, index: Int, chapter: EpubChapterSummary,
+        rules: List<com.example.data.db.PronunciationRuleEntity>
+    ) = NeighborKey(book.id, book.fileKey, book.isDirectPath, index, chapter.href,
+        chapter.title, chapter.continuationHrefs.toList(), rules.toList())
+
+    private fun clearNeighborWindow() {
+        neighborPreloadJob?.cancel()
+        cachedNeighbors.clear()
+        _prevChapterNeighbor.value = null
+        _nextChapterNeighbor.value = null
+    }
+
+    private fun loadReaderChapter(
+        book: BookEntity, index: Int, chapter: EpubChapterSummary,
+        rules: List<com.example.data.db.PronunciationRuleEntity>
+    ): EpubParser.WebChapterPayload {
+        val key = neighborKey(book, index, chapter, rules)
+        cachedNeighbors.get(key)?.let {
+            android.util.Log.d("LexiReaderRender", "chapter=$index prepared-cache hit")
+            return it
+        }
+        android.util.Log.d("LexiReaderRender", "chapter=$index prepared-cache miss")
+        return EpubParser.loadChapterForWebView(
+            context = app, fileKey = book.fileKey, isDirectPath = book.isDirectPath,
+            chapterIndex = index, chapterHref = chapter.href, chapterTitle = chapter.title,
+            visualRules = rules, bookId = book.id, continuationHrefs = chapter.continuationHrefs
+        )
+    }
+
     private val _prevChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
     val prevChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _prevChapterNeighbor
     private val _nextChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
     val nextChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _nextChapterNeighbor
     private var neighborPreloadJob: Job? = null
+    // Main-thread navigation serial: old IO completions cannot replace a newer chapter.
+    private var chapterRequestId = 0L
     private var scrollSaveJob: Job? = null
+    private var lastScrollWriteJob: Job? = null
 
     /** The cast for the open book, newest first, for the Character Voices sheet. */
     val bookCharacters: StateFlow<List<BookCharacterEntity>> = _uiState
@@ -368,11 +422,12 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun requestJumpToLocation(bookId: Long, chapterIndex: Int, sentenceIndex: Int) {
+    fun requestJumpToLocation(bookId: Long, chapterIndex: Int, sentenceIndex: Int, deferUntilOpen: Boolean = false) {
         val current = _uiState.value
-        if (current.book?.id == bookId && !current.isLoading && current.chapters.isNotEmpty()) {
+        if (!deferUntilOpen && current.book?.id == bookId && !current.isLoading && current.chapters.isNotEmpty()) {
             val targetCh = chapterIndex.coerceIn(0, current.chapters.lastIndex)
             val safeSent = sentenceIndex.coerceAtLeast(0)
+            val requestId = ++chapterRequestId
             if (targetCh == current.currentChapterIndex) {
                 _uiState.value = current.copy(jumpHighlightSentenceIndex = safeSent)
             } else {
@@ -380,23 +435,19 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                     val summary = current.chapters[targetCh]
                     val payload = withContext(Dispatchers.IO) {
                         val visualRules = app.pronunciationRepository.getEnabledRulesForReaderDisplay(current.book.id)
-                        EpubParser.loadChapterForWebView(
-                            context = app,
-                            fileKey = current.book.fileKey,
-                            isDirectPath = current.book.isDirectPath,
-                            chapterIndex = targetCh,
-                            chapterHref = summary.href,
-                            chapterTitle = summary.title,
-                            visualRules = visualRules,
-                            bookId = current.book.id,
-                            continuationHrefs = summary.continuationHrefs
-                        )
+                        loadReaderChapter(current.book, targetCh, summary, visualRules)
                     }
+                    if (requestId != chapterRequestId || _uiState.value.book?.id != bookId) return@launch
                     _uiState.value = _uiState.value.copy(
                         currentChapterIndex = targetCh,
                         webChapterPayload = payload,
-                        jumpHighlightSentenceIndex = safeSent
+                        jumpHighlightSentenceIndex = safeSent,
+                        initialPageOnLoad = 0,
+                        initialAnchorOnLoad = null,
+                        initialScrollOffset = 0,
+                        initialPagedRatio = 0f
                     )
+                    preloadNeighborChapters(current.book, current.chapters, targetCh)
                     if (!TtsStateHolder.state.value.isPlaying || TtsStateHolder.state.value.bookId == current.book.id) {
                         pushSessionToTts(current.book, current.chapters, targetCh, payload)
                     }
@@ -409,25 +460,22 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun openBook(bookId: Long) {
+    fun openBook(bookId: Long, readerSessionId: Long = 0L) {
+        val requestId = ++chapterRequestId
+        clearNeighborWindow()
         observeEditedTerms(bookId)
+        _uiState.value = ReaderUiState(isLoading = true, readerSessionId = readerSessionId)
         viewModelScope.launch {
-            // Re-entering the reader runs this again (ReaderScreen's LaunchedEffect(bookId)),
-            // and wiping the state here nulls webChapterPayload — which drops the WebView out
-            // of the composition, rebuilds it and re-parses the chapter. That is the three
-            // "chapter load" lines the Phase 14B log showed per entry (Phase 15.4). Keep the
-            // chapter that is already on screen while the re-open runs; the payload that
-            // comes back is byte-identical, so the WebView sees the same content key and
-            // does not reload.
-            val previous = _uiState.value
-            _uiState.value = if (previous.book?.id == bookId && previous.webChapterPayload != null) {
-                previous.copy(isLoading = true)
-            } else {
-                ReaderUiState(isLoading = true)
-            }
+            // The previous composition already scheduled its final save just
+            // before navigating back. Wait for it before reading Room again.
+            scrollSaveJob?.cancel()
+            lastScrollWriteJob?.join()
+            pagedRatioJob?.join()
+            if (requestId != chapterRequestId) return@launch
             val book = libraryRepo.getBookById(bookId)
+            if (requestId != chapterRequestId) return@launch
             if (book == null) {
-                _uiState.value = ReaderUiState(isLoading = false, errorMessage = "Book not found")
+                _uiState.value = ReaderUiState(isLoading = false, errorMessage = "Book not found", readerSessionId = readerSessionId)
                 return@launch
             }
 
@@ -440,12 +488,14 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
+            if (requestId != chapterRequestId) return@launch
             val chapters = structure.chapters
             if (chapters.isEmpty()) {
                 _uiState.value = ReaderUiState(
                     isLoading = false,
                     book = book,
-                    errorMessage = "Could not parse chapters in this EPUB file."
+                    errorMessage = "Could not parse chapters in this EPUB file.",
+                    readerSessionId = readerSessionId
                 )
                 return@launch
             }
@@ -466,10 +516,17 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 // chapter it was saved in. Without this guard a position from chapter 700
                 // was replayed at the same sentence number of whatever chapter opened —
                 // "it opens at the same spot in any chapter".
+                val seed = ReaderViewportSeed.forOpen(
+                    savedChapter = book.currentChapterIndex,
+                    targetChapter = targetChapterIdx,
+                    savedScrollOffset = book.scrollOffset,
+                    savedPagedRatio = book.pagedRatio,
+                    explicitJump = hasPendingJump
+                )
                 val jumpSentence = if (hasPendingJump) {
                     pendingJumpSentence.coerceAtLeast(0)
                 } else if (book.currentSentenceIndex > 0 &&
-                    book.currentChapterIndex == targetChapterIdx
+                    book.currentChapterIndex == targetChapterIdx && !seed.hasVisualPosition
                 ) {
                     book.currentSentenceIndex
                 } else {
@@ -494,21 +551,26 @@ bookId = book.id,
 continuationHrefs = chapters[targetChapterIdx].continuationHrefs
 )
 }
+if (requestId != chapterRequestId) return@launch
 _uiState.value = ReaderUiState(
 isLoading = false,
 book = book,
 chapters = chapters,
 currentChapterIndex = targetChapterIdx,
 webChapterPayload = payload,
-jumpHighlightSentenceIndex = jumpSentence
+jumpHighlightSentenceIndex = jumpSentence,
+readerSessionId = readerSessionId,
+initialScrollOffset = seed.scrollOffset,
+initialPagedRatio = seed.pagedRatio
 )
 libraryRepo.updateReadingProgress(
 bookId = book.id,
 chapterIndex = targetChapterIdx,
 sentenceIndex = if (jumpSentence >= 0) jumpSentence else book.currentSentenceIndex,
-scrollOffset = book.scrollOffset,
+scrollOffset = seed.scrollOffset,
 totalChapters = chapters.size
 )
+if (requestId != chapterRequestId) return@launch
 preloadNeighborChapters(book, chapters, targetChapterIdx)
         refreshNarrativeConfig(bookId)
 val ttsState = TtsStateHolder.state.value
@@ -526,29 +588,26 @@ pushSessionToTts(book, chapters, targetChapterIdx, payload)
         chapters: List<EpubChapterSummary>,
         centerChapterIndex: Int
     ) {
-        neighborPreloadJob?.cancel()
-        neighborPreloadJob = viewModelScope.launch(Dispatchers.IO) {
-            val visualRules = runCatching {
-                app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
-            }.getOrDefault(emptyList())
-            fun payloadAt(index: Int): EpubParser.WebChapterPayload? {
-                if (index !in chapters.indices) return null
-                return runCatching {
-                    EpubParser.loadChapterForWebView(
-                        context = app,
-                        fileKey = book.fileKey,
-                        isDirectPath = book.isDirectPath,
-                        chapterIndex = index,
-                        chapterHref = chapters[index].href,
-                        chapterTitle = chapters[index].title,
-                        visualRules = visualRules,
-                        bookId = book.id,
-                        continuationHrefs = chapters[index].continuationHrefs
-                    )
-                }.getOrNull()
+        clearNeighborWindow()
+        neighborPreloadJob = viewModelScope.launch {
+            val rules = withContext(Dispatchers.IO) {
+                runCatching { app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id) }.getOrNull()
+            } ?: return@launch
+            // Next first: forward chapter navigation is the common case. Switching
+            // chapters cancels the job; withContext cannot publish cancelled IO results.
+            for (index in listOf(centerChapterIndex + 1, centerChapterIndex - 1)) {
+                val chapter = chapters.getOrNull(index) ?: continue
+                val payload = withContext(Dispatchers.IO) {
+                    loadReaderChapter(book, index, chapter, rules)
+                }
+                val now = _uiState.value
+                if (now.book?.id != book.id || now.currentChapterIndex != centerChapterIndex) return@launch
+                if (payload.htmlWithSentenceSpans == "<html><body><p>Unable to render chapter.</p></body></html>") continue
+                val key = neighborKey(book, index, chapter, rules)
+                cachedNeighbors.put(key, payload)
+                if (index < centerChapterIndex) _prevChapterNeighbor.value = payload
+                else _nextChapterNeighbor.value = payload
             }
-            _prevChapterNeighbor.value = payloadAt(centerChapterIndex - 1)
-            _nextChapterNeighbor.value = payloadAt(centerChapterIndex + 1)
         }
     }
 
@@ -564,35 +623,36 @@ if (chapterIndex !in current.chapters.indices) return
 val ttsState = TtsStateHolder.state.value
 val wasPlayingThisBook = ttsState.isPlaying && ttsState.sourceType == TtsSourceType.BOOK && ttsState.bookId == book.id
 val autoSpeakSentence = startPlayingFromSentence ?: if (wasPlayingThisBook) 0 else null
+val requestId = ++chapterRequestId
 viewModelScope.launch {
 val summary = current.chapters[chapterIndex]
 val payload = withContext(Dispatchers.IO) {
 val visualRules = app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
-EpubParser.loadChapterForWebView(
-context = app,
-fileKey = book.fileKey,
-isDirectPath = book.isDirectPath,
-chapterIndex = chapterIndex,
-chapterHref = summary.href,
-chapterTitle = summary.title,
-visualRules = visualRules,
-bookId = book.id,
-continuationHrefs = summary.continuationHrefs
-)
+loadReaderChapter(book, chapterIndex, summary, visualRules)
 }
-_uiState.value = _uiState.value.copy(
-currentChapterIndex = chapterIndex,
-webChapterPayload = payload,
-jumpHighlightSentenceIndex = -1,
-initialPageOnLoad = if (jumpToEnd) -1 else 0,
-initialAnchorOnLoad = initialAnchor
-)
+if (requestId != chapterRequestId || _uiState.value.book?.id != book.id) return@launch
+scrollSaveJob?.cancel()
+lastScrollWriteJob?.join()
+pagedRatioJob?.cancel()
+pagedRatioJob?.join()
+if (requestId != chapterRequestId || _uiState.value.book?.id != book.id) return@launch
 libraryRepo.updateReadingProgress(
 bookId = book.id,
 chapterIndex = chapterIndex,
 sentenceIndex = autoSpeakSentence ?: 0,
 scrollOffset = 0,
 totalChapters = current.chapters.size
+)
+libraryRepo.updatePagedRatio(book.id, if (jumpToEnd) 1f else 0f)
+if (requestId != chapterRequestId || _uiState.value.book?.id != book.id) return@launch
+_uiState.value = _uiState.value.copy(
+currentChapterIndex = chapterIndex,
+webChapterPayload = payload,
+jumpHighlightSentenceIndex = -1,
+initialPageOnLoad = if (jumpToEnd) -1 else 0,
+initialAnchorOnLoad = initialAnchor,
+initialScrollOffset = 0,
+initialPagedRatio = 0f
 )
 pushSessionToTts(book, current.chapters, chapterIndex, payload)
 preloadNeighborChapters(book, current.chapters, chapterIndex)
@@ -607,33 +667,32 @@ fun syncChapterFromTts(ttsChapterIndex: Int) {
 val current = _uiState.value
 if (current.book == null || ttsChapterIndex == current.currentChapterIndex) return
 if (ttsChapterIndex !in current.chapters.indices) return
+val requestId = ++chapterRequestId
 viewModelScope.launch {
 val summary = current.chapters[ttsChapterIndex]
 val payload = withContext(Dispatchers.IO) {
 val visualRules = app.pronunciationRepository.getEnabledRulesForReaderDisplay(current.book.id)
-EpubParser.loadChapterForWebView(
-context = app,
-fileKey = current.book.fileKey,
-isDirectPath = current.book.isDirectPath,
-chapterIndex = ttsChapterIndex,
-chapterHref = summary.href,
-chapterTitle = summary.title,
-visualRules = visualRules,
-bookId = current.book.id,
-continuationHrefs = summary.continuationHrefs
-)
+loadReaderChapter(current.book, ttsChapterIndex, summary, visualRules)
 }
+if (requestId != chapterRequestId || _uiState.value.book?.id != current.book.id) return@launch
 _uiState.value = _uiState.value.copy(
 currentChapterIndex = ttsChapterIndex,
 webChapterPayload = payload,
-initialAnchorOnLoad = null
+jumpHighlightSentenceIndex = -1,
+initialPageOnLoad = 0,
+initialAnchorOnLoad = null,
+initialScrollOffset = 0,
+initialPagedRatio = 0f
 )
+preloadNeighborChapters(current.book, current.chapters, ttsChapterIndex)
 }
 }
 fun reloadCurrentChapterForRules() {
 val current = _uiState.value
 val book = current.book ?: return
 val summary = current.chapters.getOrNull(current.currentChapterIndex) ?: return
+clearNeighborWindow()
+val requestId = ++chapterRequestId
 viewModelScope.launch {
 val payload = withContext(Dispatchers.IO) {
 val visualRules = app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
@@ -649,10 +708,12 @@ bookId = book.id,
 continuationHrefs = summary.continuationHrefs
 )
 }
+if (requestId != chapterRequestId || _uiState.value.book?.id != book.id || _uiState.value.currentChapterIndex != current.currentChapterIndex) return@launch
 _uiState.value = _uiState.value.copy(
 webChapterPayload = payload,
 initialAnchorOnLoad = null
 )
+preloadNeighborChapters(book, current.chapters, current.currentChapterIndex)
 }
 }
 fun exportEditedEpub(
@@ -721,18 +782,26 @@ private var pagedRatioJob: kotlinx.coroutines.Job? = null
  * version to call when the reader is being left.
  */
 fun savePagedRatio(ratio: Float) {
-    val bookId = _uiState.value.book?.id ?: return
-    pagedRatioJob?.cancel()
+    val state = _uiState.value
+    val bookId = state.book?.id ?: return
+    val chapterIndex = state.currentChapterIndex
+    val previousWrite = pagedRatioJob
+    previousWrite?.cancel()
     pagedRatioJob = viewModelScope.launch {
+        previousWrite?.join()
         kotlinx.coroutines.delay(400)
+        val now = _uiState.value
+        if (now.book?.id != bookId || now.currentChapterIndex != chapterIndex) return@launch
         libraryRepo.updatePagedRatio(bookId, ratio)
     }
 }
 
 fun flushPagedRatio(ratio: Float) {
     val bookId = _uiState.value.book?.id ?: return
-    pagedRatioJob?.cancel()
+    val previousWrite = pagedRatioJob
+    previousWrite?.cancel()
     pagedRatioJob = viewModelScope.launch {
+        previousWrite?.join()
         libraryRepo.updatePagedRatio(bookId, ratio)
     }
 }
@@ -745,9 +814,16 @@ fun flushPagedRatio(ratio: Float) {
  * than half a second behind, so whatever ends the session the position is already written.
  */
 fun saveScrollProgressDebounced(scrollOffset: Int) {
+    val state = _uiState.value
+    val bookId = state.book?.id ?: return
+    val chapterIndex = state.currentChapterIndex
     scrollSaveJob?.cancel()
     scrollSaveJob = viewModelScope.launch {
         kotlinx.coroutines.delay(500)
+        val now = _uiState.value
+        // A delayed scroll from the chapter underneath the transition cover
+        // must never become the new chapter's saved position.
+        if (now.book?.id != bookId || now.currentChapterIndex != chapterIndex) return@launch
         saveScrollProgress(scrollOffset)
     }
 }
@@ -755,13 +831,17 @@ fun saveScrollProgressDebounced(scrollOffset: Int) {
 fun saveScrollProgress(scrollOffset: Int) {
 val current = _uiState.value
 val book = current.book ?: return
-if (current.chapters.isEmpty()) return
-viewModelScope.launch {
+if (current.isLoading || current.chapters.isEmpty()) return
+scrollSaveJob?.cancel()
+val previousWrite = lastScrollWriteJob
+lastScrollWriteJob = viewModelScope.launch {
+previousWrite?.join()
 libraryRepo.updateReadingProgress(
 bookId = book.id,
 chapterIndex = current.currentChapterIndex,
-sentenceIndex = TtsStateHolder.state.value.takeIf { it.bookId == book.id }?.sentenceIndex
-?: book.currentSentenceIndex,
+sentenceIndex = TtsStateHolder.state.value.takeIf {
+    it.bookId == book.id && it.chapterIndex == current.currentChapterIndex
+}?.sentenceIndex ?: book.currentSentenceIndex.takeIf { book.currentChapterIndex == current.currentChapterIndex } ?: 0,
 scrollOffset = scrollOffset,
 totalChapters = current.chapters.size
 )
@@ -1082,6 +1162,199 @@ customFontName = fontNameWithoutExt
                 TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
             }
             onResult(result.describe())
+        }
+    }
+
+    /** Builds the compact Share-for-AI prompt + JSON payload with real evidence snippets. */
+    fun buildAiVerificationText(onReady: (String) -> Unit) {
+        val book = _uiState.value.book ?: return
+        viewModelScope.launch {
+            val text = app.characterVoiceRepository.buildAiVerificationText(book.id, book.title)
+            onReady(text)
+        }
+    }
+
+    /** Reads a picked verification JSON/text file off the main thread and computes a safe diff. */
+    fun parseVerificationImport(uri: Uri, onResult: (CastVerificationPack.DiffResult) -> Unit) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (raw.isNullOrBlank()) {
+                onResult(CastVerificationPack.DiffResult.Invalid("Could not read that file."))
+                return@launch
+            }
+            onResult(app.characterVoiceRepository.parseVerificationDiff(bookId, raw))
+        }
+    }
+
+    /** Applies only the user-approved categories/additions from an AI verification diff. */
+    fun applyVerificationDiff(
+        diff: CastVerificationPack.DiffResult.Ready,
+        applyGenderUpdates: Boolean,
+        applyMerges: Boolean,
+        applyRemovals: Boolean,
+        approvedAdditionKeys: Set<String>,
+        applyAliasAdditions: Boolean = true,
+        allowRemovingApprovedCharacters: Boolean = false,
+        onResult: (String) -> Unit
+    ) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val ttsState = TtsStateHolder.state.value
+            val allVoices = ttsState.allMultiEngineVoices.ifEmpty { ttsState.availableVoices }
+            val result = app.characterVoiceRepository.applyVerificationDiff(
+                bookId = bookId,
+                diff = diff,
+                applyGenderUpdates = applyGenderUpdates,
+                applyMerges = applyMerges,
+                applyRemovals = applyRemovals,
+                approvedAdditionKeys = approvedAdditionKeys,
+                availableLocalVoices = allVoices,
+                localeTag = ttsState.selectedLocaleTag,
+                applyAliasAdditions = applyAliasAdditions,
+                allowRemovingApprovedCharacters = allowRemovingApprovedCharacters
+            )
+            if (result.error.isBlank()) {
+                TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+            }
+            onResult(result.describe())
+        }
+    }
+
+    /** Builds a hash-bound Share-for-AI prompt containing the current chapter's quotes and cast. */
+    fun buildChapterAiShareText(onReady: (String) -> Unit) {
+        val current = _uiState.value
+        val book = current.book ?: return
+        val sentences = current.webChapterPayload?.sentences.orEmpty()
+        if (sentences.isEmpty()) {
+            _castingError.value = "This chapter has no speakable text to share."
+            return
+        }
+        viewModelScope.launch {
+            val currentSummary = current.chapters.getOrNull(current.currentChapterIndex)
+            val chapterHref = currentSummary?.href.orEmpty()
+            val rawXhtml = withContext(Dispatchers.IO) {
+                if (chapterHref.isNotBlank()) {
+                    EpubParser.loadChapterXhtmlRaw(
+                        context = app,
+                        fileKey = book.fileKey,
+                        isDirectPath = book.isDirectPath,
+                        chapterHref = chapterHref,
+                        continuationHrefs = currentSummary?.continuationHrefs.orEmpty()
+                    )
+                } else null
+            } ?: current.webChapterPayload?.htmlWithSentenceSpans.orEmpty()
+            val shareText = app.characterVoiceRepository.buildChapterAiShareText(
+                bookId = book.id,
+                bookTitle = book.title,
+                chapterIndex = current.currentChapterIndex,
+                chapterTitle = currentSummary?.title.orEmpty(),
+                rawXhtml = rawXhtml,
+                sentences = sentences
+            )
+            onReady(shareText)
+        }
+    }
+
+    /** Reads and strictly validates a picked chapter speaker AI reply without modifying storage. */
+    fun parseChapterAiImport(uri: Uri, onResult: (ChapterScriptSharePack.ImportResult) -> Unit) {
+        val current = _uiState.value
+        val book = current.book ?: return
+        val sentences = current.webChapterPayload?.sentences.orEmpty()
+        if (sentences.isEmpty()) {
+            onResult(ChapterScriptSharePack.ImportResult.Invalid("This chapter has no readable text."))
+            return
+        }
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (raw.isNullOrBlank()) {
+                onResult(ChapterScriptSharePack.ImportResult.Invalid("Could not read that file."))
+                return@launch
+            }
+            val currentSummary = current.chapters.getOrNull(current.currentChapterIndex)
+            val chapterHref = currentSummary?.href.orEmpty()
+            val rawXhtml = withContext(Dispatchers.IO) {
+                if (chapterHref.isNotBlank()) {
+                    EpubParser.loadChapterXhtmlRaw(
+                        context = app,
+                        fileKey = book.fileKey,
+                        isDirectPath = book.isDirectPath,
+                        chapterHref = chapterHref,
+                        continuationHrefs = currentSummary?.continuationHrefs.orEmpty()
+                    )
+                } else null
+            } ?: current.webChapterPayload?.htmlWithSentenceSpans.orEmpty()
+            onResult(
+                app.characterVoiceRepository.parseChapterAiImport(
+                    bookId = book.id,
+                    chapterIndex = current.currentChapterIndex,
+                    rawXhtml = rawXhtml,
+                    sentences = sentences,
+                    rawText = raw
+                )
+            )
+        }
+    }
+
+    /** Applies validated AI chapter line updates as AI_VERIFIED and reloads live playback cast. */
+    fun applyChapterAiImport(
+        result: ChapterScriptSharePack.ImportResult.Ready,
+        replaceUserApproved: Boolean,
+        onResult: (String) -> Unit
+    ) {
+        val current = _uiState.value
+        val bookId = current.book?.id ?: return
+        if (current.currentChapterIndex != result.chapterIndex ||
+            com.example.attribution.ChapterScriptSupport.computeChapterContentFingerprint(
+                current.webChapterPayload?.sentences.orEmpty()
+            ) != result.contentHash
+        ) {
+            onResult("Chapter changed. Reopen the AI reply preview and try again.")
+            return
+        }
+        viewModelScope.launch {
+            val applied = app.characterVoiceRepository.applyChapterAiImport(
+                bookId = bookId,
+                chapterIndex = result.chapterIndex,
+                result = result,
+                replaceUserApproved = replaceUserApproved
+            )
+            if (applied < 0) {
+                onResult("Cast or chapter assignments changed. Reopen the AI reply preview.")
+                return@launch
+            }
+            TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+            onResult("Applied $applied AI-verified quote update${if (applied == 1) "" else "s"}.")
+        }
+    }
+
+    /** Updates the Narrator row's local voice directly and marks it user-customized. */
+    fun updateNarratorVoice(voice: TtsVoiceOption) {
+        val bookId = _uiState.value.book?.id ?: return
+        viewModelScope.launch {
+            val existing = app.characterVoiceRepository.getCharactersForBook(bookId)
+                .firstOrNull { it.canonicalName.equals(CharacterVoiceCatalog.NARRATOR_NAME, ignoreCase = true) }
+            if (existing != null) {
+                app.characterVoiceRepository.updateCharacter(
+                    existing.copy(
+                        localVoiceName = voice.name,
+                        localEnginePackage = voice.enginePackage,
+                        localLocaleTag = voice.localeTag,
+                        pitchOffset = 1.0f,
+                        rateOffset = 1.0f,
+                        isUserCustomized = true
+                    )
+                )
+                TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_RELOAD_CAST)
+            }
         }
     }
 
