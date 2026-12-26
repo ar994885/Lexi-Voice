@@ -1,0 +1,158 @@
+name: Apply queued patches only
+
+# Manual: run from main and supply the exact target_branch (or choose the
+# branch in the Run workflow dropdown and leave target_branch empty).
+# Automatic: uploading a patch directly into a non-main branch applies that
+# branch's queue, provided this workflow already exists on the branch.
+# Main/master require an explicit manual target to avoid accidental changes.
+# Nothing is built, signed, published, or force-pushed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_branch:
+        description: 'Branch containing patches/ (blank uses Run workflow branch)'
+        required: false
+        default: ''
+        type: string
+  push:
+    branches-ignore:
+      - main
+      - master
+    paths:
+      - 'patches/*.patch'
+      - 'patches/*.diff'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: patch-only-${{ inputs.target_branch || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  apply-patches:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Resolve target branch
+        id: target
+        env:
+          REQUESTED_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$REQUESTED_BRANCH" ]]; then
+            target="$REQUESTED_BRANCH"
+          else
+            if [[ "$GITHUB_REF_TYPE" != branch ]]; then
+              echo "::error::Choose a branch, not a tag."
+              exit 1
+            fi
+            target="$GITHUB_REF_NAME"
+            if [[ "$target" == main || "$target" == master ]]; then
+              echo "::error::To apply patches to '$target', explicitly enter it as target_branch."
+              exit 1
+            fi
+          fi
+          if [[ -z "$target" || "$target" == -* || "$target" == refs/* ]] ||
+             ! git check-ref-format "refs/heads/$target"; then
+            echo "::error::Invalid target branch. Enter a plain existing branch name."
+            exit 1
+          fi
+          echo "branch=$target" >> "$GITHUB_OUTPUT"
+          echo "Target branch: $target"
+
+      - name: Checkout target branch
+        uses: actions/checkout@v5
+        with:
+          ref: refs/heads/${{ steps.target.outputs.branch }}
+          fetch-depth: 0
+
+      - name: Verify and apply patch queue
+        env:
+          TARGET: ${{ steps.target.outputs.branch }}
+        run: |
+          set -euo pipefail
+
+          # Always work against the selected branch's own current tree.
+          # Every file is checked against the result of previous patches.
+          if [[ -n "$(git status --porcelain)" ]]; then
+            echo "::error::Checkout is not clean. Refusing to apply patches."
+            exit 1
+          fi
+          before="$(git rev-parse HEAD)"
+
+          if [[ ! -d patches ]]; then
+            echo "No patches/ directory. Nothing to apply."
+            echo "No patches to apply on $TARGET." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          mapfile -d '' -t queue < <(
+            find patches -maxdepth 1 -type f \( -name '*.patch' -o -name '*.diff' \) -print0 |
+              LC_ALL=C sort -z
+          )
+          if (( ${#queue[@]} == 0 )); then
+            echo "No .patch or .diff files. Nothing to apply."
+            echo "No patches to apply on $TARGET." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Found ${#queue[@]} patch file(s) on $TARGET"
+          printf '  %q\n' "${queue[@]}"
+
+          for patch in "${queue[@]}"; do
+            git ls-files --error-unmatch -- "$patch" >/dev/null
+            git apply --index --check -- "$patch"
+            echo "Checked: $patch"
+            git apply --index --whitespace=nowarn -- "$patch"
+            echo "Applied: $patch"
+
+            # The automatic token cannot safely update Actions workflow files.
+            # Also prevent any patch from modifying the queue out from under us.
+            if ! git diff --cached --quiet -- .github/workflows/ patches/; then
+              echo "::error::A patch modified .github/workflows/ or patches/. Upload workflow changes separately; queue files must not be modified by patches."
+              exit 1
+            fi
+          done
+
+          # Nothing is removed until every patch passes. Removals and all
+          # applied changes go into one commit and one normal (non-force) push.
+          for patch in "${queue[@]}"; do
+            git rm -- "$patch"
+            echo "Removed applied patch: $patch"
+          done
+
+          git diff --cached --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Apply ${#queue[@]} queued patch(es) [skip ci]"
+          after="$(git rev-parse HEAD)"
+
+          # If another commit reached the branch meanwhile, fail rather than
+          # overwriting it. The remote's patch files then remain available.
+          git push origin "HEAD:refs/heads/$TARGET"
+
+          {
+            echo "### Patches applied successfully"
+            echo ""
+            echo "- Branch: $TARGET"
+            echo "- Before: $before"
+            echo "- After: $after"
+            echo "- Applied and removed: ${#queue[@]} file(s)"
+            echo "- APK build: not started"
+            echo "- Release: not published"
+            echo ""
+            for patch in "${queue[@]}"; do
+              printf -- '- %s\n' "$patch"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Failure summary
+        if: failure()
+        run: |
+          {
+            echo "### Patch-only workflow failed"
+            echo ""
+            echo "Check the failing step and patch path in the logs."
+            echo "Changes and queue removals are pushed together in one commit only after all patches apply."
+            echo "No force-push, build, or release was attempted."
+          } >> "$GITHUB_STEP_SUMMARY"
