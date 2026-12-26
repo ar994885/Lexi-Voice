@@ -1,52 +1,51 @@
 name: Apply patch and build test APKs
 
-# Applies a .patch file from the repository to a base branch, builds both signed
-# editions, keeps the APKs as workflow artifacts, and (by default) pushes the
-# applied result to a test branch so the next patch has something to sit on.
-#
-# It never publishes a release and never tags: publishing stays manual in
-# build-apk.yml.
-#
-# Use it like this:
-#   1. Upload the patch once, e.g. patches/phase-1.patch (Add file -> Upload files).
-#   2. Actions -> "Apply patch and build test APKs" -> Run workflow.
-#   3. Download the APK from the run's Artifacts section.
-#
-# Patches stack: phase 2 is a diff against the phase-1 result, so either point
-# `base` at the branch this run created, or merge that branch into main first.
-
+# Leave patch empty to build an existing branch without modifying it.
+# With a patch, the original apply/check/optional push workflow still works.
+# This workflow creates signed test artifacts only, never a release or tag.
 on:
   workflow_dispatch:
     inputs:
       patch:
-        description: 'Path to the .patch file in the repository'
-        required: true
-        default: 'patches/phase-1.patch'
+        description: 'Path to .patch file (leave empty to build an existing branch)'
+        required: false
+        default: ''
         type: string
       base:
-        description: 'Branch to apply the patch onto'
+        description: 'Branch to build or apply the patch onto'
         required: true
         default: 'main'
         type: string
       branch:
-        description: 'Branch to push the applied result to'
+        description: 'Result branch (only used when applying a patch)'
         required: true
         default: 'ux/phase-1'
         type: string
       push:
-        description: 'Push the applied result to that branch'
+        description: 'Push the applied result (ignored when patch is empty)'
         required: true
         default: 'true'
         type: choice
         options:
           - 'true'
           - 'false'
+      edition:
+        description: 'Signed test APK edition (all builds sequentially)'
+        required: true
+        default: 'standard'
+        type: choice
+        options:
+          - standard
+          - pro
+          - foss
+          - all
+          - foss-release
 
 permissions:
   contents: write
 
 concurrency:
-  group: apply-patch-${{ inputs.branch }}
+  group: apply-patch-${{ inputs.patch != '' && inputs.branch || inputs.base }}
   cancel-in-progress: true
 
 env:
@@ -60,27 +59,33 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ inputs.base }}
-          # Full history so the patch's index lines resolve and the commit we
-          # create has a normal parent.
           fetch-depth: 0
 
-      - name: Locate patch
+      - name: Locate patch or choose existing branch
         env:
           PATCH: ${{ inputs.patch }}
+          BASE: ${{ inputs.base }}
         run: |
-          if [ ! -f "$PATCH" ]; then
-            echo "::error::No file at '$PATCH'. Upload it to the repository first (Add file -> Upload files), then run this workflow again."
-            exit 1
+          set -euo pipefail
+          if [ -z "$PATCH" ]; then
+            echo "PATCH_NAME=branch-$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+            echo "Building existing branch $BASE without applying or pushing a patch."
+          else
+            if [ ! -f "$PATCH" ]; then
+              echo "::error::No file at '$PATCH'. Upload it to the repository first."
+              exit 1
+            fi
+            echo "PATCH_NAME=$(basename "$PATCH" .patch)" >> "$GITHUB_ENV"
+            echo "Patch: $PATCH"
           fi
-          echo "PATCH_NAME=$(basename "$PATCH" .patch)" >> "$GITHUB_ENV"
-          echo "Patch: $PATCH"
-          echo "Base:  ${{ inputs.base }} at $(git rev-parse --short HEAD)"
+          echo "Base: $BASE at $(git rev-parse --short HEAD)"
 
       - name: Inspect patch
+        if: ${{ inputs.patch != '' }}
         env:
           PATCH: ${{ inputs.patch }}
         run: |
-          git apply --stat "$PATCH" | tee patch-stat.txt
+          git apply --stat -- "$PATCH" | tee patch-stat.txt
           {
             echo "### Patch contents"
             echo ""
@@ -89,43 +94,36 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Fail here, loudly and before the build, if the patch does not fit the base.
-      # The usual cause is a patch written against a branch this one is not based on.
       - name: Check the patch applies
+        if: ${{ inputs.patch != '' }}
         env:
           PATCH: ${{ inputs.patch }}
+          BASE: ${{ inputs.base }}
         run: |
-          if git apply --check "$PATCH"; then
+          if git apply --check -- "$PATCH"; then
             echo "Patch applies cleanly."
           else
-            echo "::error::'$PATCH' does not apply to '${{ inputs.base }}'. Either point 'base' at the branch the patch was written against, or regenerate the patch against this base."
-            {
-              echo "### Patch does not apply"
-              echo ""
-              echo "It was written against a different tree than \`${{ inputs.base }}\`. Files it touches:"
-              echo '```'
-              git apply --numstat "$PATCH" || true
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::'$PATCH' does not apply to '$BASE'. If it is already applied, leave patch empty to build the branch directly."
             exit 1
           fi
 
       - name: Apply patch
+        if: ${{ inputs.patch != '' }}
         env:
           PATCH: ${{ inputs.patch }}
           TARGET: ${{ inputs.branch }}
         run: |
           git checkout -B "$TARGET"
-          git apply --index --whitespace=nowarn "$PATCH"
+          git apply --index --whitespace=nowarn -- "$PATCH"
           git status --short
 
       - name: Commit and push the applied result
-        if: ${{ inputs.push == 'true' }}
+        if: ${{ inputs.patch != '' && inputs.push == 'true' }}
         env:
           TARGET: ${{ inputs.branch }}
         run: |
           if [ "$TARGET" = "main" ] || [ "$TARGET" = "master" ]; then
-            echo "::error::Refusing to push to '$TARGET'. Use a test branch; merge it by hand when the phase is signed off."
+            echo "::error::Refusing to push to '$TARGET'. Use a test branch."
             exit 1
           fi
           git config user.name "github-actions[bot]"
@@ -134,22 +132,9 @@ jobs:
             echo "Nothing staged: the patch made no changes. Skipping the commit."
             exit 0
           fi
-          # [skip ci] so this push does not start a second build of the same tree.
           git commit -m "Apply ${PATCH_NAME} on ${TARGET} [skip ci]"
-          # The branch is disposable and rebuilt from a patch on every run, so it
-          # is replaced rather than merged into.
           git push --force origin "HEAD:refs/heads/${TARGET}"
           echo "Pushed to ${TARGET} at $(git rev-parse --short HEAD)"
-
-      # Runners have 16 GB; the committed gradle.properties is sized for 2 GB.
-      # Guarded because a patch applied to an older base may not carry the
-      # profile yet.
-      - name: Apply CI Gradle profile
-        run: |
-          if [ -f gradle/profiles/ci.properties ]; then
-            mkdir -p "$HOME/.gradle"
-            cp gradle/profiles/ci.properties "$HOME/.gradle/gradle.properties"
-          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -162,8 +147,27 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      # Same formula as build-apk.yml, so a test build never sits below a build
-      # already installed on the device and never blocks a later release.
+      # CI-only settings; never edit the checked-out gradle.properties.
+      # Separate compiler heap from Gradle, leave headroom for native tools,
+      # and prevent concurrent edition compilations from exhausting the heap.
+      - name: Apply CI Gradle memory limits
+        run: |
+          mkdir -p "$HOME/.gradle"
+          if [ -f gradle/profiles/ci.properties ]; then
+            cp gradle/profiles/ci.properties "$HOME/.gradle/gradle.properties"
+          fi
+          cat >> "$HOME/.gradle/gradle.properties" <<'EOF'
+
+          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8
+          kotlin.daemon.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC
+          kotlin.compiler.execution.strategy=daemon
+          org.gradle.workers.max=2
+          org.gradle.parallel=false
+          org.gradle.configuration-cache.parallel=false
+          EOF
+          free -h
+          nproc
+
       - name: Compute version
         id: ver
         run: |
@@ -173,29 +177,53 @@ jobs:
       - name: Decode Keystore
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.jks
 
-      # Test APKs, not releases: the `fast` build type keeps release signing but
-      # turns R8 and resource shrinking off. This workflow exists to produce an
-      # installable APK from a patch quickly, and R8 is the single most expensive
-      # step of a release build.
-      - name: Build Signed APKs (both editions)
+      # A separate Gradle invocation per edition guarantees that the Kotlin
+      # compiler never processes multiple editions concurrently. Every normal
+      # test edition uses the existing release-signed Fast build type.
+      - name: Build selected signed APKs
         env:
+          EDITION: ${{ inputs.edition }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          BUILD_VERSION_NAME: ${{ steps.ver.outputs.name }}
           KEYSTORE_PATH: ${{ github.workspace }}/release.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew assembleStandardFast assembleProFast assembleFossRelease \
-            --build-cache --configuration-cache --parallel \
-            -Plexivoice.versionCode=${{ steps.ver.outputs.code }} \
-            -Plexivoice.versionName=${{ steps.ver.outputs.name }}
-
-      - name: Rename APKs
-        run: |
-          cp app/build/outputs/apk/standard/fast/app-standard-fast.apk \
-             "LexiVoice-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
-          cp app/build/outputs/apk/pro/fast/app-pro-fast.apk \
-             "LexiVoice-Pro-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
-          cp app/build/outputs/apk/foss/release/app-foss-release.apk \
-             "LexiVoice-Foss-${PATCH_NAME}-${{ steps.ver.outputs.code }}.apk"
+          set -euo pipefail
+          build_one() {
+            local task="$1" source="$2" destination="$3"
+            echo "::group::Building $task"
+            ./gradlew "$task" \
+              --build-cache --configuration-cache --no-parallel --max-workers=2 \
+              -Plexivoice.versionCode="$VERSION_CODE" \
+              -Plexivoice.versionName="$BUILD_VERSION_NAME"
+            cp "$source" "$destination"
+            echo "::endgroup::"
+          }
+          case "$EDITION" in
+            standard|pro|foss|all|foss-release) ;;
+            *) echo "::error::Unknown edition '$EDITION'"; exit 1 ;;
+          esac
+          if [[ "$EDITION" == standard || "$EDITION" == all ]]; then
+            build_one assembleStandardFast \
+              app/build/outputs/apk/standard/fast/app-standard-fast.apk \
+              "LexiVoice-${PATCH_NAME}-${VERSION_CODE}.apk"
+          fi
+          if [[ "$EDITION" == pro || "$EDITION" == all ]]; then
+            build_one assembleProFast \
+              app/build/outputs/apk/pro/fast/app-pro-fast.apk \
+              "LexiVoice-Pro-${PATCH_NAME}-${VERSION_CODE}.apk"
+          fi
+          if [[ "$EDITION" == foss || "$EDITION" == all ]]; then
+            build_one assembleFossFast \
+              app/build/outputs/apk/foss/fast/app-foss-fast.apk \
+              "LexiVoice-Foss-${PATCH_NAME}-${VERSION_CODE}.apk"
+          fi
+          if [[ "$EDITION" == foss-release ]]; then
+            build_one assembleFossRelease \
+              app/build/outputs/apk/foss/release/app-foss-release.apk \
+              "LexiVoice-Foss-${PATCH_NAME}-${VERSION_CODE}.apk"
+          fi
           ls -lh LexiVoice*.apk
 
       - name: Upload APKs as artifacts
@@ -209,27 +237,36 @@ jobs:
       - name: Summary
         env:
           PATCH: ${{ inputs.patch }}
+          BASE: ${{ inputs.base }}
           TARGET: ${{ inputs.branch }}
           PUSHED: ${{ inputs.push }}
+          EDITION: ${{ inputs.edition }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          BUILD_VERSION_NAME: ${{ steps.ver.outputs.name }}
         run: |
-          if [ "$PUSHED" = "true" ]; then
-            BRANCH_LINE="\`${TARGET}\`"
+          if [ -z "$PATCH" ]; then
+            RESULT="Existing branch $BASE (unchanged)"
+            PATCH_LABEL="None"
+          elif [ "$PUSHED" = "true" ]; then
+            RESULT="$TARGET"
+            PATCH_LABEL="$PATCH"
           else
-            BRANCH_LINE="not pushed"
+            RESULT="$TARGET (not pushed)"
+            PATCH_LABEL="$PATCH"
           fi
           {
-            echo "### Applied \`${PATCH}\`"
+            echo "### Signed test APKs"
             echo ""
             echo "| | |"
             echo "| --- | --- |"
-            echo "| Base | \`${{ inputs.base }}\` |"
-            echo "| Result branch | ${BRANCH_LINE} |"
-            echo "| Commit | \`$(git rev-parse --short HEAD)\` |"
-            echo "| versionName | ${{ steps.ver.outputs.name }} |"
-            echo "| versionCode | ${{ steps.ver.outputs.code }} |"
+            echo "| Patch | $PATCH_LABEL |"
+            echo "| Base | $BASE |"
+            echo "| Result | $RESULT |"
+            echo "| Edition | $EDITION |"
+            echo "| Commit | $(git rev-parse --short HEAD) |"
+            echo "| versionName | $BUILD_VERSION_NAME |"
+            echo "| versionCode | $VERSION_CODE |"
             echo "| Release published | no |"
             echo ""
-            echo "Download from the **Artifacts** section of this run. Both APKs are signed"
-            echo "with the release key, so they install over an installed LexiVoice or"
-            echo "LexiVoice Pro build."
+            echo "Download your APKs from the Artifacts section of this run."
           } >> "$GITHUB_STEP_SUMMARY"
