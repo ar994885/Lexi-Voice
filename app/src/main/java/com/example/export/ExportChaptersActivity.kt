@@ -77,10 +77,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -94,23 +92,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.compose.AsyncImage
 import com.example.LexiVoiceApplication
 import com.example.data.prefs.SavedExportFolder
+import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
 import com.example.epub.allHrefs
+import com.example.epub.continuationHrefs
 import com.example.tts.TtsPlaybackService
 import com.example.tts.TtsStateHolder
 import com.example.ui.components.ChapterTitleDialog
 import com.example.ui.theme.LexiVoiceTheme
 import java.io.File
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class ExportChaptersActivity : ComponentActivity() {
 
@@ -146,6 +145,20 @@ class ExportChaptersActivity : ComponentActivity() {
         val coverPath = intent.getStringExtra(EXTRA_COVER_PATH)
         val scratchpadText = intent.getStringExtra(EXTRA_SCRATCHPAD_TEXT)
 
+        val draftViewModel = ViewModelProvider(this)[ExportChaptersDraftViewModel::class.java]
+        val sourceKey = if (scratchpadText != null) {
+            ExportDraftSourceKey.forScratchpad(bookTitle, scratchpadText)
+        } else {
+            ExportDraftSourceKey.forEpub(fileKey, isDirectPath)
+        }
+        draftViewModel.ensureInitialized(
+            sourceKey = sourceKey,
+            sourceTitle = bookTitle,
+            sourceAuthor = bookAuthor,
+            coverPath = coverPath,
+            cacheDir = cacheDir
+        )
+
         setContent {
             val uiDensity by (application as LexiVoiceApplication).preferencesRepository.appUiDensity
                 .collectAsStateWithLifecycle(initialValue = AppUiDensity.COMPACT)
@@ -156,8 +169,8 @@ class ExportChaptersActivity : ComponentActivity() {
                 // the same controller state, so there is still exactly one player.
                 Box(modifier = Modifier.fillMaxSize()) {
                     ExportChaptersScreen(
+                        draftViewModel = draftViewModel,
                         sourceTitle = bookTitle,
-                        sourceAuthor = bookAuthor,
                         fileKey = fileKey,
                         isDirectPath = isDirectPath,
                         coverPath = coverPath,
@@ -214,8 +227,8 @@ class ExportChaptersActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ExportChaptersScreen(
+    draftViewModel: ExportChaptersDraftViewModel,
     sourceTitle: String,
-    sourceAuthor: String,
     fileKey: String,
     isDirectPath: Boolean,
     coverPath: String?,
@@ -230,55 +243,96 @@ private fun ExportChaptersScreen(
     val savedFolders by prefsRepo.savedExportFolders.collectAsStateWithLifecycle(initialValue = emptyList())
     val exportProgress by ExportStateHolder.state.collectAsStateWithLifecycle()
     val ttsState by TtsStateHolder.state.collectAsStateWithLifecycle()
+    val draft by draftViewModel.state.collectAsStateWithLifecycle()
+    val previewState by draftViewModel.previewState.collectAsStateWithLifecycle()
 
-    val chapters = remember { mutableStateListOf<SelectableExportChapter>() }
-    var isLoading by remember { mutableStateOf(true) }
-    var rangeSelectMode by remember { mutableStateOf(false) }
-    var rangeAnchorPos by remember { mutableIntStateOf(-1) }
-    var selectionVersion by remember { mutableIntStateOf(0) }
+    val chapters = draft.chapters
+    val isLoading = draft.isLoading
+    val rangeSelectMode = draft.rangeSelectMode
+    val rangeAnchorPos = draft.rangeAnchorPos
+    val step = draft.step
+    val selectedFolderUri = draft.selectedFolderUri
+    val selectedFolderName = draft.selectedFolderName
+    val combineM4b = draft.combineM4b
+    val keepMp3s = draft.keepMp3s
+    val syncWithEpub = draft.syncWithEpub
+    val metaTitle = draft.metaTitle
+    val metaAuthor = draft.metaAuthor
+    val metaAlbum = draft.metaAlbum
+    val metaNarrator = draft.metaNarrator
+    val metaYear = draft.metaYear
+    val metaGenre = draft.metaGenre
+    val includeCoverArt = draft.includeCoverArt
+    val customCoverUri = draft.customCoverDisplayUri
+
     var editingChapterPos by remember { mutableIntStateOf(-1) }
     // The title the rename dialog opens with. The dialog owns the draft while it is
     // open, so nothing writes this during editing.
     var editChapterInitialTitle by remember { mutableStateOf("") }
-    // S12 is a numbered workflow, so the state is the step, not a sheet flag.
-    // 2 = chapters, 4 = output & details, 5 = review. 1 and 3 arrive in 5C.
-    var step by rememberSaveable { mutableIntStateOf(1) }
     var showVoicePicker by remember { mutableStateOf(false) }
+    var showReviewChapters by remember { mutableStateOf(false) }
+    var openFolderError by remember { mutableStateOf<String?>(null) }
+    var dismissedResultKey by remember { mutableStateOf<String?>(null) }
 
-    // Advanced M4B Audiobook & Folder state
-    var selectedFolderUri by rememberSaveable { mutableStateOf("") }
-    var selectedFolderName by rememberSaveable { mutableStateOf("") }
-    var combineM4b by rememberSaveable { mutableStateOf(false) }
-    var keepMp3s by rememberSaveable { mutableStateOf(true) }
-    var syncWithEpub by rememberSaveable { mutableStateOf(fileKey.isNotBlank()) }
-    var metaTitle by rememberSaveable { mutableStateOf(sourceTitle) }
-    var metaAuthor by rememberSaveable { mutableStateOf(sourceAuthor) }
-    var metaAlbum by rememberSaveable { mutableStateOf(sourceTitle) }
-    var metaNarrator by rememberSaveable { mutableStateOf("LexiVoice TTS") }
-    var metaYear by rememberSaveable { mutableStateOf("2026") }
-    var metaGenre by rememberSaveable { mutableStateOf("Audiobook") }
-    var includeCoverArt by rememberSaveable { mutableStateOf(true) }
-    var customCoverUri by remember { mutableStateOf<String?>(null) }
+    val liveVoiceParams = remember(
+        ttsState.selectedEnginePackage,
+        ttsState.selectedVoiceName,
+        ttsState.selectedLocaleTag,
+        ttsState.speechRate,
+        ttsState.pitch,
+        ttsState.multiVoiceEnabled
+    ) {
+        ExportVoiceParams(
+            enginePackage = ttsState.selectedEnginePackage,
+            voiceName = ttsState.selectedVoiceName,
+            localeTag = ttsState.selectedLocaleTag,
+            speechRate = ttsState.speechRate,
+            pitch = ttsState.pitch,
+            // The same switch the reader uses, so one toggle governs both. Chapters with no
+            // saved script export in the single voice above, exactly as before.
+            multiVoiceEnabled = ttsState.multiVoiceEnabled
+        )
+    }
 
-    val pickCoverLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            customCoverUri = uri.toString()
-            includeCoverArt = true
+    val liveVoiceLabels = remember(
+        ttsState.selectedEnginePackage,
+        ttsState.selectedLocaleTag,
+        ttsState.selectedVoiceName,
+        ttsState.availableEngines,
+        ttsState.availableLanguages,
+        ttsState.availableVoices
+    ) {
+        val selectedEngine = ttsState.availableEngines
+            .firstOrNull { it.packageName == ttsState.selectedEnginePackage }
+        val engineLabel = when {
+            selectedEngine == null -> ttsState.selectedEnginePackage.ifBlank { "System default" }
+            !selectedEngine.isEnabled -> "${selectedEngine.label} (off)"
+            else -> selectedEngine.label
+        }
+        val languageLabel = ttsState.availableLanguages
+            .firstOrNull { it.localeTag.equals(ttsState.selectedLocaleTag, ignoreCase = true) }
+            ?.displayName
+            ?: ttsState.selectedLocaleTag.ifBlank { "Device default" }
+        val voiceLabel = ttsState.availableVoices
+            .firstOrNull { it.name == ttsState.selectedVoiceName }
+            ?.let { "${it.displayLocale} · ${it.name}" }
+            ?: ttsState.selectedVoiceName.ifBlank { "Default voice" }
+        ExportVoiceDisplayLabels(
+            engineLabel = engineLabel,
+            languageLabel = languageLabel,
+            voiceLabel = voiceLabel
+        )
+    }
+
+    LaunchedEffect(exportProgress.isRunning) {
+        if (exportProgress.isRunning) {
+            dismissedResultKey = null
+            openFolderError = null
         }
     }
 
-    LaunchedEffect(savedFolders) {
-        if (selectedFolderUri.isBlank() && savedFolders.isNotEmpty()) {
-            selectedFolderUri = savedFolders.first().uri
-            selectedFolderName = savedFolders.first().displayName
-        }
-    }
-
-    LaunchedEffect(fileKey, scratchpadText) {
-        isLoading = true
-        val loaded = withContext(Dispatchers.IO) {
+    val loadChaptersAction: suspend () -> List<SelectableExportChapter> = remember(fileKey, isDirectPath, scratchpadText, sourceTitle) {
+        {
             if (scratchpadText != null) {
                 val words = scratchpadText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size
                 listOf(
@@ -294,7 +348,7 @@ private fun ExportChaptersScreen(
                     )
                 )
             } else {
-                val struct = EpubParser.parseBookStructure(context, fileKey, isDirectPath, sourceTitle)
+                val struct = EpubParser.parseBookStructure(app, fileKey, isDirectPath, sourceTitle)
                 struct.chapters.map { ch ->
                     SelectableExportChapter(
                         index = ch.index,
@@ -309,10 +363,35 @@ private fun ExportChaptersScreen(
                 }
             }
         }
-        chapters.clear()
-        chapters.addAll(loaded)
-        selectionVersion++
-        isLoading = false
+    }
+
+    val pickCoverLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            draftViewModel.importCustomCover(context, uri)
+        }
+    }
+
+    LaunchedEffect(savedFolders) {
+        if (savedFolders.isNotEmpty()) {
+            draftViewModel.seedDefaultFolderIfUnset(
+                savedFolders.first().uri,
+                savedFolders.first().displayName
+            )
+        }
+    }
+
+    LaunchedEffect(draft.sourceKey) {
+        draftViewModel.loadChaptersIfNeeded(loadChaptersAction)
+    }
+
+    LaunchedEffect(exportProgress.isRunning, exportProgress.isCompleted, exportProgress.errorMessage) {
+        draftViewModel.onExportStateObserved(
+            isRunning = exportProgress.isRunning,
+            isCompleted = exportProgress.isCompleted,
+            errorMessage = exportProgress.errorMessage
+        )
     }
 
     val openFolderLauncher = rememberLauncherForActivityResult(
@@ -328,98 +407,53 @@ private fun ExportChaptersScreen(
             val displayName = DocumentFile.fromTreeUri(context, uri)?.name
                 ?: uri.lastPathSegment
                 ?: "Export Folder"
-            selectedFolderUri = uri.toString()
-            selectedFolderName = displayName
+            draftViewModel.setFolder(uri.toString(), displayName)
             scope.launch {
                 prefsRepo.addSavedExportFolder(uri.toString(), displayName)
             }
         }
     }
 
-    val selectedCount = remember(selectionVersion, chapters.size) {
-        chapters.count { it.isSelected }
+    val selectedCount = remember(draft.selectionVersion, chapters.size) {
+        draft.selectedCount
     }
-    val selectedMinutes = remember(selectionVersion, chapters.size) {
-        chapters.filter { it.isSelected }.sumOf { it.estimatedMinutes }
+    val selectedMinutes = remember(draft.selectionVersion, chapters.size) {
+        draft.selectedMinutes
     }
 
-    val adapter = remember {
+    val adapter = remember(draftViewModel) {
         ExportChapterAdapter(
             onTapChapter = { pos ->
-                if (pos !in chapters.indices) return@ExportChapterAdapter
-                if (rangeSelectMode) {
-                    if (rangeAnchorPos !in chapters.indices) {
-                        rangeAnchorPos = pos
-                        chapters[pos] = chapters[pos].copy(isSelected = true)
-                    } else {
-                        val minIdx = minOf(rangeAnchorPos, pos)
-                        val maxIdx = maxOf(rangeAnchorPos, pos)
-                        for (i in minIdx..maxIdx) {
-                            chapters[i] = chapters[i].copy(isSelected = true)
-                        }
-                        rangeAnchorPos = -1
-                    }
-                } else {
-                    chapters[pos] = chapters[pos].copy(isSelected = !chapters[pos].isSelected)
-                }
-                selectionVersion++
+                draftViewModel.tapChapter(pos)
             },
             onEditChapterName = { pos ->
-                if (pos in chapters.indices) {
-                    editingChapterPos = pos
-                    editChapterInitialTitle = chapters[pos].exportTitle
-                }
+                val target = draftViewModel.state.value.chapters.getOrNull(pos) ?: return@ExportChapterAdapter
+                editingChapterPos = pos
+                editChapterInitialTitle = target.exportTitle
             }
         )
     }
 
-
     fun launchExportNow() {
-        val chosen = chapters.filter { it.isSelected }
-        if (chosen.isEmpty() || selectedFolderUri.isBlank()) return
-        val config = ExportBatchConfig(
-            sourceTitle = sourceTitle,
-            bookFileKey = fileKey,
-            isDirectPath = isDirectPath,
-            coverPath = coverPath,
-            outputTreeUri = selectedFolderUri,
-            outputFolderName = selectedFolderName.ifBlank { "Export Folder" },
-            chapters = chosen.map {
-                ExportChapterRequest(
-                    index = it.index,
-                    originalTitle = it.originalTitle,
-                    exportTitle = it.exportTitle,
-                    href = it.href,
-                    hrefs = it.hrefs,
-                    wordCount = it.wordCount,
-                    estimatedMinutes = it.estimatedMinutes,
-                    plainTextOverride = it.plainTextOverride
-                )
-            },
-            m4aMetadata = M4aMetadataConfig(
-                enabled = combineM4b,
-                keepMp3Files = keepMp3s,
-                syncWithEpub = syncWithEpub,
-                title = metaTitle,
-                author = metaAuthor,
-                album = metaAlbum,
-                narrator = metaNarrator,
-                year = metaYear,
-                genre = metaGenre,
-                includeCover = includeCoverArt,
-                coverOverrideUri = customCoverUri
-            ),
-            enginePackage = ttsState.selectedEnginePackage,
-            voiceName = ttsState.selectedVoiceName,
-            localeTag = ttsState.selectedLocaleTag,
-            speechRate = ttsState.speechRate,
-            pitch = ttsState.pitch,
-            // The same switch the reader uses, so one toggle governs both. Chapters with no
-            // saved script export in the single voice above, exactly as before.
-            multiVoiceEnabled = ttsState.multiVoiceEnabled
-        )
-        AudioExportService.startExport(context, config)
-        step = 1
+        openFolderError = null
+        draftViewModel.trySubmitExport(voice = liveVoiceParams) { config ->
+            AudioExportService.startExport(context, config)
+        }
+    }
+
+    fun openSelectedBaseFolder() {
+        val uriString = selectedFolderUri
+        if (uriString.isBlank()) return
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: run {
+            openFolderError = "The selected folder address is invalid."
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "vnd.android.document/directory")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val started = runCatching { context.startActivity(intent) }.isSuccess
+        openFolderError = if (started) null else "No file manager on this device could open that folder."
     }
 
     Scaffold(
@@ -526,7 +560,15 @@ private fun ExportChaptersScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
-                        if (exportProgress.isCompleted) {
+                        val terminalResultKey = when {
+                            exportProgress.isCompleted -> "done:${exportProgress.exportedFilesCount}:${exportProgress.outputFolderName}:${exportProgress.m4aCreatedName}"
+                            exportProgress.isCancelled -> "cancelled:${exportProgress.exportedFilesCount}:${exportProgress.currentChapterNumber}"
+                            exportProgress.errorMessage != null -> "error:${exportProgress.errorMessage}:${exportProgress.currentChapterNumber}:${exportProgress.exportedFilesCount}"
+                            else -> null
+                        }
+                        val showTerminalCard = terminalResultKey != null && terminalResultKey != dismissedResultKey
+
+                        if (showTerminalCard && exportProgress.isCompleted) {
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer
@@ -534,33 +576,176 @@ private fun ExportChaptersScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 8.dp)
+                                    .testTag("export_completed_card")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = buildString {
-                                            append("Saved ${exportProgress.exportedFilesCount} file(s) to ${exportProgress.outputFolderName}")
-                                            exportProgress.m4aCreatedName?.let { append(" • $it") }
-                                        },
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = buildString {
+                                                append("Saved ${exportProgress.exportedFilesCount} file(s) to ${exportProgress.outputFolderName}")
+                                                exportProgress.m4aCreatedName?.let { append(" • $it") }
+                                            },
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    if (openFolderError != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = openFolderError.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (selectedFolderUri.isNotBlank()) {
+                                            TextButton(
+                                                onClick = { openSelectedBaseFolder() },
+                                                modifier = Modifier.testTag("export_open_selected_folder_button")
+                                            ) {
+                                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Open selected folder")
+                                            }
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                dismissedResultKey = terminalResultKey
+                                                openFolderError = null
+                                                draftViewModel.resetForCreateAnother(loadChaptersAction)
+                                            },
+                                            modifier = Modifier.testTag("export_create_another_button")
+                                        ) {
+                                            Text("Create another")
+                                        }
+                                    }
                                 }
                             }
-                        } else if (exportProgress.errorMessage != null) {
-                            Text(
-                                text = exportProgress.errorMessage.orEmpty(),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(bottom = 6.dp)
-                            )
+                        } else if (showTerminalCard && exportProgress.isCancelled) {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .testTag("export_cancelled_card")
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(
+                                        text = buildString {
+                                            append("Export cancelled")
+                                            if (exportProgress.exportedFilesCount > 0) {
+                                                append(" · ${exportProgress.exportedFilesCount} file(s) completed before cancellation")
+                                            }
+                                            append(". Cancelled exports cannot resume from the exact stopped chunk.")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (draftViewModel.hasRetryableSubmission()) {
+                                            TextButton(
+                                                onClick = {
+                                                    draftViewModel.retryLastSubmittedExport { config ->
+                                                        AudioExportService.startExport(context, config)
+                                                    }
+                                                },
+                                                enabled = !draft.isSubmitting,
+                                                modifier = Modifier.testTag("export_retry_from_start_button")
+                                            ) {
+                                                Text("Retry from start")
+                                            }
+                                        }
+                                        TextButton(onClick = { dismissedResultKey = terminalResultKey }) {
+                                            Text("Dismiss")
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (showTerminalCard && exportProgress.errorMessage != null) {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .testTag("export_failed_card")
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(
+                                        text = exportProgress.errorMessage.orEmpty(),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    if (exportProgress.currentChapterNumber > 0 || exportProgress.exportedFilesCount > 0) {
+                                        Spacer(Modifier.height(4.dp))
+                                        val details = buildString {
+                                            if (exportProgress.currentChapterNumber > 0 && exportProgress.totalChapters > 0) {
+                                                append("Last chapter: ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters}")
+                                                if (exportProgress.currentChapterTitle.isNotBlank()) {
+                                                    append(" (${exportProgress.currentChapterTitle})")
+                                                }
+                                            }
+                                            if (exportProgress.exportedFilesCount > 0) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append("${exportProgress.exportedFilesCount} file(s) completed before failure")
+                                            }
+                                        }
+                                        if (details.isNotBlank()) {
+                                            Text(
+                                                text = details,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
+                                    }
+                                    if (draft.submitError != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = draft.submitError.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (draftViewModel.hasRetryableSubmission()) {
+                                            TextButton(
+                                                onClick = {
+                                                    draftViewModel.retryLastSubmittedExport { config ->
+                                                        AudioExportService.startExport(context, config)
+                                                    }
+                                                },
+                                                enabled = !draft.isSubmitting,
+                                                modifier = Modifier.testTag("export_retry_from_start_button")
+                                            ) {
+                                                Text("Retry from start")
+                                            }
+                                        }
+                                        TextButton(onClick = { dismissedResultKey = terminalResultKey }) {
+                                            Text("Dismiss")
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // Column, not a SpaceBetween Row: at font scale 2.0 the Row left the
@@ -578,8 +763,8 @@ private fun ExportChaptersScreen(
                             )
                             Spacer(Modifier.height(8.dp))
                             Button(
-                                onClick = { step = 2 },
-                                enabled = selectedCount > 0 && !isLoading,
+                                onClick = { draftViewModel.setStep(2) },
+                                enabled = draft.canProceedFromChapters,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 52.dp)
@@ -615,10 +800,7 @@ private fun ExportChaptersScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         OutlinedButton(
-                            onClick = {
-                                for (i in chapters.indices) chapters[i] = chapters[i].copy(isSelected = true)
-                                selectionVersion++
-                            },
+                            onClick = { draftViewModel.selectAll() },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("select_all_chapters_button")
                         ) {
@@ -628,11 +810,7 @@ private fun ExportChaptersScreen(
                         }
 
                         OutlinedButton(
-                            onClick = {
-                                for (i in chapters.indices) chapters[i] = chapters[i].copy(isSelected = false)
-                                rangeAnchorPos = -1
-                                selectionVersion++
-                            },
+                            onClick = { draftViewModel.deselectAll() },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("deselect_all_chapters_button")
                         ) {
@@ -643,10 +821,7 @@ private fun ExportChaptersScreen(
 
                         FilterChip(
                             selected = rangeSelectMode,
-                            onClick = {
-                                rangeSelectMode = !rangeSelectMode
-                                rangeAnchorPos = -1
-                            },
+                            onClick = { draftViewModel.toggleRangeSelectMode() },
                             label = { Text("Select a range") },
                             leadingIcon = {
                                 Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -673,12 +848,7 @@ private fun ExportChaptersScreen(
                             onClick = {
                                 // Front matter is not reliably identifiable from titles, so
                                 // this is the plan's fallback: deselect the first four.
-                                chapters.forEachIndexed { pos, chapter ->
-                                    if (pos < 4 && chapter.isSelected) {
-                                        chapters[pos] = chapter.copy(isSelected = false)
-                                    }
-                                }
-                                selectionVersion++
+                                draftViewModel.deselectFirstN(4)
                             },
                             modifier = Modifier.testTag("deselect_front_matter_button")
                         ) {
@@ -713,9 +883,58 @@ private fun ExportChaptersScreen(
 
             HorizontalDivider()
 
+            if (draft.needsReconciliation && draft.reconciliationMessage != null) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("export_reconciliation_banner")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = draft.reconciliationMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = { draftViewModel.confirmReconciliation() },
+                            modifier = Modifier.testTag("export_confirm_reconciliation_button")
+                        ) {
+                            Text("Confirm selection")
+                        }
+                    }
+                }
+            }
+
             if (isLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("Parsing EPUB chapters...", style = MaterialTheme.typography.bodyLarge)
+                }
+            } else if (draft.loadError != null && chapters.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = draft.loadError.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = { draftViewModel.reloadChapters(loadChaptersAction) },
+                            modifier = Modifier.testTag("export_retry_load_button")
+                        ) {
+                            Text("Retry")
+                        }
+                    }
                 }
             } else {
                 // Genuine RecyclerView with DragSelectTouchListener (OnItemTouchListener)
@@ -735,24 +954,17 @@ private fun ExportChaptersScreen(
                                 DragSelectTouchListener(
                                     context = ctx,
                                     onRangeSelectionChanged = { startPos, endPos, targetState ->
-                                        val minIdx = minOf(startPos, endPos).coerceIn(0, chapters.lastIndex)
-                                        val maxIdx = maxOf(startPos, endPos).coerceIn(0, chapters.lastIndex)
-                                        for (i in minIdx..maxIdx) {
-                                            if (chapters[i].isSelected != targetState) {
-                                                chapters[i] = chapters[i].copy(isSelected = targetState)
-                                            }
-                                        }
-                                        selectionVersion++
+                                        draftViewModel.applyDragRange(startPos, endPos, targetState)
                                     },
                                     getCurrentSelectedState = { pos ->
-                                        chapters.getOrNull(pos)?.isSelected ?: false
+                                        draftViewModel.state.value.chapters.getOrNull(pos)?.isSelected ?: false
                                     }
                                 )
                             )
                         }
                     },
                     update = { _ ->
-                        adapter.submitChapters(chapters.toList())
+                        adapter.submitChapters(chapters)
                     }
                 )
             }
@@ -767,33 +979,20 @@ private fun ExportChaptersScreen(
             initialValue = editChapterInitialTitle,
             onDismiss = { editingChapterPos = -1 },
             onSave = { trimmed ->
-                chapters[editingChapterPos] = chapters[editingChapterPos].copy(exportTitle = trimmed)
-                selectionVersion++
+                draftViewModel.renameChapter(editingChapterPos, trimmed)
             }
         )
     }
 
-    // Step 4 of 4 — Review & create (8.12).
+    // Step 4 of 4 — Review & create (8.12). Derived strictly from the same validated
+    // ExportBatchConfig snapshot submitted by launchExportNow().
     if (step == 4) {
-        val chosen = chapters.filter { it.isSelected }
-        val minutes = chosen.sumOf { it.estimatedMinutes }
-        // Three formats, three real sizes: keeping the MP3s alongside the M4B writes
-        // both, so the estimate has to add them up.
-        val perMinuteMb = when {
-            combineM4b && keepMp3s -> 1.20
-            combineM4b -> 0.48
-            else -> 0.72
-        }
-        val sizeMb = minutes * perMinuteMb
-        val sizeLabel = if (sizeMb >= 1024) {
-            String.format(Locale.US, "%.1f GB", sizeMb / 1024)
-        } else {
-            String.format(Locale.US, "%.0f MB", sizeMb)
-        }
-        val formatLabel = if (combineM4b) {
-            if (keepMp3s) "MP3 chapters + chaptered M4B" else "Chaptered M4B"
-        } else {
-            "MP3 chapters"
+        val reviewSnapshot = remember(draft, liveVoiceParams, liveVoiceLabels) {
+            ExportReviewSnapshotBuilder.build(
+                draft = draft,
+                voice = liveVoiceParams,
+                voiceLabels = liveVoiceLabels
+            )
         }
 
         Surface(
@@ -815,7 +1014,7 @@ private fun ExportChaptersScreen(
                 StepHeaderBar(
                     step = 4,
                     title = "Review & create",
-                    onBack = { step = 3 },
+                    onBack = { draftViewModel.setStep(3) },
                     modifier = Modifier.padding(top = 12.dp)
                 )
                 Text(
@@ -824,26 +1023,159 @@ private fun ExportChaptersScreen(
                 )
                 Spacer(Modifier.height(12.dp))
 
-                ReviewRow("Book", sourceTitle)
-                ReviewRow(
-                    "Chapters",
-                    "${chosen.size} of ${chapters.size} selected · ~$minutes min"
-                )
-                ReviewRow("Format", formatLabel)
-                ReviewRow("Save to", selectedFolderName.ifBlank { "Not chosen" })
-                ReviewRow("Details", "$metaTitle · $metaAuthor · $metaNarrator")
-                ReviewRow(
-                    "Cover",
-                    when {
-                        !includeCoverArt -> "None"
-                        customCoverUri != null -> "Chosen image"
-                        else -> "The book's cover"
+                if (reviewSnapshot != null) {
+                    val cfg = reviewSnapshot.config
+                    val meta = cfg.m4aMetadata
+                    ReviewRow("Book", cfg.sourceTitle)
+                    ReviewRow(
+                        "Chapters",
+                        buildString {
+                            append("${reviewSnapshot.chapterItems.size} of ${reviewSnapshot.totalAvailableChapters} selected")
+                            if (reviewSnapshot.renamedCount > 0) {
+                                append(" · ${reviewSnapshot.renamedCount} renamed")
+                            }
+                            append(" · ~${reviewSnapshot.estimatedMinutes} min")
+                        }
+                    )
+                    ReviewRow("Selection", reviewSnapshot.compactRangesLabel)
+                    TextButton(
+                        onClick = { showReviewChapters = !showReviewChapters },
+                        modifier = Modifier.testTag("review_toggle_chapter_list")
+                    ) {
+                        Text(
+                            if (showReviewChapters) "Hide selected chapters"
+                            else "Show all ${reviewSnapshot.chapterItems.size} selected chapters"
+                        )
                     }
-                )
-                ReviewRow(
-                    "Estimated size",
-                    "~$sizeLabel · ${chosen.size} chapters · $minutes min"
-                )
+                    if (showReviewChapters) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .testTag("review_chapter_list")
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                reviewSnapshot.chapterItems.forEach { item ->
+                                    val label = buildString {
+                                        append("#${item.displayNumber} · ${item.exportTitle}")
+                                        if (item.isRenamed) append(" (was \"${item.originalTitle}\")")
+                                        if (item.fragmentCount > 1) append(" · ${item.fragmentCount} parts")
+                                        append(" · ~${item.estimatedMinutes}m")
+                                    }
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    ReviewRow("Engine", reviewSnapshot.engineLabel)
+                    ReviewRow("Language", reviewSnapshot.languageLabel)
+                    ReviewRow("Voice", reviewSnapshot.voiceLabel)
+                    ReviewRow("Speed / pitch", "${reviewSnapshot.speedLabel} · pitch ${reviewSnapshot.pitchLabel}")
+                    ReviewRow("Character voices", reviewSnapshot.characterVoicesLabel)
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    ReviewRow("Format", reviewSnapshot.formatLabel)
+                    ReviewRow("Keep MP3s", reviewSnapshot.keepMp3Label)
+                    ReviewRow("Read-along sync", reviewSnapshot.syncLabel)
+                    ReviewRow("Base folder", reviewSnapshot.baseFolderLabel)
+                    ReviewRow("Planned output", reviewSnapshot.plannedOutputLabel)
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    ReviewRow("Title", meta.title.ifBlank { cfg.sourceTitle })
+                    ReviewRow("Author", meta.author.ifBlank { "Unknown Author" })
+                    ReviewRow("Series / album", meta.album.ifBlank { "Not set" })
+                    ReviewRow("Narrator", meta.narrator.ifBlank { "Not set" })
+                    ReviewRow("Year / genre", "${meta.year.ifBlank { "Not set" }} · ${meta.genre.ifBlank { "Not set" }}")
+
+                    val coverPreview = reviewSnapshot.coverPreviewModel?.let { pathOrUri ->
+                        if (reviewSnapshot.coverMode == ExportCoverMode.CUSTOM_IMAGE) {
+                            Uri.parse(pathOrUri)
+                        } else {
+                            File(pathOrUri).takeIf { it.exists() }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Cover",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.width(110.dp)
+                        )
+                        if (coverPreview != null) {
+                            AsyncImage(
+                                model = coverPreview,
+                                contentDescription = "Selected audiobook cover preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 36.dp, height = 50.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Text(
+                            text = reviewSnapshot.coverLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    ReviewRow("Estimated size", reviewSnapshot.sizeEstimateLabel)
+                    Text(
+                        text = reviewSnapshot.sizeNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                } else {
+                    Text(
+                        text = when {
+                            draft.selectedCount == 0 -> "Select at least one chapter before reviewing."
+                            draft.needsReconciliation -> draft.reconciliationMessage
+                                ?: "Confirm your chapter selection before reviewing."
+                            draft.selectedFolderUri.isBlank() -> "Choose an output folder before reviewing."
+                            draft.isCopyingCover -> "Wait for the chosen cover image to finish loading."
+                            draft.customCoverError != null -> draft.customCoverError.orEmpty()
+                            else -> "Complete the required export options before starting."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("review_incomplete_warning")
+                    )
+                }
+
+                if (draft.coverMode == ExportCoverMode.CUSTOM_IMAGE && draft.customCoverError != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = draft.customCoverError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("review_cover_error")
+                    )
+                }
+                if (draft.submitError != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = draft.submitError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
 
                 Spacer(Modifier.height(16.dp))
 
@@ -858,7 +1190,7 @@ private fun ExportChaptersScreen(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "Read aloud is playing. Exporting at the same time can degrade the audio.",
+                                text = "Read aloud is playing. Exporting at the same time can degrade the audio. Pause read aloud first, or tap Start export below to start anyway.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -878,17 +1210,17 @@ private fun ExportChaptersScreen(
 
                 Button(
                     onClick = { launchExportNow() },
-                    enabled = chosen.isNotEmpty() && selectedFolderUri.isNotBlank(),
+                    enabled = draft.canSubmit && reviewSnapshot != null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
                         .testTag("start_batch_export_button")
                 ) {
-                    Text("Start export")
+                    Text(if (draft.isSubmitting) "Starting export..." else "Start export")
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { step = 3 },
+                    onClick = { draftViewModel.setStep(3) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Back to edit")
@@ -919,7 +1251,7 @@ private fun ExportChaptersScreen(
                 StepHeaderBar(
                     step = 2,
                     title = "Choose a voice",
-                    onBack = { step = 1 },
+                    onBack = { draftViewModel.setStep(1) },
                     modifier = Modifier.padding(top = 12.dp)
                 )
                 Text(
@@ -928,9 +1260,9 @@ private fun ExportChaptersScreen(
                 )
                 Spacer(Modifier.height(12.dp))
 
-                ReviewRow("Engine", ttsState.selectedEnginePackage.ifBlank { "System default" })
-                ReviewRow("Language", ttsState.selectedLocaleTag.ifBlank { "Device default" })
-                ReviewRow("Voice", ttsState.selectedVoiceName.ifBlank { "Default voice" })
+                ReviewRow("Engine", liveVoiceLabels.engineLabel)
+                ReviewRow("Language", liveVoiceLabels.languageLabel)
+                ReviewRow("Voice", liveVoiceLabels.voiceLabel)
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { showVoicePicker = true },
@@ -978,29 +1310,75 @@ private fun ExportChaptersScreen(
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = {
-                        val sample = chapters.firstOrNull { it.isSelected }
-                            ?.plainTextOverride
-                            ?.take(400)
-                            ?.takeIf { it.isNotBlank() }
-                            ?: "This is a preview of the voice LexiVoice will use for your audiobook."
-                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEST_SPEAK) {
-                            putExtra(TtsPlaybackService.EXTRA_TEXT, sample)
-                        }
+                        draftViewModel.prepareAndSpeakPreview(
+                            sentenceLoader = { chapter ->
+                                if (chapter.plainTextOverride != null) {
+                                    EpubParser.parsePlainTextToChapter(
+                                        chapter.exportTitle,
+                                        chapter.plainTextOverride
+                                    ).sentences.map { it.text }
+                                } else {
+                                    val summary = EpubChapterSummary(
+                                        index = chapter.index,
+                                        title = chapter.originalTitle,
+                                        href = chapter.href,
+                                        hrefs = chapter.hrefs
+                                    )
+                                    val loaded = EpubParser.loadChapterContent(
+                                        context = app,
+                                        fileKey = fileKey,
+                                        isDirectPath = isDirectPath,
+                                        chapterIndex = chapter.index,
+                                        chapterHref = chapter.href,
+                                        chapterTitle = chapter.originalTitle,
+                                        continuationHrefs = summary.continuationHrefs
+                                    )
+                                    loaded.sentences.map { it.text }
+                                }
+                            },
+                            onSpeakSample = { sample ->
+                                TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEST_SPEAK) {
+                                    putExtra(TtsPlaybackService.EXTRA_TEXT, sample)
+                                }
+                            }
+                        )
                     },
+                    enabled = selectedCount > 0 && !previewState.isLoading && !isLoading,
                     modifier = Modifier.testTag("create_voice_preview")
                 ) {
-                    Text("Preview")
+                    Text(if (previewState.isLoading) "Loading preview..." else "Preview first selected chapter")
+                }
+                if (previewState.errorMessage != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = previewState.errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("create_voice_preview_error")
+                    )
+                } else if (previewState.previewText != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = buildString {
+                            append("Previewing \"${previewState.previewChapterTitle.orEmpty()}\": ")
+                            append(previewState.previewText.orEmpty())
+                            if (previewState.wasTruncated) append(" (shortened for preview)")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("create_voice_preview_text")
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Export uses the same engine. Playing read aloud while exporting degrades the audio.",
+                    text = "Previews the first selected chapter using the base narrator voice, speed, and pitch above (not character voices). Starting a preview pauses active read aloud.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Spacer(Modifier.height(20.dp))
                 Button(
-                    onClick = { step = 3 },
+                    onClick = { draftViewModel.setStep(3) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
@@ -1010,7 +1388,7 @@ private fun ExportChaptersScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { step = 1 },
+                    onClick = { draftViewModel.setStep(1) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Back to chapters")
@@ -1049,7 +1427,7 @@ private fun ExportChaptersScreen(
                 StepHeaderBar(
                     step = 3,
                     title = "Output & details",
-                    onBack = { step = 2 },
+                    onBack = { draftViewModel.setStep(2) },
                     modifier = Modifier.padding(top = 12.dp)
                 )
                 Text(
@@ -1109,8 +1487,7 @@ private fun ExportChaptersScreen(
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
                                 .clickable {
-                                    selectedFolderUri = folder.uri
-                                    selectedFolderName = folder.displayName
+                                    draftViewModel.setFolder(folder.uri, folder.displayName)
                                 }
                         ) {
                             Row(
@@ -1188,7 +1565,7 @@ private fun ExportChaptersScreen(
                     }
                     Switch(
                         checked = combineM4b,
-                        onCheckedChange = { combineM4b = it },
+                        onCheckedChange = { draftViewModel.setCombineM4b(it) },
                         modifier = Modifier.testTag("toggle_combine_m4b")
                     )
                 }
@@ -1211,7 +1588,7 @@ private fun ExportChaptersScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(checked = syncWithEpub, onCheckedChange = { syncWithEpub = it })
+                        Switch(checked = syncWithEpub, onCheckedChange = { draftViewModel.setSyncWithEpub(it) })
                     }
                 }
 
@@ -1226,7 +1603,7 @@ private fun ExportChaptersScreen(
                             text = "Also keep the MP3 files",
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        Switch(checked = keepMp3s, onCheckedChange = { keepMp3s = it })
+                        Switch(checked = keepMp3s, onCheckedChange = { draftViewModel.setKeepMp3s(it) })
                     }
                 }
 
@@ -1256,11 +1633,10 @@ private fun ExportChaptersScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        val coverModel: Any? = when {
-                            !includeCoverArt -> null
-                            customCoverUri != null -> Uri.parse(customCoverUri)
-                            coverPath != null -> File(coverPath).takeIf { it.exists() }
-                            else -> null
+                        val coverModel: Any? = when (draft.coverMode) {
+                            ExportCoverMode.NONE -> null
+                            ExportCoverMode.CUSTOM_IMAGE -> customCoverUri?.let { Uri.parse(it) }
+                            ExportCoverMode.BOOK_COVER -> coverPath?.let { File(it).takeIf { f -> f.exists() } }
                         }
                         if (coverModel != null) {
                             AsyncImage(
@@ -1279,9 +1655,15 @@ private fun ExportChaptersScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text("Use a cover image", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = includeCoverArt, onCheckedChange = { includeCoverArt = it })
+                                Switch(
+                                    checked = includeCoverArt,
+                                    onCheckedChange = { draftViewModel.setIncludeCover(it) }
+                                )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         pickCoverLauncher.launch(
@@ -1290,13 +1672,29 @@ private fun ExportChaptersScreen(
                                     },
                                     modifier = Modifier.testTag("pick_m4b_cover_button")
                                 ) {
-                                    Text(if (customCoverUri != null) "Change Cover" else "Choose Image")
+                                    Text(
+                                        if (draft.coverMode == ExportCoverMode.CUSTOM_IMAGE) "Change Cover" else "Choose Image"
+                                    )
                                 }
-                                if (customCoverUri != null) {
-                                    TextButton(onClick = { customCoverUri = null }) {
+                                if (draft.coverMode == ExportCoverMode.CUSTOM_IMAGE) {
+                                    TextButton(onClick = { draftViewModel.useBookCover() }) {
                                         Text("Use the book's cover")
                                     }
                                 }
+                            }
+                            if (draft.coverMode == ExportCoverMode.CUSTOM_IMAGE && draft.isCopyingCover) {
+                                Text(
+                                    text = "Saving chosen image for export...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (draft.coverMode == ExportCoverMode.CUSTOM_IMAGE && draft.customCoverError != null) {
+                                Text(
+                                    text = draft.customCoverError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.testTag("export_cover_error_text")
+                                )
                             }
                         }
                     }
@@ -1304,7 +1702,7 @@ private fun ExportChaptersScreen(
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = metaTitle,
-                        onValueChange = { metaTitle = it },
+                        onValueChange = { draftViewModel.setMetaTitle(it) },
                         label = { Text("Audiobook Title") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -1313,14 +1711,14 @@ private fun ExportChaptersScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = metaAuthor,
-                            onValueChange = { metaAuthor = it },
+                            onValueChange = { draftViewModel.setMetaAuthor(it) },
                             label = { Text("Author") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
                             value = metaNarrator,
-                            onValueChange = { metaNarrator = it },
+                            onValueChange = { draftViewModel.setMetaNarrator(it) },
                             label = { Text("Narrator") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -1329,7 +1727,7 @@ private fun ExportChaptersScreen(
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = metaAlbum,
-                        onValueChange = { metaAlbum = it },
+                        onValueChange = { draftViewModel.setMetaAlbum(it) },
                         label = { Text("Series") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -1338,14 +1736,14 @@ private fun ExportChaptersScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = metaYear,
-                            onValueChange = { metaYear = it },
+                            onValueChange = { draftViewModel.setMetaYear(it) },
                             label = { Text("Year") },
                             singleLine = true,
                             modifier = Modifier.weight(0.4f)
                         )
                         OutlinedTextField(
                             value = metaGenre,
-                            onValueChange = { metaGenre = it },
+                            onValueChange = { draftViewModel.setMetaGenre(it) },
                             label = { Text("Genre") },
                             singleLine = true,
                             modifier = Modifier.weight(0.6f)
@@ -1355,8 +1753,8 @@ private fun ExportChaptersScreen(
                 Spacer(Modifier.height(18.dp))
 
                 Button(
-                    onClick = { step = 4 },
-                    enabled = selectedFolderUri.isNotBlank() && selectedCount > 0,
+                    onClick = { draftViewModel.setStep(4) },
+                    enabled = draft.canProceedFromOutput,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
@@ -1364,13 +1762,17 @@ private fun ExportChaptersScreen(
                 ) {
                     Text("Next: Review")
                 }
-                if (selectedFolderUri.isBlank() || selectedCount == 0) {
+                if (!draft.canProceedFromOutput) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = if (selectedCount == 0) {
-                            "Select at least one chapter to continue."
-                        } else {
-                            "Choose a folder to save into."
+                        text = when {
+                            selectedCount == 0 -> "Select at least one chapter to continue."
+                            draft.needsReconciliation -> draft.reconciliationMessage
+                                ?: "Confirm your chapter selection to continue."
+                            selectedFolderUri.isBlank() -> "Choose a folder to save into."
+                            draft.isCopyingCover -> "Wait for the chosen cover image to finish loading."
+                            draft.customCoverError != null -> draft.customCoverError.orEmpty()
+                            else -> "Choose a valid cover image or switch to the book's cover."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error

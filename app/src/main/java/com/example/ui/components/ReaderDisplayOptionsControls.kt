@@ -130,6 +130,7 @@ internal fun ReaderAdvancedTypographyControls(settings: ReaderSettings, update: 
     fun modify(transform: (ReaderTypographySettings)->ReaderTypographySettings) =
         update { it.copy(typography = transform(it.typography)) }
     Text("Advanced typography", style = MaterialTheme.typography.titleMedium)
+    ReaderSwitchRow("Text shadow", "Allow original book text shadows", type.shadow, "type_shadow") { v -> modify { it.copy(shadow=v) } }
     if (type.publisherTypography && settings.usePublisherStyling) {
         Text("Your advanced overrides are saved and will return when EPUB default is off.",
             style = MaterialTheme.typography.bodySmall)
@@ -143,8 +144,50 @@ internal fun ReaderAdvancedTypographyControls(settings: ReaderSettings, update: 
     ReaderSettledSlider(type.letterSpacing, { v -> modify { it.copy(letterSpacing=v) } }, -.05f..0.15f)
     Text("Word spacing: ${(type.wordSpacing*100).roundToInt()}% em")
     ReaderSettledSlider(type.wordSpacing, { v -> modify { it.copy(wordSpacing=v) } }, -.05f..0.30f)
-    Text("Condense: ${type.layout.condense}% tracking adjustment")
-    ReaderSettledSlider(type.layout.condense.toFloat(), { v -> modify { it.copy(layout=it.layout.copy(condense=v.roundToInt())) } }, 0f..15f)
+    val condensePct = type.layout.condense.coerceIn(
+        ReaderLayoutOptions.CONDENSE_MIN,
+        ReaderLayoutOptions.CONDENSE_MAX
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Condense width: $condensePct%", modifier = Modifier.weight(1f))
+        if (condensePct != ReaderLayoutOptions.CONDENSE_NEUTRAL) {
+            TextButton(
+                onClick = { modify { it.copy(layout = it.layout.copy(condense = ReaderLayoutOptions.CONDENSE_NEUTRAL)) } }
+            ) {
+                Text("100%")
+            }
+        }
+    }
+    Text(
+        text = if (settings.readingMode == ReaderMode.PAGED) {
+            "Horizontal glyph width (75%–125%). Paged mode uses native variable-font width to preserve column layout."
+        } else {
+            "Horizontal glyph width (75%–125%, neutral 100%). Does not change letter spacing."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    ReaderSettledSlider(
+        condensePct.toFloat(),
+        { v ->
+            modify {
+                it.copy(
+                    layout = it.layout.copy(
+                        condense = v.roundToInt().coerceIn(
+                            ReaderLayoutOptions.CONDENSE_MIN,
+                            ReaderLayoutOptions.CONDENSE_MAX
+                        )
+                    )
+                )
+            }
+        },
+        ReaderLayoutOptions.CONDENSE_MIN.toFloat()..ReaderLayoutOptions.CONDENSE_MAX.toFloat(),
+        Modifier.testTag("type_condense_width")
+    )
     Text("First-line indent: ${String.format(Locale.US,"%.1f",type.indent)} em")
     ReaderSettledSlider(type.indent, { v -> modify { it.copy(indent=v) } }, 0f..3f)
     Text(if (type.weight==0) "Weight: publisher" else "Weight: ${type.weight}")
@@ -161,7 +204,6 @@ internal fun ReaderAdvancedTypographyControls(settings: ReaderSettings, update: 
     ReaderSwitchRow("Font ligatures", "Keep combined glyphs where the font supports them", !type.disableLigatures, "type_ligatures") { v -> modify { it.copy(disableLigatures=!v) } }
     ReaderSwitchRow("Italic", "Apply italic to running text", type.italic, "type_italic") { v -> modify { it.copy(italic=v) } }
     ReaderSwitchRow("Underline", "Underline running text", type.underline, "type_underline") { v -> modify { it.copy(underline=v) } }
-    ReaderSwitchRow("Text shadow", "Subtle glyph edge", type.shadow, "type_shadow") { v -> modify { it.copy(shadow=v) } }
     ReaderSwitchRow("Hanging punctuation", "Allows edge punctuation to hang where the WebView supports it", type.hangingPunctuation, "type_hanging") { v -> modify { it.copy(hangingPunctuation=v) } }
     ReaderSwitchRow("Chapter drop cap", "Decorate the first paragraph in supported chapter layouts", type.dropCap, "type_dropcap") { v -> modify { it.copy(dropCap=v) } }
     ReaderSwitchRow("Hide empty paragraphs", "Only paragraphs with no text or children", type.hideEmptyParagraphs, "type_empty") { v -> modify { it.copy(hideEmptyParagraphs=v) } }

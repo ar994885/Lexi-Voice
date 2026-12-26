@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 
 import androidx.compose.ui.platform.LocalDensity
 
@@ -395,6 +396,23 @@ fun ReaderTypographySheet(
         val tabs = listOf("Visual", "Themes", "Status", "Focus", "Gestures", "Misc")
         var selected by remember(initialTab) { mutableStateOf(initialTab.coerceIn(0,5)) }
         val scrollStates = tabs.map { rememberScrollState() }
+        // Consume leftover vertical scroll/fling deltas inside the tab body so scrolling or
+        // overscrolling content never drags or dismisses the ModalBottomSheet. The drag handle,
+        // Done button, and Back still dismiss normally; horizontal drags/sliders stay unaffected.
+        val blockSheetVerticalDrag = remember {
+            object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: androidx.compose.ui.geometry.Offset,
+                    available: androidx.compose.ui.geometry.Offset,
+                    source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+                ): androidx.compose.ui.geometry.Offset = androidx.compose.ui.geometry.Offset(0f, available.y)
+
+                override suspend fun onPostFling(
+                    consumed: androidx.compose.ui.unit.Velocity,
+                    available: androidx.compose.ui.unit.Velocity
+                ): androidx.compose.ui.unit.Velocity = androidx.compose.ui.unit.Velocity(0f, available.y)
+            }
+        }
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.75f)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Reader options", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -406,7 +424,12 @@ fun ReaderTypographySheet(
                 }
             }
             Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(scrollStates[selected]).padding(chromeSpace(12,20)),
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .nestedScroll(blockSheetVerticalDrag)
+                    .verticalScroll(scrollStates[selected])
+                    .padding(chromeSpace(12,20)),
                 verticalArrangement = Arrangement.spacedBy(chromeSpace(8,14))
             ) {
                 when (selected) {
@@ -831,9 +854,6 @@ fun ReaderTypographySheet(
                             .testTag("reader_restore_backup")) { Text("Restore reading backup") }
                         HorizontalDivider()
                         Text("Reading files", style = MaterialTheme.typography.titleMedium)
-                        OutlinedButton(onClick = onPickCustomFont, modifier = Modifier.fillMaxWidth()) {
-                            Text("Import custom font (.ttf / .otf / .woff2)")
-                        }
                         OutlinedButton(onClick = onExportMetadata, modifier = Modifier.fillMaxWidth()) {
                             Text("Export edited EPUB / metadata")
                         }

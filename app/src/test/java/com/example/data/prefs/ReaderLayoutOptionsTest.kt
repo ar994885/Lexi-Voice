@@ -18,14 +18,23 @@ class ReaderLayoutOptionsTest {
         assertEquals(layout,ReaderLayoutOptions.decode(null))
     }
     @Test fun scaledSplitMarginsAndFontSizeAreBounded(){
-        val layout=ReaderLayoutOptions(1.5f,true,true,12,30,20,42,true,8,true)
+        val layout=ReaderLayoutOptions(1.5f,true,true,12,30,20,42,true,85,true)
         assertEquals(layout,ReaderLayoutOptions.decode(layout.encode()))
         assertEquals(ReaderMargins(18,45,30,63),layout.margins(30,true))
         assertEquals(30,layout.effectiveFont(20f,false))
         assertEquals(20,layout.effectiveFont(20f,true))
-        val bad=ReaderLayoutOptions.decode("""{"scale":999,"left":999,"right":-99,"top":999,"bottom":999,"condense":999,"independentMargins":true,"scaleMargins":true}""")
+        val bad=ReaderLayoutOptions.decode("""{"scale":999,"left":999,"right":-99,"top":999,"bottom":999,"condenseVersion":2,"condense":999,"independentMargins":true,"scaleMargins":true}""")
         assertEquals(ReaderMargins(64,0,96,96),bad.margins(20,true))
-        assertEquals(15,bad.condense)
+        assertEquals(125,bad.condense)
+        val tooNarrow=ReaderLayoutOptions.decode("""{"condenseVersion":2,"condense":10}""")
+        assertEquals(75,tooNarrow.condense)
+    }
+    @Test fun legacyCondenseTrackingValuesMigrateNeutrallyTo100Percent() {
+        assertEquals(100, ReaderLayoutOptions.decode("""{"condense":0}""").condense)
+        assertEquals(100, ReaderLayoutOptions.decode("""{"condense":8}""").condense)
+        assertEquals(100, ReaderLayoutOptions.decode("""{"condense":15}""").condense)
+        assertEquals(100, ReaderLayoutOptions.decode("""{}""").condense)
+        assertEquals(90, ReaderLayoutOptions.decode("""{"condenseVersion":2,"condense":90}""").condense)
     }
     @Test fun roleFontsOnlyOverrideChosenRolesAndValidateCustomNames(){
         val role=ReaderRoleFonts(heading=ReaderRoleFont(ReaderFontFamily.SERIF),code=ReaderRoleFont(ReaderFontFamily.CUSTOM,"My Font"))
@@ -47,16 +56,34 @@ class ReaderLayoutOptionsTest {
         val original=ReaderSettings()
         val legacy=buildThemeInjectionScript(original,true)
         assertFalse(legacy.contains("html>body {padding:"))
-        val settings=original.copy(fontSizeSp=20f,typography=ReaderTypographySettings(
-            layout=ReaderLayoutOptions(fontScale=1.5f,independentMargins=true,left=12,right=28,top=18,bottom=40,condense=10),
-            roleFonts=ReaderRoleFonts(heading=ReaderRoleFont(ReaderFontFamily.SERIF))))
-        val css=buildThemeInjectionScript(settings,true)
-        assertTrue(css.contains("font-size: 30px"))
-        assertTrue(css.contains("html>body {padding:18px 28px 40px 12px!important;}"))
-        assertTrue(css.contains("letter-spacing:-0.040em"))
-        assertTrue(css.contains("body h1"))
+        assertFalse(legacy.contains("font-stretch:"))
+        assertFalse(legacy.contains("scaleX("))
+        val settings=original.copy(
+            readingMode = ReaderMode.SCROLL,
+            fontSizeSp=20f,
+            typography=ReaderTypographySettings(
+                layout=ReaderLayoutOptions(fontScale=1.5f,independentMargins=true,left=12,right=28,top=18,bottom=40,condense=85),
+                roleFonts=ReaderRoleFonts(heading=ReaderRoleFont(ReaderFontFamily.SERIF))
+            )
+        )
+        val flowCss=buildThemeInjectionScript(settings,true)
+        assertTrue(flowCss.contains("font-size: 30px"))
+        assertTrue(flowCss.contains("html>body {padding:18px 28px 40px 12px!important;}"))
+        assertFalse(flowCss.contains("letter-spacing:"))
+        assertTrue(flowCss.contains("font-stretch:85% !important;"))
+        assertTrue(flowCss.contains("transform:scaleX(0.8500) !important;"))
+        assertTrue(flowCss.contains("width:calc(100% / 0.8500) !important;"))
+        assertTrue(flowCss.contains("body blockquote p"))
+        assertTrue(flowCss.contains("body h1"))
+
+        val pagedCss=buildThemeInjectionScript(settings.copy(readingMode = ReaderMode.PAGED),true)
+        assertTrue(pagedCss.contains("font-stretch:85% !important;"))
+        assertFalse(pagedCss.contains("transform:scaleX("))
+        assertFalse(pagedCss.contains("width:calc(100% /"))
+
         val publisherCss=buildThemeInjectionScript(settings.copy(typography=settings.typography.copy(publisherTypography=true)),true)
         assertFalse(publisherCss.contains("font-size: 30px"))
-        assertFalse(publisherCss.contains("letter-spacing:-0.040em"))
+        assertFalse(publisherCss.contains("font-stretch:"))
+        assertFalse(publisherCss.contains("scaleX("))
     }
 }

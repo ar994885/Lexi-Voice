@@ -33,8 +33,41 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audiobook.M4bPlaybackService
 import com.example.overlay.FloatingOverlayController
+import com.example.overlay.FloatingOverlayState
 import com.example.overlay.UnifiedOverlaySource
 import com.example.tts.TtsPlaybackService
+
+sealed interface MiniPlayerOpenAction {
+    data class OpenAudiobook(val audiobookId: Long) : MiniPlayerOpenAction
+    data class OpenReader(
+        val bookId: Long,
+        val chapterIndex: Int,
+        val sentenceIndex: Int
+    ) : MiniPlayerOpenAction
+    data object OpenQuickListen : MiniPlayerOpenAction
+    data object None : MiniPlayerOpenAction
+}
+
+fun resolveMiniPlayerOpenAction(snapshot: FloatingOverlayState): MiniPlayerOpenAction =
+    when (snapshot.activeSource) {
+        UnifiedOverlaySource.AUDIOBOOK ->
+            if (snapshot.audiobookId > 0L) {
+                MiniPlayerOpenAction.OpenAudiobook(snapshot.audiobookId)
+            } else {
+                MiniPlayerOpenAction.None
+            }
+        UnifiedOverlaySource.TTS ->
+            if (snapshot.bookId > 0L) {
+                MiniPlayerOpenAction.OpenReader(
+                    bookId = snapshot.bookId,
+                    chapterIndex = snapshot.chapterIndex.coerceAtLeast(0),
+                    sentenceIndex = snapshot.sentenceIndex.coerceAtLeast(0)
+                )
+            } else {
+                MiniPlayerOpenAction.OpenQuickListen
+            }
+        UnifiedOverlaySource.NONE -> MiniPlayerOpenAction.None
+    }
 
 /**
  * S18 — the in-app mini bar.
@@ -46,16 +79,15 @@ import com.example.tts.TtsPlaybackService
  * second bar.
  *
  * 56 dp, pinned above the bottom navigation. Tap returns to the source (the player for an
- * audiobook, the reader at the live sentence for TTS); close stops that source, which is
- * what makes the bar go away.
+ * audiobook, the reader at the live sentence for book TTS, or Quick Listen for scratchpad
+ * TTS); close stops that source, which is what makes the bar go away.
  *
  * The reader does not mount this bar — it already has its own docked player with the
  * expand-into-controls chevron, and stacking both would break the same rule.
  */
 @Composable
 fun MiniPlayerBar(
-    onOpenAudiobook: (Long) -> Unit,
-    onOpenReader: (Long) -> Unit,
+    onOpen: (FloatingOverlayState) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -101,10 +133,11 @@ fun MiniPlayerBar(
                     modifier = Modifier
                         .weight(1f)
                         .clickable {
-                            if (isAudiobook) {
-                                if (overlay.audiobookId > 0L) onOpenAudiobook(overlay.audiobookId)
-                            } else {
-                                if (overlay.bookId > 0L) onOpenReader(overlay.bookId)
+                            // Sample the live state at tap time so a rapid source switch
+                            // cannot route using a stale frame snapshot.
+                            val current = FloatingOverlayController.state.value
+                            if (resolveMiniPlayerOpenAction(current) != MiniPlayerOpenAction.None) {
+                                onOpen(current)
                             }
                         }
                         .testTag("mini_player_open")
@@ -128,7 +161,7 @@ fun MiniPlayerBar(
                     IconButton(
                         onClick = { FloatingOverlayController.togglePlayPause(context) },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("mini_player_play_pause")
                     ) {
                         Icon(
@@ -138,14 +171,15 @@ fun MiniPlayerBar(
                     }
                     IconButton(
                         onClick = {
-                            if (isAudiobook) {
+                            val current = FloatingOverlayController.state.value
+                            if (current.activeSource == UnifiedOverlaySource.AUDIOBOOK) {
                                 M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_STOP)
-                            } else {
+                            } else if (current.activeSource == UnifiedOverlaySource.TTS) {
                                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_STOP)
                             }
                         },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("mini_player_close")
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Stop and close the player")

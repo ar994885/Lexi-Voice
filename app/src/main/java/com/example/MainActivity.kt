@@ -15,17 +15,13 @@ import androidx.compose.ui.semantics.Role
 import com.example.data.prefs.AppUiDensity
 import com.example.ui.theme.LocalAppUiDensity
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,7 +73,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -99,7 +94,6 @@ import com.example.ui.LibraryViewModel
 import com.example.ui.ReaderViewModel
 import com.example.ui.components.InAppFloatingTtsPopup
 import com.example.ui.components.MiniPlayerBar
-import com.example.ui.components.SessionExportRecorder
 import com.example.ui.screens.AudiobooksScreen
 import com.example.ui.screens.BookScreen
 import com.example.ui.screens.FoldersAndPermissionsScreen
@@ -370,33 +364,23 @@ private fun LexiVoiceAppRoot(
         }
     }
 
-    val notifLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { _ -> }
-
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
+    // Notification permission is requested from Settings → Storage & permissions
+    // instead of unconditionally on first launch.
 
     fun executeJump(
         source: UnifiedOverlaySource,
         bookId: Long,
         audiobookId: Long,
         chapterIndex: Int,
-        sentenceIndex: Int
+        sentenceIndex: Int,
+        forceReadAlong: Boolean = true
     ) {
         when (source) {
             UnifiedOverlaySource.AUDIOBOOK -> {
                 if (audiobookId > 0L) {
-                    forceReadAlongTrigger = System.currentTimeMillis()
+                    if (forceReadAlong) {
+                        forceReadAlongTrigger = System.currentTimeMillis()
+                    }
                     navController.navigate(Routes.m4bPlayerRoute(audiobookId)) {
                         launchSingleTop = true
                     }
@@ -501,9 +485,7 @@ private fun LexiVoiceAppRoot(
     // restyles its top bar, that callback opens the temporary More sheet.
     val openMoreAction: () -> Unit = { showMoreSheet = true }
 
-    // Records finished exports for S19. Mounted at the root rather than in a screen,
-    // because the export outlives whatever screen started it.
-    SessionExportRecorder()
+    // Export state recording runs once at process scope in LexiVoiceApplication.onCreate().
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -513,11 +495,15 @@ private fun LexiVoiceAppRoot(
             Column {
                 if (showMiniBar) {
                     MiniPlayerBar(
-                        onOpenAudiobook = { audiobookId ->
-                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
-                        },
-                        onOpenReader = { bookId ->
-                            navController.navigate(Routes.readerRoute(bookId))
+                        onOpen = { snapshot ->
+                            executeJump(
+                                source = snapshot.activeSource,
+                                bookId = snapshot.bookId,
+                                audiobookId = snapshot.audiobookId,
+                                chapterIndex = snapshot.chapterIndex,
+                                sentenceIndex = snapshot.sentenceIndex,
+                                forceReadAlong = false
+                            )
                         }
                     )
                 }
@@ -615,6 +601,11 @@ private fun LexiVoiceAppRoot(
                             },
                             onOpenPlayer = { audiobookId ->
                                 navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                            },
+                            onOpenPronunciationRules = {
+                                navController.navigate(Routes.pronunciationRulesRoute()) {
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -675,7 +666,10 @@ private fun LexiVoiceAppRoot(
                                 navController.navigate(Routes.pronunciationRulesRoute()) {
                                     launchSingleTop = true
                                 }
-                            }
+                            },
+                            onOpenBookFolders = { navigateTopLevel(Routes.FOLDERS) },
+                            onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
+                            onOpenStudio = { navigateTopLevel(Routes.STUDIO) }
                         )
                     }
                 }

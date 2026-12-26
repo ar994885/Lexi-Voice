@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +23,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -51,13 +55,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -72,16 +75,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.LexiVoiceApplication
 import com.example.audiobook.SyncAlignmentSerializer
 import com.example.data.db.AudiobookEntity
 import com.example.export.M4aMetadataConfig
+import com.example.export.M4bBuilderDraftLogic
+import com.example.export.M4bBuilderDraftViewModel
 import com.example.export.M4bCompileChapterItem
 import com.example.export.M4bCompileProgressState
 import com.example.export.M4bCompileRequest
 import com.example.export.M4bCompileService
 import com.example.export.M4bCompileStateHolder
+import com.example.export.M4bCoverMode
+import com.example.export.M4bSourceKind
 import com.example.ui.AudiobooksViewModel
 import com.example.ui.components.ChapterTitleDialog
 import com.example.ui.components.LexiCard
@@ -107,38 +115,6 @@ import kotlinx.coroutines.withContext
  * progress while the user walks back through the earlier steps.
  */
 @OptIn(ExperimentalMaterial3Api::class)
-/**
- * The wizard's chapter list across a rotation. Saving the step without the list would
- * restore the user onto step 2 with nothing in it — worse than starting over.
- */
-private val ChapterListSaver = listSaver<SnapshotStateList<M4bCompileChapterItem>, Any>(
-    save = { list ->
-        list.flatMap {
-            listOf(
-                it.chapterIndex, it.title, it.fileName, it.uriString,
-                it.isDirectPath, it.durationMs, it.isSelected
-            )
-        }
-    },
-    restore = { flat ->
-        mutableStateListOf<M4bCompileChapterItem>().apply {
-            flat.chunked(7).forEach { f ->
-                add(
-                    M4bCompileChapterItem(
-                        chapterIndex = f[0] as Int,
-                        title = f[1] as String,
-                        fileName = f[2] as String,
-                        uriString = f[3] as String,
-                        isDirectPath = f[4] as Boolean,
-                        durationMs = f[5] as Long,
-                        isSelected = f[6] as Boolean
-                    )
-                )
-            }
-        }
-    }
-)
-
 @Composable
 fun M4bBuilderScreen(
     viewModel: AudiobooksViewModel,
@@ -173,49 +149,52 @@ fun M4bBuilderScreen(
         audiobooks.filter { it.isFolderAudiobook }
     }
 
-    // ---- Wizard state. Every value the dialog used to own lives here now, because the
-    // steps are separate screens rather than one scrolling dialog.
-    var step by rememberSaveable { mutableIntStateOf(1) }
-    val chapters = rememberSaveable(saver = ChapterListSaver) { mutableStateListOf<M4bCompileChapterItem>() }
-    var sourceAudiobook by remember { mutableStateOf<AudiobookEntity?>(null) }
-    var sourceCoverPath by remember { mutableStateOf<String?>(null) }
-    var needsFolderPick by remember { mutableStateOf(false) }
-    var bookTitle by rememberSaveable { mutableStateOf("") }
-    var author by rememberSaveable { mutableStateOf("") }
-    var narrator by rememberSaveable { mutableStateOf("") }
-    var year by rememberSaveable { mutableStateOf("") }
-    var includeCover by rememberSaveable { mutableStateOf(true) }
-    var customCoverUri by remember { mutableStateOf<String?>(null) }
-    var deleteSourceMp3s by rememberSaveable { mutableStateOf(false) }
-    var destFolderUri by rememberSaveable { mutableStateOf("") }
-    var destIsDirect by rememberSaveable { mutableStateOf(false) }
-    var destDisplayLabel by rememberSaveable { mutableStateOf("") }
+    // ---- Lifecycle-safe wizard draft (in-memory ViewModel; avoids oversized Bundles
+    // and keeps sourceAudiobook identity, cover mode, and destination intact across rotation).
+    val draftVm: M4bBuilderDraftViewModel = viewModel()
+    draftVm.ensureCachePruned(context.cacheDir)
+    val draft by draftVm.state.collectAsStateWithLifecycle()
 
-    // Loads a picked source into the wizard. Everything it sets is what the dialog used
-    // to set from `seed`, so a source reached from a continue row, a folder card or a
-    // file picker behaves identically.
-    fun applySeed(seed: CompileDialogSeed, targetStep: Int) {
-        chapters.clear()
-        chapters.addAll(seed.chapters)
-        sourceAudiobook = seed.sourceAudiobook
-        sourceCoverPath = seed.coverPath
-        needsFolderPick = seed.needsFolderPick
-        bookTitle = seed.initialTitle
-        author = seed.initialAuthor
-        narrator = seed.initialNarrator
-        year = seed.initialYear
-        includeCover = true
-        customCoverUri = null
-        deleteSourceMp3s = false
-        destFolderUri = seed.targetFolderUri
-        destIsDirect = seed.isDirectFolder
-        destDisplayLabel = if (seed.targetFolderUri.isNotBlank()) {
+    LaunchedEffect(draft.step, draft.sourceKind, draft.sourceAudiobookId, draft.destFolderUri, draft.coverMode) {
+        if (draft.step >= 3 && draft.sourceKind != M4bSourceKind.NONE) {
+            draftVm.revalidate(
+                context = context,
+                lookupAudiobookById = app.audiobookRepository::getAudiobookById
+            )
+        }
+    }
+
+    // Loads a picked source into the wizard. Preserves exact sourceKind so a deleted
+    // linked audiobook blocks Build instead of silently falling through to raw semantics.
+    fun applySeed(seed: CompileDialogSeed, sourceKind: M4bSourceKind, targetStep: Int) {
+        val displayLabel = if (seed.targetFolderUri.isNotBlank()) {
             savedFolders.firstOrNull { it.uri == seed.targetFolderUri }?.displayName
-                ?: "Same Book Folder"
+                ?: if (sourceKind == M4bSourceKind.RAW_SAF_FOLDER) {
+                    runCatching { DocumentFile.fromTreeUri(context, Uri.parse(seed.targetFolderUri))?.name }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "Selected Folder"
+                } else {
+                    "Same Book Folder"
+                }
         } else {
             ""
         }
-        step = targetStep
+        draftVm.applySeed(
+            sourceKind = sourceKind,
+            sourceAudiobook = seed.sourceAudiobook,
+            chapters = seed.chapters,
+            initialTitle = seed.initialTitle,
+            initialAuthor = seed.initialAuthor,
+            initialNarrator = seed.initialNarrator,
+            initialYear = seed.initialYear,
+            coverPath = seed.coverPath,
+            targetFolderUri = seed.targetFolderUri,
+            isDirectFolder = seed.isDirectFolder,
+            needsFolderPick = seed.needsFolderPick,
+            displayLabel = displayLabel,
+            targetStep = targetStep
+        )
     }
 
     val pickMp3FilesLauncher = rememberLauncherForActivityResult(
@@ -269,7 +248,8 @@ fun M4bBuilderScreen(
                         needsFolderPick = defaultTree.isBlank(),
                         chapters = items
                     ),
-                    targetStep = 2
+                    targetStep = 2,
+                    sourceKind = M4bSourceKind.RAW_PICKED_FILES
                 )
             }
         }
@@ -290,7 +270,7 @@ fun M4bBuilderScreen(
                     buildSeedFromSafTree(context, treeUri)
                 }
                 if (seed != null && seed.chapters.isNotEmpty()) {
-                    applySeed(seed, targetStep = 2)
+                    applySeed(seed, sourceKind = M4bSourceKind.RAW_SAF_FOLDER, targetStep = 2)
                 }
             }
         }
@@ -300,8 +280,8 @@ fun M4bBuilderScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            customCoverUri = uri.toString()
-            includeCover = true
+            val displayName = queryBuilderDisplayName(context, uri)
+            draftVm.importCustomCover(context, uri, displayName)
         }
     }
 
@@ -315,22 +295,24 @@ fun M4bBuilderScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             }
-            destFolderUri = uri.toString()
-            destIsDirect = false
-            destDisplayLabel = DocumentFile.fromTreeUri(context, uri)?.name ?: "Selected Folder"
+            val label = DocumentFile.fromTreeUri(context, uri)?.name ?: "Selected Folder"
+            draftVm.setOutputFolder(uri.toString(), isDirect = false, displayLabel = label)
         }
     }
 
-    val selectedCount = chapters.count { it.isSelected }
-    val seedCover = sourceCoverPath
-    val customCover = customCoverUri
-    val coverModel: Any? = when {
-        !includeCover -> null
-        customCover != null -> Uri.parse(customCover)
-        seedCover != null -> File(seedCover).takeIf { it.exists() }
-        else -> null
+    val selectedCount = draft.selectedCount
+    val customCoverFile = draft.customCoverTempPath
+        ?.let { File(it) }
+        ?.takeIf { draft.coverMode == M4bCoverMode.CUSTOM && it.isFile }
+    val coverModel: Any? = when (draft.coverMode) {
+        M4bCoverMode.NONE -> null
+        M4bCoverMode.CUSTOM -> customCoverFile
+        M4bCoverMode.ORIGINAL -> draft.sourceCoverPath?.let { File(it).takeIf { f -> f.isFile } }
     }
-    val canBuild = selectedCount > 0 && destFolderUri.isNotBlank() && !compileState.isRunning
+    val eligibility = remember(draft, compileState.isRunning) {
+        M4bBuilderDraftLogic.validateSubmitEligibility(draft, compileState.isRunning)
+    }
+    val canBuild = eligibility.canBuild
 
     LexiScreenScaffold(
         title = "Build from audio files",
@@ -353,16 +335,16 @@ fun M4bBuilderScreen(
                 .padding(bottom = 24.dp)
         ) {
             LexiStepHeader(
-                step = step,
+                step = draft.step,
                 totalSteps = 4,
                 testTag = "builder_step_header",
-                title = when (step) {
+                title = when (draft.step) {
                     1 -> "Add audio"
                     2 -> "Order"
                     3 -> "Details"
                     else -> "Build"
                 },
-                onBack = { if (step > 1) step-- else onBack() }
+                onBack = { if (draft.step > 1) draftVm.setStep(draft.step - 1) else onBack() }
             )
 
             Spacer(Modifier.height(8.dp))
@@ -379,18 +361,18 @@ fun M4bBuilderScreen(
                 Spacer(Modifier.height(12.dp))
             }
 
-            when (step) {
+            when (draft.step) {
                 1 -> {
-                    if (chapters.isNotEmpty()) {
+                    if (draft.chapters.isNotEmpty()) {
                         LexiCard(modifier = Modifier.testTag("builder_added_summary")) {
                             Text(
-                                text = "${chapters.size} audio file(s) ready",
+                                text = "${draft.chapters.size} audio file(s) ready",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "Next you can reorder them and choose what the audiobook is called.",
+                                text = draft.sourceIdentityLabel + " · Next you can reorder them and choose what the audiobook is called.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -483,7 +465,13 @@ fun M4bBuilderScreen(
                                         )
                                     }
                                     TextButton(
-                                        onClick = { applySeed(seedFromAudiobookEntity(audiobook), targetStep = 2) },
+                                        onClick = {
+                                            applySeed(
+                                                seed = seedFromAudiobookEntity(audiobook),
+                                                sourceKind = M4bSourceKind.LINKED_AUDIOBOOK,
+                                                targetStep = 2
+                                            )
+                                        },
                                         modifier = Modifier.testTag("continue_build_${audiobook.id}")
                                     ) {
                                         Text("Build")
@@ -523,7 +511,13 @@ fun M4bBuilderScreen(
                     } else {
                         mp3FolderBooks.forEach { book ->
                             Card(
-                                onClick = { applySeed(seedFromAudiobookEntity(book), targetStep = 2) },
+                                onClick = {
+                                    applySeed(
+                                        seed = seedFromAudiobookEntity(book),
+                                        sourceKind = M4bSourceKind.LINKED_AUDIOBOOK,
+                                        targetStep = 2
+                                    )
+                                },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -558,7 +552,13 @@ fun M4bBuilderScreen(
                                         )
                                     }
                                     Button(
-                                        onClick = { applySeed(seedFromAudiobookEntity(book), targetStep = 2) },
+                                        onClick = {
+                                            applySeed(
+                                                seed = seedFromAudiobookEntity(book),
+                                                sourceKind = M4bSourceKind.LINKED_AUDIOBOOK,
+                                                targetStep = 2
+                                            )
+                                        },
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                     ) {
                                         Text("Compile")
@@ -570,7 +570,7 @@ fun M4bBuilderScreen(
                     }
 
                     Spacer(Modifier.height(16.dp))
-                    if (chapters.isEmpty()) {
+                    if (draft.chapters.isEmpty()) {
                         BuilderBlockedMessage(
                             text = "Add at least one audio file to continue.",
                             testTag = "builder_blocked_no_audio"
@@ -579,8 +579,8 @@ fun M4bBuilderScreen(
                     }
                     LexiPrimaryButton(
                         text = "Next: Order",
-                        onClick = { step = 2 },
-                        enabled = chapters.isNotEmpty(),
+                        onClick = { draftVm.setStep(2) },
+                        enabled = draft.chapters.isNotEmpty(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("builder_next_step")
@@ -588,24 +588,13 @@ fun M4bBuilderScreen(
                 }
 
                 2 -> {
-                    BuilderChaptersStep(
-                        chapters = chapters,
-                        onToggle = { idx ->
-                            if (idx in chapters.indices) {
-                                chapters[idx] = chapters[idx].copy(isSelected = !chapters[idx].isSelected)
-                            }
-                        },
-                        onMove = { from, to ->
-                            if (from in chapters.indices && to in chapters.indices && from != to) {
-                                val moved = chapters.removeAt(from)
-                                chapters.add(to, moved)
-                            }
-                        },
-                        onRename = { idx, title ->
-                            if (idx in chapters.indices) {
-                                chapters[idx] = chapters[idx].copy(title = title)
-                            }
-                        },
+                    BuilderLazyChaptersStep(
+                        chapters = draft.chapters,
+                        onToggle = draftVm::toggleChapter,
+                        onMove = draftVm::moveChapter,
+                        onRename = draftVm::renameChapter,
+                        onSelectAll = { draftVm.setAllChaptersSelected(true) },
+                        onSelectNone = { draftVm.setAllChaptersSelected(false) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("builder_chapters_list")
@@ -620,7 +609,7 @@ fun M4bBuilderScreen(
                     }
                     LexiPrimaryButton(
                         text = "Next: Details",
-                        onClick = { step = 3 },
+                        onClick = { draftVm.setStep(3) },
                         enabled = selectedCount > 0,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -631,33 +620,42 @@ fun M4bBuilderScreen(
                 3 -> {
                     BuilderDetailsStep(
                         coverModel = coverModel,
-                        includeCover = includeCover,
-                        onIncludeCoverChange = { includeCover = it },
+                        includeCover = draft.includeCover,
+                        onIncludeCoverChange = draftVm::setIncludeCover,
                         onChooseCover = {
                             pickCoverLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
                         },
-                        bookTitle = bookTitle,
-                        onBookTitleChange = { bookTitle = it },
-                        author = author,
-                        onAuthorChange = { author = it },
-                        year = year,
-                        onYearChange = { year = it },
-                        narrator = narrator,
-                        onNarratorChange = { narrator = it },
-                        deleteSourceMp3s = deleteSourceMp3s,
-                        onDeleteSourceMp3sChange = { deleteSourceMp3s = it },
-                        showOutputFolder = needsFolderPick || destFolderUri.isBlank(),
+                        bookTitle = draft.bookTitle,
+                        onBookTitleChange = draftVm::updateTitle,
+                        author = draft.author,
+                        onAuthorChange = draftVm::updateAuthor,
+                        year = draft.year,
+                        onYearChange = draftVm::updateYear,
+                        narrator = draft.narrator,
+                        onNarratorChange = draftVm::updateNarrator,
+                        deleteSourceMp3s = draft.deleteSourceMp3s,
+                        onDeleteSourceMp3sChange = draftVm::setDeleteSourceMp3s,
+                        showOutputFolder = draft.needsFolderPick || draft.destFolderUri.isBlank(),
                         offerOutputFolder = true,
-                        outputLabel = destDisplayLabel,
+                        outputLabel = draft.destDisplayLabel,
                         onPickOutputFolder = { pickOutputFolderLauncher.launch(null) },
+                        customCoverError = draft.customCoverError,
+                        isCopyingCover = draft.isCopyingCover,
+                        hasCustomCover = draft.coverMode == M4bCoverMode.CUSTOM,
+                        onClearCustomCover = draftVm::clearCustomCover,
+                        deleteSourcesEnabled = eligibility.canDeleteSources,
+                        deleteSourcesDisabledReason = if (!eligibility.canDeleteSources) {
+                            "Source deletion is disabled until source and output folder are validated."
+                        } else null,
+                        destValidationError = draft.destValidationError,
                         modifier = Modifier.testTag("builder_details_step")
                     )
                     Spacer(Modifier.height(16.dp))
                     LexiPrimaryButton(
                         text = "Next: Build",
-                        onClick = { step = 4 },
+                        onClick = { draftVm.setStep(4) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("builder_next_step")
@@ -665,26 +663,69 @@ fun M4bBuilderScreen(
                 }
 
                 else -> {
+                    if (draft.sourceValidationError != null) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("builder_source_error")
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "Source needs attention",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = draft.sourceValidationError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                TextButton(
+                                    onClick = { draftVm.setStep(1) },
+                                    modifier = Modifier.testTag("builder_reselect_source")
+                                ) {
+                                    Text("Re-select source")
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+
                     LexiCard(modifier = Modifier.testTag("builder_build_summary")) {
                         Text(
                             text = "Ready to build",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Spacer(Modifier.height(8.dp))
-                        BuilderSummaryRow("Title", bookTitle.trim().ifBlank { "Audiobook" })
-                        BuilderSummaryRow("Author", author.trim().ifBlank { "Unknown Author" })
-                        BuilderSummaryRow("Narrator", narrator.trim().ifBlank { "LexiVoice" })
-                        BuilderSummaryRow("Year", year.trim().ifBlank { "Not set" })
-                        BuilderSummaryRow("Chapters", "$selectedCount of ${chapters.size}")
-                        BuilderSummaryRow("Cover", if (coverModel != null) "Included" else "None")
                         BuilderSummaryRow(
-                            "Output folder",
-                            destDisplayLabel.ifBlank {
-                                if (destFolderUri.isBlank()) "Not chosen" else "Selected folder"
+                            "Source",
+                            draft.sourceIdentityLabel
+                        )
+                        BuilderSummaryRow("Title", draft.bookTitle.trim().ifBlank { "Audiobook" })
+                        BuilderSummaryRow("Author", draft.author.trim().ifBlank { "Unknown Author" })
+                        BuilderSummaryRow("Narrator", draft.narrator.trim().ifBlank { "LexiVoice" })
+                        BuilderSummaryRow("Year", draft.year.trim().ifBlank { "Not set" })
+                        BuilderSummaryRow("Chapters", "$selectedCount of ${draft.chapters.size}")
+                        BuilderSummaryRow(
+                            "Cover",
+                            when (draft.coverMode) {
+                                M4bCoverMode.NONE -> "None"
+                                M4bCoverMode.CUSTOM -> draft.customCoverDisplayName ?: "Custom image"
+                                M4bCoverMode.ORIGINAL -> if (coverModel != null) "Original cover" else "None (embedded if present)"
                             }
                         )
-                        if (deleteSourceMp3s) {
-                            BuilderSummaryRow("Source files", "Deleted after the .m4b is verified")
+                        BuilderSummaryRow(
+                            "Output folder",
+                            draft.destDisplayLabel.ifBlank {
+                                if (draft.destFolderUri.isBlank()) "Not chosen" else "Selected folder"
+                            }
+                        )
+                        if (draft.deleteSourceMp3s && eligibility.canDeleteSources) {
+                            BuilderSummaryRow("Source files", "Deleted after the .m4b is registered")
                         }
                     }
 
@@ -697,10 +738,10 @@ fun M4bBuilderScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                     }
-                    if (destFolderUri.isBlank()) {
+                    if (draft.destFolderUri.isBlank() || draft.destValidationError != null) {
                         BuilderBlockedMessage(
-                            text = "Choose an output folder to build.",
-                            testTag = "builder_blocked_no_folder"
+                            text = draft.destValidationError ?: "Choose an output folder to build.",
+                            testTag = if (draft.destValidationError != null) "builder_dest_error" else "builder_blocked_no_folder"
                         )
                         Spacer(Modifier.height(8.dp))
                         LexiSecondaryButton(
@@ -712,29 +753,42 @@ fun M4bBuilderScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                     }
+                    if (draft.customCoverError != null) {
+                        BuilderBlockedMessage(
+                            text = draft.customCoverError.orEmpty(),
+                            testTag = "builder_cover_error"
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LexiSecondaryButton(
+                            text = "Keep original cover",
+                            onClick = draftVm::clearCustomCover,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("builder_keep_original_cover")
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
 
                     LexiPrimaryButton(
-                        text = if (compileState.isRunning) "Building…" else "Build M4B",
+                        text = when {
+                            compileState.isRunning -> "Building…"
+                            draft.isValidatingSource || draft.isValidatingDestination -> "Checking…"
+                            else -> "Build M4B"
+                        },
                         onClick = {
-                            val chosen = chapters.filter { it.isSelected }
-                            if (chosen.isEmpty() || destFolderUri.isBlank()) return@LexiPrimaryButton
-                            M4bCompileService.startCompile(
-                                context,
-                                buildCompileRequest(
-                                    chapters = chosen,
-                                    title = bookTitle,
-                                    author = author,
-                                    narrator = narrator,
-                                    year = year,
-                                    includeCover = includeCover,
-                                    coverOverrideUri = customCoverUri,
-                                    coverPath = sourceCoverPath,
-                                    deleteSourceMp3s = deleteSourceMp3s,
-                                    sourceAudiobook = sourceAudiobook,
-                                    targetFolderUri = destFolderUri,
-                                    isDirectFolder = destIsDirect
-                                )
-                            )
+                            draftVm.revalidate(
+                                context = context,
+                                lookupAudiobookById = app.audiobookRepository::getAudiobookById
+                            ) { verified ->
+                                val request = M4bBuilderDraftLogic.assembleCompileRequest(
+                                    state = verified,
+                                    resolvedSource = verified.sourceAudiobook
+                                ) ?: return@revalidate
+                                if (verified.coverMode == M4bCoverMode.CUSTOM) {
+                                    draftVm.markTempCoverSubmitted(verified.customCoverTempPath)
+                                }
+                                M4bCompileService.startCompile(context, request)
+                            }
                         },
                         enabled = canBuild,
                         modifier = Modifier
@@ -744,7 +798,7 @@ fun M4bBuilderScreen(
 
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "The source files are only removed once the .m4b has been verified.",
+                        text = "The source files are only removed if you explicitly checked that option and the .m4b finishes registering.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -938,36 +992,32 @@ internal fun BuilderChaptersStep(
                 }
                 IconButton(
                     onClick = { editingIndex = idx },
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("builder_chapter_rename_$idx")
+                    modifier = Modifier.testTag("builder_chapter_rename_$idx")
                 ) {
                     Icon(
                         Icons.Default.Edit,
                         contentDescription = "Rename chapter",
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 IconButton(
                     onClick = { onMove(idx, idx - 1) },
-                    enabled = idx > 0,
-                    modifier = Modifier.size(32.dp)
+                    enabled = idx > 0
                 ) {
                     Icon(
                         Icons.Default.ArrowUpward,
                         contentDescription = "Move up",
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 IconButton(
                     onClick = { onMove(idx, idx + 1) },
-                    enabled = idx < chapters.lastIndex,
-                    modifier = Modifier.size(32.dp)
+                    enabled = idx < chapters.lastIndex
                 ) {
                     Icon(
                         Icons.Default.ArrowDownward,
                         contentDescription = "Move down",
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -989,22 +1039,139 @@ internal fun BuilderChaptersStep(
     }
 }
 
+@Composable
+private fun BuilderLazyChaptersStep(
+    chapters: List<M4bCompileChapterItem>,
+    onToggle: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onRename: (Int, String) -> Unit,
+    onSelectAll: () -> Unit,
+    onSelectNone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var editingIndex by remember { mutableIntStateOf(-1) }
+    val selectedCount = chapters.count { it.isSelected }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Chapters ($selectedCount of ${chapters.size} selected)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onSelectAll, enabled = selectedCount < chapters.size) {
+                Text("All")
+            }
+            TextButton(onClick = onSelectNone, enabled = selectedCount > 0) {
+                Text("None")
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+        ) {
+            itemsIndexed(
+                items = chapters,
+                key = { idx, item -> "${idx}_${item.uriString}" }
+            ) { idx, ch ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggle(idx) }
+                        .padding(vertical = 2.dp)
+                ) {
+                    Checkbox(
+                        checked = ch.isSelected,
+                        onCheckedChange = { onToggle(idx) }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = ch.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (ch.durationMs > 0L) {
+                            Text(
+                                text = formatDuration(ch.durationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { editingIndex = idx },
+                        modifier = Modifier.testTag("builder_chapter_rename_$idx")
+                    ) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "Rename chapter",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onMove(idx, idx - 1) },
+                        enabled = idx > 0
+                    ) {
+                        Icon(
+                            Icons.Default.ArrowUpward,
+                            contentDescription = "Move up",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onMove(idx, idx + 1) },
+                        enabled = idx < chapters.lastIndex
+                    ) {
+                        Icon(
+                            Icons.Default.ArrowDownward,
+                            contentDescription = "Move down",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (editingIndex in chapters.indices) {
+        ChapterTitleDialog(
+            initialValue = chapters[editingIndex].title,
+            dialogTitle = "Rename chapter",
+            onDismiss = { editingIndex = -1 },
+            onSave = { title ->
+                val idx = editingIndex
+                if (idx in chapters.indices) onRename(idx, title)
+            }
+        )
+    }
+}
+
 /** "Delete the source files after building" — one implementation for the dialog and step 3. */
 @Composable
 internal fun BuilderDeleteSourcesRow(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    disabledReason: String? = null
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .testTag("delete_source_mp3_checkbox_row")
     ) {
         Checkbox(
-            checked = checked,
-            onCheckedChange = onCheckedChange
+            checked = checked && enabled,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled
         )
         Column {
             Text(
@@ -1013,7 +1180,7 @@ internal fun BuilderDeleteSourcesRow(
                 fontWeight = FontWeight.Medium
             )
             Text(
-                text = "Frees storage once .m4b is verified",
+                text = disabledReason ?: "Frees storage once .m4b is registered",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1051,7 +1218,14 @@ internal fun BuilderDetailsStep(
     onPickOutputFolder: () -> Unit,
     modifier: Modifier = Modifier,
     offerOutputFolder: Boolean = false,
-    includeDeleteSources: Boolean = true
+    includeDeleteSources: Boolean = true,
+    customCoverError: String? = null,
+    isCopyingCover: Boolean = false,
+    hasCustomCover: Boolean = false,
+    onClearCustomCover: (() -> Unit)? = null,
+    deleteSourcesEnabled: Boolean = true,
+    deleteSourcesDisabledReason: String? = null,
+    destValidationError: String? = null
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -1086,10 +1260,30 @@ internal fun BuilderDetailsStep(
                 }
                 OutlinedButton(
                     onClick = onChooseCover,
+                    enabled = !isCopyingCover,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.testTag("builder_choose_cover")
                 ) {
-                    Text("Choose Cover Image", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = if (isCopyingCover) "Loading Cover…" else if (hasCustomCover) "Change Cover Image" else "Choose Cover Image",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                if (hasCustomCover && onClearCustomCover != null) {
+                    TextButton(
+                        onClick = onClearCustomCover,
+                        modifier = Modifier.testTag("builder_keep_original_cover")
+                    ) {
+                        Text("Keep Original Cover")
+                    }
+                }
+                if (customCoverError != null) {
+                    Text(
+                        text = customCoverError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("builder_cover_error")
+                    )
                 }
             }
         }
@@ -1166,14 +1360,44 @@ internal fun BuilderDetailsStep(
             }
         }
 
+        if (destValidationError != null) {
+            Text(
+                text = destValidationError,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("builder_dest_error")
+            )
+        }
+
         if (includeDeleteSources) {
             HorizontalDivider()
             BuilderDeleteSourcesRow(
                 checked = deleteSourceMp3s,
-                onCheckedChange = onDeleteSourceMp3sChange
+                onCheckedChange = onDeleteSourceMp3sChange,
+                enabled = deleteSourcesEnabled,
+                disabledReason = deleteSourcesDisabledReason
             )
         }
     }
+}
+
+private fun queryBuilderDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index) else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
 }
 
 /**

@@ -42,7 +42,7 @@ data class ReaderTypographySettings(
     val disableLigatures: Boolean = false,
     val italic: Boolean = false,
     val underline: Boolean = false,
-    val shadow: Boolean = false,
+    val shadow: Boolean = true,
     val hideEmptyParagraphs: Boolean = false,
     val publisherTypography: Boolean = false,
     val hangingPunctuation: Boolean = false,
@@ -53,11 +53,63 @@ data class ReaderTypographySettings(
     val roleFonts: ReaderRoleFonts = ReaderRoleFonts()
 ) {
     private fun bounded(v: Float, min: Float, max: Float): Float = if (v.isFinite()) v.coerceIn(min,max) else 0f
+
+    /**
+     * Independent of [publisherTypography]: ON preserves original book text shadows (adds none),
+     * OFF suppresses publisher stylesheet and inline text-shadow on reader prose only.
+     * Leaves box-shadow, images, and ::highlight(lexi-tts-word) untouched.
+     */
+    fun shadowCss(): String = if (shadow) "" else
+        "body p, body p *, body li, body li *, body blockquote, body blockquote *, " +
+            "body dd, body dd *, body dt, body dt *, body td, body td *, body th, body th *, " +
+            "body h1, body h1 *, body h2, body h2 *, body h3, body h3 *, " +
+            "body h4, body h4 *, body h5, body h5 *, body h6, body h6 *, " +
+            "body pre, body pre *, body div, body span {text-shadow:none !important;}"
+
+    /**
+     * Real horizontal glyph-width scaling (75%–125%, neutral 100%).
+     * Never alters letter-spacing.
+     * - Continuous Flow: applies font-stretch (for variable wdth fonts) plus layout-aware
+     *   transform:scaleX(s) with inverse width calc(100% / s) and nested-block reset so
+     *   static fonts scale visually and reflow cleanly without double-scaling.
+     * - Paged mode: applies native font-stretch only to avoid breaking CSS multi-column
+     *   fragmentation/pagination boundaries on Chromium WebView.
+     */
+    fun condenseCss(isPaged: Boolean): String {
+        if (publisherTypography) return ""
+        val pct = layout.condense.coerceIn(ReaderLayoutOptions.CONDENSE_MIN, ReaderLayoutOptions.CONDENSE_MAX)
+        if (pct == ReaderLayoutOptions.CONDENSE_NEUTRAL) return ""
+        val blockSelectors = "body p, body li, body blockquote, body dd, body dt, " +
+            "body h1, body h2, body h3, body h4, body h5, body h6"
+        return buildString {
+            append("$blockSelectors {font-stretch:${pct}% !important;}")
+            if (!isPaged) {
+                val scale = String.format(Locale.US, "%.4f", pct / 100.0)
+                append(
+                    "$blockSelectors {width:calc(100% / $scale) !important; " +
+                        "max-width:none !important; box-sizing:border-box !important; " +
+                        "transform:scaleX($scale) !important; transform-origin:left top !important;}"
+                )
+                append(
+                    "body[dir=\"rtl\"] p, body[dir=\"rtl\"] li, body[dir=\"rtl\"] blockquote, " +
+                        "body[dir=\"rtl\"] dd, body[dir=\"rtl\"] dt, body[dir=\"rtl\"] h1, " +
+                        "body[dir=\"rtl\"] h2, body[dir=\"rtl\"] h3, body[dir=\"rtl\"] h4, " +
+                        "body[dir=\"rtl\"] h5, body[dir=\"rtl\"] h6 {transform-origin:right top !important;}"
+                )
+                append(
+                    "body blockquote p, body li p, body blockquote blockquote, body li li, " +
+                        "body blockquote h1, body blockquote h2, body blockquote h3, " +
+                        "body blockquote h4, body blockquote h5, body blockquote h6, " +
+                        "body li h1, body li h2, body li h3, body li h4, body li h5, body li h6 " +
+                        "{width:auto !important; max-width:100% !important; transform:none !important;}"
+                )
+            }
+        }
+    }
+
     fun css(): String = buildString {
         if (publisherTypography) return@buildString
-        // Condense through actual layout tracking, not transform:scaleX (which
-        // would paint narrower glyphs but leave pagination/selection geometry wrong).
-        val letter = bounded(letterSpacing - layout.condense.coerceIn(0,15)/250f, -0.11f, 0.15f)
+        val letter = bounded(letterSpacing, -0.05f, 0.15f)
         val word = bounded(wordSpacing, -0.05f, 0.30f)
         val first = bounded(indent, 0f, 3f)
         fun em(value: Float) = String.format(Locale.US, "%.3fem", value)
@@ -70,7 +122,6 @@ data class ReaderTypographySettings(
             if (disableLigatures) append("font-variant-ligatures:none !important;")
             if (italic) append("font-style:italic !important;")
             if (underline) append("text-decoration:underline !important;")
-            if (shadow) append("text-shadow:0 0 0.5px currentColor;")
             if (hangingPunctuation) append("hanging-punctuation:first last;")
             if (layout.optimizeText) append("text-rendering:optimizeLegibility;")
         }
@@ -99,7 +150,7 @@ data class ReaderTypographySettings(
             ReaderTypographySettings(number("letter",-0.05f,0.15f), number("word",-0.05f,0.30f),
                 number("indent",0f,3f), j.optInt("weight").coerceIn(0,900),
                 j.optBoolean("hyphenation"),j.optBoolean("disableLigatures"),j.optBoolean("italic"),
-                j.optBoolean("underline"),j.optBoolean("shadow"),j.optBoolean("hideEmptyParagraphs"),
+                j.optBoolean("underline"),j.optBoolean("shadow", true),j.optBoolean("hideEmptyParagraphs"),
                 j.optBoolean("publisherTypography"),j.optBoolean("hangingPunctuation"),j.optBoolean("dropCap"),
                 j.optBoolean("overrideTextSize"),j.optBoolean("overrideParagraphSpacing"),
                 ReaderLayoutOptions.decode(j.optString("layout")),ReaderRoleFonts.decode(j.optString("roleFonts")))

@@ -41,7 +41,13 @@ data class ExportRecord(
      * names this record does not know — and deleting a folder we cannot enumerate
      * precisely would risk another book's export.
      */
-    val fileName: String? = null
+    val fileName: String? = null,
+    /** Unique in-process run ID when supplied by the producer or observer. */
+    val runId: String? = null,
+    /** Post-write validation status for edited EPUB exports (kept separate from write outcome). */
+    val validationNote: String? = null,
+    /** True when [destinationUri] points to a folder tree rather than a single output file. */
+    val isFolderDestination: Boolean? = null
 )
 
 /**
@@ -74,8 +80,15 @@ object SessionExportHistory {
         outcome: ExportOutcome,
         errorMessage: String?,
         onRetry: ((Context) -> Unit)? = null,
-        fileName: String? = null
+        fileName: String? = null,
+        runId: String? = null,
+        validationNote: String? = null,
+        isFolderDestination: Boolean? = null
     ): ExportRecord {
+        if (runId != null) {
+            val existing = _entries.value.firstOrNull { it.runId == runId }
+            if (existing != null) return existing
+        }
         val record = ExportRecord(
             id = nextId++,
             kind = kind,
@@ -88,10 +101,22 @@ object SessionExportHistory {
             errorMessage = errorMessage,
             timestampMs = System.currentTimeMillis(),
             onRetry = onRetry,
-            fileName = fileName
+            fileName = fileName,
+            runId = runId,
+            validationNote = validationNote,
+            isFolderDestination = isFolderDestination
         )
         _entries.update { current -> (listOf(record) + current).take(MAX_ENTRIES) }
         return record
+    }
+
+    /** Updates the post-write validation status on an existing record without adding a duplicate row. */
+    fun updateValidationNote(runId: String, note: String?) {
+        _entries.update { current ->
+            current.map { record ->
+                if (record.runId == runId) record.copy(validationNote = note) else record
+            }
+        }
     }
 
     fun remove(id: Long) {

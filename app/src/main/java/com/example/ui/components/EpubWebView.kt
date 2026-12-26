@@ -980,9 +980,8 @@ wv.evaluateJavascript("window.lexiGoToPage && window.lexiGoToPage(${trigger.firs
                 if (effectivePagedMode) {
                     wv.evaluateJavascript("window.lexiFlipPage && window.lexiFlipPage(${trigger.first});", null)
                 } else {
-                    val scrollDelta = (wv.height * 0.85f).toInt() * trigger.first
                     if (wv.canScrollVertically(trigger.first)) latestPageTurnHaptic()
-                    wv.evaluateJavascript("window.scrollBy({top: $scrollDelta, behavior: 'smooth'});", null)
+                    wv.evaluateJavascript(buildFlowVolumeScrollJs(trigger.first), null)
                 }
             }
         }
@@ -1825,7 +1824,8 @@ internal fun buildThemeInjectionScript(
             namedFonts.put(org.json.JSONObject().put("family",com.example.data.prefs.publisherFamilyKey(m.family)).put("stack",stack))
         }
     }
-    val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$customScrollMarginCss\n$typographyOverrideCss\n$commonCss\n${settings.typography.copy(publisherTypography = publisherTypography).css()}\n$decorCss\n$aidsCss\n$annotationCss")
+    val condenseIsPaged = settings.readingMode == ReaderMode.PAGED || (isPaged && !forceScrollMode)
+    val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$customScrollMarginCss\n$typographyOverrideCss\n$commonCss\n${settings.typography.copy(publisherTypography = publisherTypography).css()}\n${settings.typography.copy(publisherTypography = publisherTypography).condenseCss(isPaged = condenseIsPaged)}\n${settings.typography.shadowCss()}\n$decorCss\n$aidsCss\n$annotationCss")
 
     return """
         (function(){
@@ -1920,31 +1920,9 @@ internal fun buildThemeInjectionScript(
               { duration: 420, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
           };
 
-          // Short filtered-noise paper turn. Silent unless the setting is on.
-          window.lexiTurnSound = function () {
-            if (!window.__lexiTurnSound) return;
-            try {
-              var Ctx = window.AudioContext || window.webkitAudioContext;
-              if (!Ctx) return;
-              var ctx = new Ctx();
-              var n = Math.floor(ctx.sampleRate * 0.085);
-              var buf = ctx.createBuffer(1, n, ctx.sampleRate);
-              var data = buf.getChannelData(0);
-              for (var i = 0; i < n; i++) {
-                data[i] = (Math.random() * 2 - 1) * Math.sin((i / n) * Math.PI) * 0.14;
-              }
-              var src = ctx.createBufferSource();
-              src.buffer = buf;
-              var filter = ctx.createBiquadFilter();
-              filter.type = 'bandpass';
-              filter.frequency.value = 1400;
-              filter.Q.value = 1.2;
-              src.connect(filter);
-              filter.connect(ctx.destination);
-              src.start();
-              src.onended = function () { try { ctx.close(); } catch (e) {} };
-            } catch (e) { /* autoplay policy, ignore */ }
-          };
+          // Page-turn sound is played natively on committed turns via PageTurnSoundPlayer
+          // (avoids WebView AudioContext autoplay suspension and double triggers).
+          window.lexiTurnSound = function () {};
 
           // Wrap the page flip once so every flip gets the fade and the sound,
           // however it was triggered (tap zone, volume key, TTS follow-along).
@@ -1962,6 +1940,47 @@ internal fun buildThemeInjectionScript(
 
           // Styling is not a navigation event. The scroll host explicitly requests the
           // entry effect for a loaded document; the paged engine owns its own transforms.
+        })();
+    """.trimIndent()
+}
+
+/**
+ * Computes a Continuous Flow scroll step in CSS pixels from the unobscured viewport height
+ * minus ~1.5 lines of overlap (clamped safely so short or tall viewports stay comfortable).
+ */
+internal fun computeFlowScrollStepCssPx(viewportCssPx: Double, lineHeightCssPx: Double): Int {
+    if (!viewportCssPx.isFinite() || viewportCssPx <= 0.0) return 0
+    val safeLine = if (lineHeightCssPx.isFinite() && lineHeightCssPx > 0.0) lineHeightCssPx else 24.0
+    val overlap = minOf(viewportCssPx * 0.25, maxOf(16.0, safeLine * 1.5))
+    return (viewportCssPx - overlap).coerceAtLeast(viewportCssPx * 0.5).coerceAtLeast(1.0).toInt()
+}
+
+internal fun buildFlowVolumeScrollJs(direction: Int): String {
+    val dir = if (direction >= 0) 1 else -1
+    return """
+        (function(){
+          var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+          if (vh <= 0) return;
+          var sample = document.querySelector('body p, body li, body blockquote, body div') || document.body;
+          var lh = 24;
+          try {
+            var cs = sample && window.getComputedStyle ? window.getComputedStyle(sample) : null;
+            var parsed = cs ? parseFloat(cs.lineHeight) : NaN;
+            if (isFinite(parsed) && parsed > 0) {
+              lh = parsed;
+            } else if (cs) {
+              var fs = parseFloat(cs.fontSize);
+              if (isFinite(fs) && fs > 0) lh = fs * 1.45;
+            }
+          } catch (e) {}
+          var overlap = Math.min(vh * 0.25, Math.max(16, lh * 1.5));
+          var step = Math.max(1, Math.round(Math.max(vh * 0.5, vh - overlap)));
+          var maxScroll = Math.max(0, (document.documentElement.scrollHeight || document.body.scrollHeight || 0) - vh);
+          var cur = window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0;
+          var target = Math.max(0, Math.min(maxScroll, cur + ($dir * step)));
+          if (Math.abs(target - cur) > 1) {
+            window.scrollTo({ top: target, behavior: 'smooth' });
+          }
         })();
     """.trimIndent()
 }

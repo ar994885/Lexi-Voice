@@ -174,9 +174,9 @@ import com.example.data.prefs.ReaderToolbarSettings
 import com.example.data.prefs.ToolbarPlacement
 import com.example.ui.components.ReaderToolbarItem
 import com.example.ui.components.ReaderTopShortcuts
+import com.example.ui.components.ReaderMoreDrawer
 import com.example.ui.components.ReaderToolbarSettingsSheet
 import com.example.ui.components.toolbarIcon
-import com.example.ui.components.moreTag
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.BrightnessHigh
@@ -849,6 +849,13 @@ fun ReaderScreen(
         }
         Unit
     } else null
+    val pageTurnSoundPlayer = remember { com.example.ui.components.PageTurnSoundPlayer() }
+    DisposableEffect(pageTurnSoundPlayer) {
+        onDispose { pageTurnSoundPlayer.release() }
+    }
+    val pageTurnSound: ()->Unit = {
+        if(readerSettings.pageTurnSound) pageTurnSoundPlayer.play()
+    }
     val pageTurnHaptic: ()->Unit = {
         if(readerSettings.gestures.turnHaptics) pullHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
@@ -1184,6 +1191,7 @@ fun ReaderScreen(
                                 gestureControls = readerGestures,
                                 onTapZone = readerTap,
                                 onPageTurnHaptic = pageTurnHaptic,
+                                onPageTurnSound = pageTurnSound,
                                 onExternalLinkClicked = { url -> pendingExternalUrl = url },
                                 onInternalLinkClicked = { rawHref ->
                                     viewModel.navigateToInternalLink(rawHref) { anchor ->
@@ -1760,6 +1768,13 @@ fun ReaderScreen(
             onDeleteMark = { id -> viewModel.deleteBookmarkOrHighlight(id) }
         )
 
+        ReaderMoreDrawer(
+            visible = showMoreMenu,
+            toolbarPreferences = toolbarPreferences,
+            toolbarItems = toolbarItems,
+            onClose = { showMoreMenu = false }
+        )
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -1767,44 +1782,6 @@ fun ReaderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 86.dp)
         )
-    }
-
-    // More: seven unique destinations, no duplicates (8.5.5).
-    if (showMoreMenu) {
-        ModalBottomSheet(
-            onDismissRequest = { showMoreMenu = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = 24.dp)
-                    .testTag("reader_more_menu")
-            ) {
-                Text(
-                    text = "More",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                )
-
-                val menuOrder=listOf(ReaderToolbarAction.CUSTOMIZE)+ReaderToolbarAction.entries.filterNot{it==ReaderToolbarAction.CUSTOMIZE}
-                menuOrder.forEach{action->
-                    val item=toolbarItems.getValue(action)
-                    ListItem(headlineContent={Text(item.title)},
-                        supportingContent=item.description?.let{description->{Text(description)}},
-                        leadingContent={Icon(item.icon,null,tint=if(item.enabled)MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha=.4f))},
-                        trailingContent=when(toolbarPreferences.placement(action)){
-                            ToolbarPlacement.TOP->{ {Text("Top",style=MaterialTheme.typography.labelSmall)} }
-                            ToolbarPlacement.BOTTOM->{ {Text("Bottom",style=MaterialTheme.typography.labelSmall)} }
-                            ToolbarPlacement.MENU->null
-                        },
-                        modifier=Modifier.clickable(enabled=item.enabled,onClick=item.onClick).testTag(action.moreTag()))
-                }
-            }
-        }
-
     }
 
     if(showToolbarEditor){

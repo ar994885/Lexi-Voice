@@ -72,6 +72,27 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
     @Volatile
     var editedBookExportJob: Job? = null
 
+    /**
+     * App-scoped state machine for the single in-process edited EPUB export and its
+     * post-write validation lifecycle.
+     */
+    val editedBookExportCoordinator: com.example.export.EditedBookExportCoordinator by lazy {
+        com.example.export.EditedBookExportCoordinator(appScope)
+    }
+
+    /**
+     * Single process-lifetime observer for active and terminal export states across
+     * audio export, M4B compilation, and edited EPUB export.
+     */
+    val sessionExportObserver: com.example.export.SessionExportObserver by lazy {
+        com.example.export.SessionExportObserver(
+            scope = appScope,
+            audioStateFlow = com.example.export.ExportStateHolder.state,
+            compileStateFlow = com.example.export.M4bCompileStateHolder.state,
+            epubStateFlow = editedBookExportCoordinator.state
+        )
+    }
+
     val database: LexiDatabase by lazy { LexiDatabase.getInstance(this) }
     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }
     val libraryRepository: LibraryRepository by lazy {
@@ -159,6 +180,7 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         super.onCreate()
         createNotificationChannels()
         FloatingOverlayController.attachPreferences(preferencesRepository)
+        sessionExportObserver.start()
         runCatching {
             FolderSyncWorker.schedulePeriodic(this)
         }

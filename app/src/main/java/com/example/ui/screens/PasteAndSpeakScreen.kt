@@ -105,7 +105,13 @@ fun PasteAndSpeakScreen(
 
     val isSpeakingScratchpad = ttsState.isActive && ttsState.sourceType == TtsSourceType.SCRATCHPAD
 
-    LaunchedEffect(ttsState.sentenceIndex, isSpeakingScratchpad, readAlongMode) {
+    LaunchedEffect(Unit) {
+        if (isSpeakingScratchpad) {
+            readAlongMode = true
+        }
+    }
+
+    LaunchedEffect(ttsState.sentenceIndex, isSpeakingScratchpad, readAlongMode, parsedChapter.paragraphs.size) {
         if (isSpeakingScratchpad && readAlongMode) {
             val activePara = ttsState.currentParagraphIndex
             if (activePara in parsedChapter.paragraphs.indices) {

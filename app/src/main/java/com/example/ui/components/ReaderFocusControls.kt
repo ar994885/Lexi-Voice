@@ -33,7 +33,7 @@ internal fun ReaderFocusControls(settings: ReaderSettings, update: ((ReaderSetti
     val focus=settings.focus
     fun modify(transform:(ReaderFocusOptions)->ReaderFocusOptions)=update{it.copy(focus=transform(it.focus))}
     Text("Read aloud",style=MaterialTheme.typography.titleMedium)
-    OutlinedButton(onClick=onOpenTts,modifier=Modifier.fillMaxWidth()){Text("Open existing TTS controls")}
+    OutlinedButton(onClick=onOpenTts,modifier=Modifier.fillMaxWidth()){Text("Open TTS Settings")}
     HorizontalDivider()
     Text("Reading aids",style=MaterialTheme.typography.titleMedium)
     ReaderSwitchRow("Bionic reading","Emphasize leading letters without changing the book text",focus.bionic,"reader_focus_bionic"){v->modify{it.copy(bionic=v)}}

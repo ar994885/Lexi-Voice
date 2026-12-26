@@ -18,7 +18,7 @@ class ReaderDisplayOptionsTest {
         assertEquals(4,invalid.margin)
     }
     @Test fun typographyRoundTrips() {
-        val type=ReaderTypographySettings(.03f,.09f,2f,700,true,true,true,true,true,true, overrideTextSize=true, overrideParagraphSpacing=true)
+        val type=ReaderTypographySettings(.03f,.09f,2f,700,true,true,true,true,false,true, overrideTextSize=true, overrideParagraphSpacing=true)
         assertEquals(type,ReaderTypographySettings.decode(type.encode()))
         val css=type.css()
         assertTrue(css.contains("letter-spacing:0.030em"))
@@ -26,7 +26,27 @@ class ReaderDisplayOptionsTest {
         assertTrue(css.contains("text-indent:2.000em"))
         assertTrue(css.contains("hyphens:auto"))
         assertTrue(css.contains("body p:empty"))
+        assertFalse(css.contains("text-shadow"))
         assertFalse(css.contains("lexi-s"))
+        assertTrue(type.shadowCss().contains("text-shadow:none !important"))
+    }
+    @Test fun shadowDefaultsOnWithoutSyntheticShadowAndOffOverridesPublisherMode() {
+        val fresh = ReaderTypographySettings.decode("{}")
+        assertTrue(fresh.shadow)
+        assertEquals("", fresh.shadowCss())
+        assertFalse(fresh.css().contains("text-shadow"))
+
+        val explicitOff = ReaderTypographySettings.decode("""{"shadow":false,"publisherTypography":true}""")
+        assertFalse(explicitOff.shadow)
+        assertEquals("", explicitOff.css())
+        assertTrue(explicitOff.shadowCss().contains("text-shadow:none !important"))
+        assertFalse(explicitOff.shadowCss().contains("lexi-tts-word"))
+        assertFalse(explicitOff.shadowCss().contains("box-shadow"))
+
+        val explicitOn = ReaderTypographySettings.decode("""{"shadow":true,"publisherTypography":false}""")
+        assertTrue(explicitOn.shadow)
+        assertEquals("", explicitOn.shadowCss())
+        assertFalse(explicitOn.css().contains("text-shadow"))
     }
     @Test fun publisherDefaultSuppressesAdvancedOverridesWithoutDeletingThem() {
         val type=ReaderTypographySettings(letterSpacing=.07f,weight=700,dropCap=true,publisherTypography=true)

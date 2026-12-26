@@ -1061,10 +1061,6 @@
       S.turn = null;
     }
 
-    if (typeof global.lexiTurnSound === 'function') {
-      try { global.lexiTurnSound(); } catch (e) {}
-    }
-
     userPageNavigation();
     startTurn(dir, target, fingerYRatio);
     if (S.turn) animateTurn(S.turn, true);
@@ -1203,9 +1199,6 @@
       // never double-trigger tap handlers.
       S.suppressClickUntil = now() + 400;
       var commit = shouldCommitPageTurn(S.turn.progress, G.vx, S.turn.direction);
-      if (commit && typeof global.lexiTurnSound === 'function') {
-        try { global.lexiTurnSound(); } catch (e) {}
-      }
       animateTurn(S.turn, commit);
       return;
     }

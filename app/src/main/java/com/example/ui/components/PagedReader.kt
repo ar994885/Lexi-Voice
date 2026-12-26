@@ -429,6 +429,7 @@ fun PagedReader(
     gestureControls: ReaderGestureControls? = null,
     onTapZone: ((Int)->Unit)? = null,
     onPageTurnHaptic: () -> Unit = {},
+    onPageTurnSound: () -> Unit = {},
     onExternalLinkClicked: (String) -> Unit = {},
     onInternalLinkClicked: (String) -> Unit = {},
     onHighlightTapped: (Long) -> Unit = {},
@@ -476,6 +477,7 @@ fun PagedReader(
     val latestOnCenterTapped by rememberUpdatedState(onCenterTapped)
     val latestTapZone by rememberUpdatedState(onTapZone)
     val latestPageTurnHaptic by rememberUpdatedState(onPageTurnHaptic)
+    val latestPageTurnSound by rememberUpdatedState(onPageTurnSound)
     val latestOnExternalLink by rememberUpdatedState(onExternalLinkClicked)
     val latestOnInternalLink by rememberUpdatedState(onInternalLinkClicked)
     val latestOnHighlightTapped by rememberUpdatedState(onHighlightTapped)
@@ -897,7 +899,12 @@ fun PagedReader(
                                         }
                                     },
                                     onPageTurnCommittedCallback = {
-                                        post { if (isDisplayed(this@apply)) latestPageTurnHaptic() }
+                                        post {
+                                            if (isDisplayed(this@apply)) {
+                                                latestPageTurnHaptic()
+                                                latestPageTurnSound()
+                                            }
+                                        }
                                     },
                                     onExternalLinkClickedCallback = { url ->
                                         post { if (isDisplayed(this@apply)) latestOnExternalLink(url) }

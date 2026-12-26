@@ -1,16 +1,18 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.content.Intent
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,7 +28,11 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,24 +50,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.LexiVoiceApplication
+import com.example.export.ActiveExportPhase
+import com.example.export.ActiveExportTask
+import com.example.export.AudioExportService
 import com.example.export.ExportKind
 import com.example.export.ExportOutcome
 import com.example.export.ExportRecord
+import com.example.export.M4bCompileService
 import com.example.export.SessionExportHistory
+import com.example.export.isTreeOnlyExportUri
+import com.example.export.mimeTypeForExportRecord
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiScreenScaffold
+import com.example.ui.components.LexiSectionHeader
 
 /**
- * S19 — Recent exports, section 8.19.
+ * S19 — Recent exports (session-only task centre), section 8.19.
  *
- * What this screen is allowed to promise: nothing. The list lives in memory for the
- * session (see [SessionExportHistory]), so every surface that shows it says "This
- * session", and an export from yesterday is genuinely gone. That is the honest version
- * of a task centre until a persistent record exists.
+ * Active tasks are observed at process scope by [LexiVoiceApplication.sessionExportObserver]
+ * and kept separate from the capped terminal history in [SessionExportHistory] so active
+ * work is never evicted.
  *
- * Actions are only offered where they can actually work: Play needs an audiobook id,
- * Open folder needs a folder URI, Share needs a file, Retry needs a config the service
- * still holds. A button that cannot do its job is worse than no button.
+ * Actions are strictly evidence-gated: Play requires a registered `audiobookId`, Share
+ * and Delete require a single output file (never a folder tree), folder links say
+ * "Open selected folder", and retry buttons say "Retry export" / "Retry build".
  */
 @Composable
 fun RecentExportsScreen(
@@ -70,6 +83,8 @@ fun RecentExportsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val app = context.applicationContext as LexiVoiceApplication
+    val activeTasks by app.sessionExportObserver.activeTasks.collectAsStateWithLifecycle()
     val entries by SessionExportHistory.entries.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<ExportRecord?>(null) }
     var deleteError by remember { mutableStateOf<String?>(null) }
@@ -96,6 +111,35 @@ fun RecentExportsScreen(
                 )
             }
 
+            if (activeTasks.isNotEmpty()) {
+                item {
+                    LexiSectionHeader(
+                        title = "Active now (${activeTasks.size})",
+                        modifier = Modifier.testTag("recent_exports_active_header")
+                    )
+                }
+                items(activeTasks, key = { "active_${it.runId}" }) { task ->
+                    ActiveExportTaskCard(
+                        task = task,
+                        onPause = { AudioExportService.pauseExport(context) },
+                        onResume = { AudioExportService.resumeExport(context) },
+                        onCancel = {
+                            when (task.kind) {
+                                ExportKind.AUDIOBOOK -> AudioExportService.cancelExport(context)
+                                ExportKind.BUILT_AUDIOBOOK -> M4bCompileService.cancelCompile(context)
+                                ExportKind.EDITED_BOOK -> Unit
+                            }
+                        },
+                        onCancelValidation = {
+                            task.epubTaskId?.let { id ->
+                                app.editedBookExportCoordinator.cancelValidation(id)
+                            }
+                        },
+                        modifier = Modifier.testTag("active_export_row_${task.runId}")
+                    )
+                }
+            }
+
             deleteError?.let { message ->
                 item {
                     Text(
@@ -107,7 +151,16 @@ fun RecentExportsScreen(
                 }
             }
 
-            if (entries.isEmpty()) {
+            if (activeTasks.isNotEmpty() || entries.isNotEmpty()) {
+                item {
+                    LexiSectionHeader(
+                        title = "Finished this session (${entries.size})",
+                        modifier = Modifier.testTag("recent_exports_history_header")
+                    )
+                }
+            }
+
+            if (entries.isEmpty() && activeTasks.isEmpty()) {
                 item {
                     LexiCard {
                         Text(
@@ -117,6 +170,14 @@ fun RecentExportsScreen(
                             modifier = Modifier.testTag("recent_exports_empty")
                         )
                     }
+                }
+            } else if (entries.isEmpty()) {
+                item {
+                    Text(
+                        text = "No finished exports yet this session.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             } else {
                 items(entries, key = { it.id }) { record ->
@@ -149,10 +210,119 @@ fun RecentExportsScreen(
     }
 }
 
-/**
- * Confirms before removing anything from the device: this deletes a file the user asked
- * for, and the list is the only place that says where it went.
- */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ActiveExportTaskCard(
+    task: ActiveExportTask,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onCancelValidation: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LexiCard(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = when (task.kind) {
+                    ExportKind.AUDIOBOOK -> Icons.Filled.PlayArrow
+                    ExportKind.EDITED_BOOK -> Icons.Filled.Edit
+                    ExportKind.BUILT_AUDIOBOOK -> Icons.Filled.Build
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = task.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = buildList {
+                    if (task.statusDetail.isNotBlank()) add(task.statusDetail)
+                    if (task.destinationLabel.isNotBlank()) add(task.destinationLabel)
+                }.joinToString(" · ")
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = task.phase.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (task.phase == ActiveExportPhase.PAUSED) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        val pct = task.progressPercent
+        if (pct != null) {
+            LinearProgressIndicator(
+                progress = { (pct / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        if (task.canPause || task.canResume || task.canCancel || task.canCancelValidation) {
+            Spacer(Modifier.height(4.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                if (task.canPause) {
+                    TextButton(
+                        onClick = onPause,
+                        modifier = Modifier.testTag("active_export_pause")
+                    ) {
+                        Text("Pause")
+                    }
+                }
+                if (task.canResume) {
+                    TextButton(
+                        onClick = onResume,
+                        modifier = Modifier.testTag("active_export_resume")
+                    ) {
+                        Text("Resume")
+                    }
+                }
+                if (task.canCancel) {
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.testTag("active_export_cancel")
+                    ) {
+                        Text("Cancel", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                if (task.canCancelValidation) {
+                    TextButton(
+                        onClick = onCancelValidation,
+                        modifier = Modifier.testTag("active_export_cancel_validation")
+                    ) {
+                        Text("Cancel check")
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun DeleteExportDialog(
     record: ExportRecord,
@@ -189,29 +359,36 @@ private fun DeleteExportDialog(
 }
 
 /**
- * Deletes the one file the record names, inside the folder the export wrote to.
+ * Deletes only the single file named by [record].
  *
- * Returns true when the file is gone. A tree URI is resolved through SAF so the app only
- * needs the grant it already holds; a single-file record (an edited book) is deleted
- * directly.
+ * Classifies tree vs document URIs safely (a SAF document URI inside a tree contains both
+ * `/tree/` and `/document/`). Direct-path deletion is omitted unless already backed by a
+ * supported document URI grant.
  */
-private fun deleteRecordFile(context: android.content.Context, record: ExportRecord): Boolean {
+private fun deleteRecordFile(context: Context, record: ExportRecord): Boolean {
     val uriString = record.destinationUri ?: return false
     val fileName = record.fileName ?: return false
+    if (record.kind == ExportKind.AUDIOBOOK) return false
     val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+    if (uri.scheme != "content") return false
+    val isFolder = record.isFolderDestination ?: isTreeOnlyExportUri(uriString)
     return runCatching {
-        if (uriString.contains("/tree/")) {
-            DocumentFile.fromTreeUri(context, uri)?.findFile(fileName)?.delete() == true
-        } else {
-            DocumentFile.fromSingleUri(context, uri)?.delete() == true
+        when {
+            DocumentsContract.isDocumentUri(context, uri) -> {
+                DocumentFile.fromSingleUri(context, uri)?.delete() == true
+            }
+            isFolder -> {
+                DocumentFile.fromTreeUri(context, uri)?.findFile(fileName)?.delete() == true
+            }
+            else -> false
         }
     }.getOrDefault(false)
 }
 
 /**
- * One export row. Shared by S19 and the Studio "Recent" strip, so the two cannot show
- * the same export differently.
+ * One finished export row, shared by S19 and the Studio "Recent" strip.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExportRecordCard(
     record: ExportRecord,
@@ -220,6 +397,11 @@ fun ExportRecordCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val destinationUri = record.destinationUri
+    val isFolder = destinationUri?.let { record.isFolderDestination ?: isTreeOnlyExportUri(it) } == true
+    val isSingleFile = destinationUri != null && !isFolder
+    val isContentUri = destinationUri?.startsWith("content://") == true
+
     LexiCard(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -257,30 +439,42 @@ fun ExportRecordCard(
             OutcomeChip(record.outcome)
         }
 
+        if (!record.validationNote.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = record.validationNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("export_row_validation_note")
+            )
+        }
+
         if (record.outcome != ExportOutcome.DONE && record.errorMessage != null) {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = record.errorMessage,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (record.outcome == ExportOutcome.FAILED) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
 
         Spacer(Modifier.height(2.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            // A SAF tree URI is a folder; anything else is the single file an edited
-            // book was written to. The two need different labels and different actions:
-            // ACTION_SEND with a directory lands in an empty chooser on most devices.
-            val destinationUri = record.destinationUri
-            val isFolder = destinationUri?.contains("/tree/") == true
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
             if (destinationUri != null) {
                 TextButton(
-                    onClick = { openDestination(context, destinationUri) },
+                    onClick = { openDestination(context, record) },
                     modifier = Modifier.testTag("export_row_open_folder")
                 ) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (isFolder) "Open folder" else "Open")
+                    Text(if (isFolder) "Open selected folder" else "Open")
                 }
             }
             val audiobookId = record.audiobookId
@@ -296,17 +490,23 @@ fun ExportRecordCard(
             }
             val retry = record.onRetry
             if (retry != null) {
+                val retryLabel = when (record.kind) {
+                    ExportKind.AUDIOBOOK -> "Retry export"
+                    ExportKind.BUILT_AUDIOBOOK -> "Retry build"
+                    ExportKind.EDITED_BOOK -> "Try again"
+                }
                 TextButton(
                     onClick = { retry(context) },
                     modifier = Modifier.testTag("export_row_retry")
                 ) {
-                    Text("Try again")
+                    Text(retryLabel)
                 }
             }
-            // Delete is offered only where the record names exactly one file. A chapter
-            // export writes a folder of files whose names this record does not know, and
-            // deleting by pattern would risk another book's export in the same folder.
-            if (record.fileName != null && record.outcome == ExportOutcome.DONE) {
+            if (record.fileName != null &&
+                record.outcome == ExportOutcome.DONE &&
+                record.kind != ExportKind.AUDIOBOOK &&
+                isContentUri
+            ) {
                 TextButton(
                     onClick = { onRequestDelete(record) },
                     modifier = Modifier.testTag("export_row_delete")
@@ -318,17 +518,19 @@ fun ExportRecordCard(
                         tint = MaterialTheme.colorScheme.error
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Delete files", color = MaterialTheme.colorScheme.error)
+                    Text("Delete file", color = MaterialTheme.colorScheme.error)
                 }
             }
-            // Share only a real file. A folder is not something another app can accept,
-            // and offering a button that opens an empty chooser is worse than no button.
-            if (destinationUri != null && !isFolder) {
+            if (isSingleFile) {
                 TextButton(
-                    onClick = { shareFile(context, destinationUri, record.name) },
+                    onClick = { shareFile(context, record) },
                     modifier = Modifier.testTag("export_row_share")
                 ) {
-                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Filled.Share,
+                        contentDescription = "Share ${record.name}",
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
@@ -352,31 +554,23 @@ private fun OutcomeChip(outcome: ExportOutcome) {
     )
 }
 
-/**
- * Opens a SAF folder in whatever the device uses for folders, or the file itself when the
- * export was a single file. Not every file manager handles a tree URI, so a failure is
- * swallowed rather than crashing the list — the destination is still named on the row.
- */
-private fun openDestination(context: android.content.Context, uriString: String) {
+private fun openDestination(context: Context, record: ExportRecord) {
+    val uriString = record.destinationUri ?: return
     val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
-    val isFolder = uriString.contains("/tree/")
     val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(
-            uri,
-            if (isFolder) "vnd.android.document/directory" else "application/epub+zip"
-        )
+        setDataAndType(uri, mimeTypeForExportRecord(record))
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
 }
 
-/** Shares the exported file. Only ever called for a file, never for a folder. */
-private fun shareFile(context: android.content.Context, uriString: String, name: String) {
+private fun shareFile(context: Context, record: ExportRecord) {
+    val uriString = record.destinationUri ?: return
     val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
     val share = Intent(Intent.ACTION_SEND).apply {
-        type = "application/epub+zip"
+        type = mimeTypeForExportRecord(record)
         putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, name)
+        putExtra(Intent.EXTRA_SUBJECT, record.name)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     runCatching {
