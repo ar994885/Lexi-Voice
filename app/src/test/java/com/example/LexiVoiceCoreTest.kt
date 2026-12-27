@@ -17,10 +17,8 @@ import com.example.data.db.LexiDatabase
 import com.example.data.db.LibrarySortOption
 import com.example.epub.EpubParser
 import com.example.epub.continuationHrefs
-import com.example.export.ChapterTiming
 import com.example.export.M4aMetadataConfig
 import com.example.export.Mp3AudioEncoder
-import com.example.export.Mp4ChapterAndMetadataWriter
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
 import com.example.tts.TtsSourceType
@@ -178,67 +176,6 @@ class LexiVoiceCoreTest {
         wav1.delete()
         wav2.delete()
         outMp3.delete()
-    }
-
-    @Test
-    fun `mp4 chapter writer injects m4b brand chpl covr and ilst metadata cleanly`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val rawMp4 = File(context.cacheDir, "raw_test.m4b")
-        val taggedMp4 = File(context.cacheDir, "tagged_test.m4b")
-
-        val ftyp = wrapAtom("ftyp", "M4A ".toByteArray() + ByteArray(4) + "M4A mp42isom".toByteArray())
-        val mdat = wrapAtom("mdat", ByteArray(64))
-        val stcoPayload = ByteArrayOutputStream().apply {
-            DataOutputStream(this).apply {
-                writeInt(0)
-                writeInt(1)
-                writeInt(ftyp.size + 8)
-            }
-        }.toByteArray()
-        val stco = wrapAtom("stco", stcoPayload)
-        val stbl = wrapAtom("stbl", stco)
-        val minf = wrapAtom("minf", stbl)
-        val mdia = wrapAtom("mdia", minf)
-        val trak = wrapAtom("trak", mdia)
-        val moov = wrapAtom("moov", trak)
-
-        FileOutputStream(rawMp4).use {
-            it.write(ftyp)
-            it.write(mdat)
-            it.write(moov)
-        }
-
-        Mp4ChapterAndMetadataWriter.injectChaptersAndMetadata(
-            inputFile = rawMp4,
-            outputFile = taggedMp4,
-            chapters = listOf(
-                ChapterTiming("001 - Opening", 0L, 12000L),
-                ChapterTiming("002 - Finale", 12000L, 25000L)
-            ),
-            metadata = M4aMetadataConfig(
-                enabled = true,
-                title = "My M4B Audiobook",
-                author = "Author Name",
-                album = "Book Series",
-                narrator = "LexiVoice",
-                year = "2026",
-                genre = "Audiobook"
-            ),
-            coverBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()),
-            useM4bBrand = true
-        )
-
-        val resultText = String(taggedMp4.readBytes(), StandardCharsets.ISO_8859_1)
-        assertTrue(resultText.contains("M4B "))
-        assertTrue(resultText.contains("chpl"))
-        assertTrue(resultText.contains("covr"))
-        assertTrue(resultText.contains("001 - Opening"))
-        assertTrue(resultText.contains("002 - Finale"))
-        assertTrue(resultText.contains("My M4B Audiobook"))
-        assertTrue(resultText.contains("Author Name"))
-
-        rawMp4.delete()
-        taggedMp4.delete()
     }
 
     @Test
@@ -1079,47 +1016,6 @@ class LexiVoiceCoreTest {
         assertEquals(6, hitCh1?.chapterIndex)
         val hitCh9 = SyncAlignmentSerializer.findSegmentAtPosition(timeline.segments, 81_000L)
         assertEquals(14, hitCh9?.chapterIndex)
-    }
-
-    @Test
-    fun `m4a audiobook builder handles empty inputs without throwing or leaking raw mux file`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val outM4b = File(context.cacheDir, "empty_guard_test.m4b")
-        val rawM4b = File(context.cacheDir, "empty_guard_test_raw.m4b")
-        outM4b.delete()
-        rawM4b.delete()
-
-        val wavResult = com.example.export.M4aAudiobookBuilder.buildChapteredM4bFromWavs(
-            chapters = emptyList(),
-            outputM4bFile = outM4b,
-            metadata = M4aMetadataConfig(enabled = true, title = "Empty"),
-            coverBytes = null,
-            onProgress = {}
-        )
-        assertEquals(false, wavResult.success)
-        assertEquals(0L, wavResult.totalDurationMs)
-        assertTrue(!rawM4b.exists())
-
-        val mp3Result = com.example.export.M4aAudiobookBuilder.buildChapteredM4bFromMp3Inputs(
-            context = context,
-            chapters = emptyList(),
-            outputM4bFile = outM4b,
-            metadata = M4aMetadataConfig(enabled = true, title = "Empty"),
-            coverBytes = null,
-            onProgress = {}
-        )
-        assertEquals(false, mp3Result.success)
-        assertTrue(!rawM4b.exists())
-
-        val m4aResult = com.example.export.M4aAudiobookBuilder.buildChapteredM4a(
-            chapters = emptyList(),
-            outputM4aFile = outM4b,
-            metadata = M4aMetadataConfig(enabled = true, title = "Empty"),
-            coverBytes = null,
-            onProgress = {}
-        )
-        assertEquals(false, m4aResult)
-        assertTrue(!rawM4b.exists())
     }
 
     @Test

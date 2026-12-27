@@ -29,6 +29,10 @@ node tools/verify-injected-js.mjs
 node scripts/test-reader-tap-bridge.js
 ```
 
+## Export recovery regression gate
+
+Run `ExportIntegrityAndRetryTest` across each public edition. The tests cover verified MP3 duration and complete frames, missing/failed chapters, retry identity, journal recovery during provider mutations, backup cleanup only after the ledger is durable, and retirement of M4B creation while playback remains available. A green JVM run does not verify a physical storage provider, TTS engine, or the final signed APK.
+
 ## Known bug probe: unavailable EPUB during upgrade
 
 On the Actions dispatch form, turn on `known_bug_probes`. Normal test runs

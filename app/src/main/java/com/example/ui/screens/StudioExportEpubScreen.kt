@@ -108,8 +108,8 @@ fun StudioExportEpubScreen(
 
     val draft by draftVm.state.collectAsStateWithLifecycle()
     val exportState by coordinator.state.collectAsStateWithLifecycle()
-    val ruleCounts by remember(book.id) { viewModel.observeRuleCounts(book.id) }
-        .collectAsStateWithLifecycle(initialValue = 0 to 0)
+    val eligibleDisplayRuleCount by remember(book.id) { viewModel.observeEligibleExportDisplayRuleCount(book.id) }
+        .collectAsStateWithLifecycle(initialValue = 0)
 
     var epubCheckReady by rememberSaveable { mutableStateOf(EpubCheckRunner.isAvailable(context)) }
     LaunchedEffect(Unit) {
@@ -429,19 +429,19 @@ fun StudioExportEpubScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Apply my text replacements", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = if (ruleCounts.first == 0) {
-                                    "No display text replacements apply to this book yet."
+                                text = if (eligibleDisplayRuleCount == 0) {
+                                    "No eligible display rules apply to this book yet."
                                 } else {
-                                    "${ruleCounts.first} eligible replacement(s) for this book (speech-only rules stay out of the EPUB)"
+                                    "$eligibleDisplayRuleCount eligible display rules for this book (speech-only and disabled rules stay out of the EPUB)"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
-                            checked = draft.applyRules && ruleCounts.first > 0,
+                            checked = draft.applyRules && eligibleDisplayRuleCount > 0,
                             onCheckedChange = { draftVm.setApplyRules(it) },
-                            enabled = ruleCounts.first > 0,
+                            enabled = eligibleDisplayRuleCount > 0,
                             modifier = Modifier.testTag("epub_apply_rules")
                         )
                     }
@@ -649,7 +649,7 @@ fun StudioExportEpubScreen(
                             if (draft.downloadFailed) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Download failed. Check your connection.",
+                                    text = draft.downloadErrorMessage ?: "Download failed. Check your connection.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.testTag("epub_check_download_failed")
@@ -697,8 +697,8 @@ fun StudioExportEpubScreen(
                     EpubSummaryRow("Source book", book.title)
                     EpubSummaryRow(
                         "Text replacements",
-                        if (draft.applyRules && ruleCounts.first > 0) {
-                            "${ruleCounts.first} eligible replacement(s)"
+                        if (draft.applyRules && eligibleDisplayRuleCount > 0) {
+                            "$eligibleDisplayRuleCount eligible display rules"
                         } else {
                             "None"
                         }

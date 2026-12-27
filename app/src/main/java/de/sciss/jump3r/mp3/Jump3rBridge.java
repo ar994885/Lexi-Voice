@@ -132,4 +132,125 @@ public final class Jump3rBridge implements Closeable {
             outputStream.close();
         }
     }
+
+    public static final class Mp3StreamDecodeResult {
+        public final boolean ok;
+        public final boolean headerParsed;
+        public final long decodedSamples;
+        public final int sampleRate;
+        public final int channels;
+        public final String error;
+
+        public Mp3StreamDecodeResult(
+            boolean ok,
+            boolean headerParsed,
+            long decodedSamples,
+            int sampleRate,
+            int channels,
+            String error
+        ) {
+            this.ok = ok;
+            this.headerParsed = headerParsed;
+            this.decodedSamples = decodedSamples;
+            this.sampleRate = sampleRate;
+            this.channels = channels;
+            this.error = error;
+        }
+    }
+
+    /**
+     * Decodes an encoded MP3 stream to EOS via MPGLib to verify header parsing,
+     * absence of decoder errors, and non-zero decoded PCM audio output.
+     */
+    public static Mp3StreamDecodeResult verifyDecodeStream(
+        java.io.InputStream inputStream,
+        long initialSkipBytes
+    ) {
+        MPGLib mpg = new MPGLib();
+        Interface intf = new Interface();
+        Common common = new Common();
+        VBRTag vbr = new VBRTag();
+        mpg.setModules(intf, common);
+        intf.setModules(vbr, common);
+
+        MPGLib.mpstr_tag tag = mpg.hip_decode_init();
+        if (tag == null) {
+            return new Mp3StreamDecodeResult(false, false, 0L, 0, 0, "hip_decode_init returned null");
+        }
+        try {
+            long skipped = 0L;
+            while (skipped < initialSkipBytes) {
+                long s = inputStream.skip(initialSkipBytes - skipped);
+                if (s > 0L) {
+                    skipped += s;
+                } else {
+                    int b = inputStream.read();
+                    if (b < 0) {
+                        return new Mp3StreamDecodeResult(false, false, 0L, 0, 0, "Unexpected EOF before audio payload");
+                    }
+                    skipped += 1L;
+                }
+            }
+
+            byte[] readBuf = new byte[8192];
+            byte[] emptyBuf = new byte[0];
+            short[] pcmL = new short[4096];
+            short[] pcmR = new short[4096];
+            MP3Data mp3Data = new MP3Data();
+            long totalDecodedSamples = 0L;
+
+            while (true) {
+                int read = inputStream.read(readBuf);
+                if (read < 0) break;
+                if (read == 0) continue;
+
+                int samples = mpg.hip_decode1_headers(tag, readBuf, read, pcmL, pcmR, mp3Data);
+                if (samples < 0) {
+                    return new Mp3StreamDecodeResult(
+                        false,
+                        mp3Data.header_parsed,
+                        totalDecodedSamples,
+                        mp3Data.samplerate,
+                        mp3Data.stereo,
+                        "MPGLib decode error while feeding chunk"
+                    );
+                }
+                if (samples > 0) {
+                    totalDecodedSamples += samples;
+                }
+                while (true) {
+                    int drained = mpg.hip_decode1_headers(tag, emptyBuf, 0, pcmL, pcmR, mp3Data);
+                    if (drained < 0) {
+                        return new Mp3StreamDecodeResult(
+                            false,
+                            mp3Data.header_parsed,
+                            totalDecodedSamples,
+                            mp3Data.samplerate,
+                            mp3Data.stereo,
+                            "MPGLib decode error while draining frames"
+                        );
+                    }
+                    if (drained == 0) break;
+                    totalDecodedSamples += drained;
+                }
+            }
+
+            boolean valid = mp3Data.header_parsed && totalDecodedSamples > 0L && mp3Data.samplerate > 0;
+            return new Mp3StreamDecodeResult(
+                valid,
+                mp3Data.header_parsed,
+                totalDecodedSamples,
+                mp3Data.samplerate,
+                mp3Data.stereo,
+                valid ? null : "Decoded stream yielded zero PCM samples or unparsed header"
+            );
+        } catch (IOException e) {
+            return new Mp3StreamDecodeResult(false, false, 0L, 0, 0, e.getMessage());
+        } finally {
+            try {
+                mpg.hip_decode_exit(tag);
+            } catch (Exception ignored) {
+            }
+        }
+    }
 }

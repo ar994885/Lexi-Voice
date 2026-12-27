@@ -105,6 +105,7 @@ fun FoldersAndPermissionsScreen(
     var resumeTick by remember { mutableIntStateOf(0) }
     var showDirectPathDialog by remember { mutableStateOf(false) }
     var showNeedPermissionDialog by remember { mutableStateOf(false) }
+    var pendingRemoveGroup by remember { mutableStateOf<FolderGroup?>(null) }
     var customDirectPath by remember {
         mutableStateOf(Environment.getExternalStorageDirectory().absolutePath + "/Books")
     }
@@ -233,7 +234,7 @@ fun FoldersAndPermissionsScreen(
                         group = group,
                         audiobookCount = countAudiobooks(audiobooks, group),
                         onRefresh = { group.members.forEach { viewModel.syncFolder(it) } },
-                        onRemove = { group.members.forEach { viewModel.removeFolder(it.uriOrPath) } }
+                        onRemove = { pendingRemoveGroup = group }
                     )
                 }
             }
@@ -249,6 +250,15 @@ fun FoldersAndPermissionsScreen(
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
+                }
+            } else if (!scanProgress.lastSummaryMessage.isNullOrBlank()) {
+                item {
+                    Text(
+                        text = scanProgress.lastSummaryMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("folders_scan_summary")
+                    )
                 }
             }
 
@@ -342,6 +352,44 @@ fun FoldersAndPermissionsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNeedPermissionDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingRemoveGroup?.let { group ->
+        val audioCount = remember(audiobooks, group) { countAudiobooks(audiobooks, group) }
+        AlertDialog(
+            onDismissRequest = { pendingRemoveGroup = null },
+            title = { Text("Remove folder from library?") },
+            text = {
+                Text(
+                    buildString {
+                        append("Remove \"${group.displayName}\" from your library? This removes its ${group.bookCount} indexed book(s)")
+                        if (audioCount > 0) {
+                            append(" and $audioCount audiobook entry/entries")
+                        }
+                        append(" and associated app data (where applicable), not your original files.")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        group.members.forEach { viewModel.removeFolder(it.uriOrPath) }
+                        pendingRemoveGroup = null
+                    },
+                    modifier = Modifier.testTag("folders_remove_confirm")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRemoveGroup = null },
+                    modifier = Modifier.testTag("folders_remove_cancel")
+                ) {
                     Text("Cancel")
                 }
             }

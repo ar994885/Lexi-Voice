@@ -42,19 +42,15 @@ data class ActiveExportTask(
  * when `MainActivity` is stopped or recreated. Active tasks live in [activeTasks] and are
  * never evicted by the `SessionExportHistory.MAX_ENTRIES` terminal cap.
  *
- * Contract limitation: `ExportProgressState` and `M4bCompileProgressState` do not emit
- * producer-supplied job IDs or verified output child URIs / audio `audiobookId`. This
- * observer assigns a unique monotonic `runId` per `isRunning: false -> true` edge and
- * snapshots pending config/request at start. Rapid start+finish cycles that conflate
- * between StateFlow emissions cannot be distinguished without protected service changes.
+ * Consumes producer-supplied `runId`, verified `savedChaptersCount`, actual
+ * `outputFolderUri`, and `savedArtifactUris` from `ExportProgressState` (F02/F03/F04).
+ * M4B compilation observation is retired (F01).
  */
 class SessionExportObserver(
     private val scope: CoroutineScope,
     private val audioStateFlow: StateFlow<ExportProgressState>,
-    private val compileStateFlow: StateFlow<M4bCompileProgressState>,
     private val epubStateFlow: StateFlow<EditedBookExportUiState>,
     private val audioConfigProvider: () -> ExportBatchConfig? = { ExportStateHolder.pendingBatchConfig },
-    private val compileRequestProvider: () -> M4bCompileRequest? = { M4bCompileStateHolder.pendingRequest },
     private val recordTerminal: (
         kind: ExportKind,
         name: String,
@@ -67,8 +63,9 @@ class SessionExportObserver(
         onRetry: ((android.content.Context) -> Unit)?,
         fileName: String?,
         runId: String,
-        isFolderDestination: Boolean?
-    ) -> Unit = { kind, name, detail, destLabel, destUri, audiobookId, outcome, error, onRetry, fileName, runId, isFolder ->
+        isFolderDestination: Boolean?,
+        savedArtifactUris: List<String>
+    ) -> Unit = { kind, name, detail, destLabel, destUri, audiobookId, outcome, error, onRetry, fileName, runId, isFolder, artifacts ->
         SessionExportHistory.record(
             kind = kind,
             name = name,
@@ -81,19 +78,20 @@ class SessionExportObserver(
             onRetry = onRetry,
             fileName = fileName,
             runId = runId,
-            isFolderDestination = isFolder
+            isFolderDestination = isFolder,
+            savedArtifactUris = artifacts
         )
     },
     private val updateValidationNote: (runId: String, note: String?) -> Unit = { runId, note ->
         SessionExportHistory.updateValidationNote(runId, note)
     },
-    private val startAudioExport: (android.content.Context, ExportBatchConfig) -> Unit = AudioExportService::startExport,
-    private val startM4bCompile: (android.content.Context, M4bCompileRequest) -> Unit = M4bCompileService::startCompile
+    private val startAudioExport: (android.content.Context, ExportBatchConfig) -> Unit = { ctx, cfg ->
+        AudioExportService.startExport(ctx, cfg)
+    }
 ) {
     private val started = AtomicBoolean(false)
     private val lock = Any()
     private var audioRunSeq = 0L
-    private var compileRunSeq = 0L
 
     private val _activeTasks = MutableStateFlow<List<ActiveExportTask>>(emptyList())
     val activeTasks: StateFlow<List<ActiveExportTask>> = _activeTasks.asStateFlow()
@@ -102,11 +100,7 @@ class SessionExportObserver(
     private var activeAudioConfig: ExportBatchConfig? = null
     private val recordedAudioRuns = mutableSetOf<String>()
 
-    private var activeCompileRunId: String? = null
-    private var activeCompileRequest: M4bCompileRequest? = null
-    private val recordedCompileRuns = mutableSetOf<String>()
-
-    /** Starts collecting all three export state holders exactly once on [scope]. */
+    /** Starts collecting MP3 audio and edited EPUB export state holders once on [scope]. */
     fun start() {
         if (!started.compareAndSet(false, true)) return
 
@@ -114,31 +108,45 @@ class SessionExportObserver(
             audioStateFlow.collect { state -> handleAudioState(state) }
         }
         scope.launch {
-            compileStateFlow.collect { state -> handleCompileState(state) }
-        }
-        scope.launch {
             epubStateFlow.collect { state -> handleEpubState(state) }
         }
     }
 
     private fun handleAudioState(state: ExportProgressState) {
+        val stateRunId = state.runId.takeIf { it.isNotBlank() }
+
         if (state.isRunning) {
             val runId: String
+            val config: ExportBatchConfig?
             synchronized(lock) {
-                runId = activeAudioRunId ?: run {
-                    val created = "audio_run_${++audioRunSeq}"
+                val existing = activeAudioRunId
+                if (existing == null || (stateRunId != null && stateRunId != existing)) {
+                    // Close out a prior orphaned active id if a new run took over.
+                    val created = stateRunId ?: "audio_run_${++audioRunSeq}"
                     activeAudioRunId = created
-                    activeAudioConfig = audioConfigProvider()
-                    created
+                    val candidate = audioConfigProvider()
+                    activeAudioConfig = candidate?.takeIf {
+                        stateRunId == null || it.runId.isBlank() || it.runId == stateRunId
+                    }
+                    runId = created
+                } else {
+                    runId = existing
+                    if (activeAudioConfig == null) {
+                        val candidate = audioConfigProvider()
+                        activeAudioConfig = candidate?.takeIf {
+                            stateRunId == null || it.runId.isBlank() || it.runId == stateRunId
+                        }
+                    }
                 }
+                config = activeAudioConfig
             }
-            val config = synchronized(lock) { activeAudioConfig }
             val title = config?.sourceTitle?.takeIf { it.isNotBlank() }
                 ?: state.outputFolderName.takeIf { it.isNotBlank() }
                 ?: "Audiobook export"
+            val total = state.requestedChaptersCount.takeIf { it > 0 } ?: state.totalChapters
             val detail = buildString {
-                if (state.totalChapters > 0 && state.currentChapterNumber > 0) {
-                    append("Chapter ${state.currentChapterNumber} of ${state.totalChapters}")
+                if (total > 0 && state.currentChapterNumber > 0) {
+                    append("Chapter ${state.currentChapterNumber} of $total")
                 }
                 if (state.currentChapterTitle.isNotBlank()) {
                     if (isNotEmpty()) append(" · ")
@@ -152,7 +160,7 @@ class SessionExportObserver(
                     title = title,
                     phase = if (state.isPaused) ActiveExportPhase.PAUSED else ActiveExportPhase.GENERATING,
                     statusDetail = detail,
-                    progressPercent = state.batchProgressPercent.takeIf { state.totalChapters > 0 }?.coerceIn(0, 100),
+                    progressPercent = state.batchProgressPercent.takeIf { total > 0 }?.coerceIn(0, 100),
                     destinationLabel = state.outputFolderName,
                     canPause = !state.isPaused,
                     canResume = state.isPaused,
@@ -166,7 +174,10 @@ class SessionExportObserver(
         val capturedConfig: ExportBatchConfig?
         val shouldRecord: Boolean
         synchronized(lock) {
-            finishedRunId = activeAudioRunId
+            val active = activeAudioRunId
+            // Reject stale terminal callbacks belonging to a different run.
+            if (active != null && stateRunId != null && stateRunId != active) return
+            finishedRunId = active
             capturedConfig = activeAudioConfig
             activeAudioRunId = null
             activeAudioConfig = null
@@ -176,118 +187,72 @@ class SessionExportObserver(
             removeActiveTask(finishedRunId)
         }
         if (shouldRecord && finishedRunId != null) {
-            val name = capturedConfig?.sourceTitle?.takeIf { it.isNotBlank() }
+            val ledger = state.runLedger
+            val name = ledger?.sourceTitle?.takeIf { it.isNotBlank() }
+                ?: capturedConfig?.sourceTitle?.takeIf { it.isNotBlank() }
                 ?: state.outputFolderName.takeIf { it.isNotBlank() }
                 ?: "Audiobook export"
-            val detail = buildString {
-                if (state.exportedFilesCount > 0) {
-                    append("${state.exportedFilesCount} chapter(s) reported")
-                }
-                state.m4aCreatedName?.takeIf { it.isNotBlank() }?.let {
-                    if (isNotEmpty()) append(" · ")
-                    append(it)
-                }
-            }
+            val savedCount = ledger?.counts?.succeeded
+                ?: state.savedChaptersCount.takeIf { it > 0 }
+                ?: state.exportedFilesCount.coerceAtLeast(0)
+            val requestedCount = ledger?.counts?.selected
+                ?: state.requestedChaptersCount.takeIf { it > 0 }
+                ?: state.totalChapters.takeIf { it > 0 }
+                ?: capturedConfig?.chapters?.size
+                ?: 0
+            val detail = ledger?.headline?.takeIf { it.isNotBlank() }
+                ?: formatSavedChaptersDetail(savedCount, requestedCount)
             val outcome = when {
-                state.isCompleted -> ExportOutcome.DONE
+                ledger != null -> when (ledger.outcomeKind) {
+                    ExportRunOutcomeKind.COMPLETED_ALL,
+                    ExportRunOutcomeKind.COMPLETED_WITH_SKIPPED -> ExportOutcome.DONE
+                    ExportRunOutcomeKind.CANCELLED -> ExportOutcome.CANCELLED
+                    ExportRunOutcomeKind.INCOMPLETE_FAILED,
+                    ExportRunOutcomeKind.INTERRUPTED,
+                    ExportRunOutcomeKind.ACTIVE -> ExportOutcome.FAILED
+                }
+                state.isCompleted && savedCount > 0 -> ExportOutcome.DONE
                 state.isCancelled -> ExportOutcome.CANCELLED
                 else -> ExportOutcome.FAILED
+            }
+            val terminalError = when {
+                outcome == ExportOutcome.DONE -> null
+                ledger != null && ledger.subheadline.isNotBlank() -> ledger.subheadline
+                else -> state.errorMessage
+            }
+            // Prefer the actual child output folder URI reported by the service (F04).
+            // Never silently guess a child path from the base tree URI.
+            val recordedDestUri = ledger?.actualFolderUri?.takeIf { it.isNotBlank() }
+                ?: state.outputFolderUri?.takeIf { it.isNotBlank() }
+                ?: capturedConfig?.outputTreeUri?.takeIf { it.isNotBlank() }
+            val targetedRetryMode = ledger?.let { ExportRetryPlanner.availableActions(it).firstOrNull()?.mode }
+            val targetedRetryConfig = if (ledger != null && targetedRetryMode != null) {
+                ExportRetryPlanner.buildConfigForMode(ledger, targetedRetryMode)
+            } else {
+                capturedConfig?.copy(runId = "")
             }
             recordTerminal(
                 ExportKind.AUDIOBOOK,
                 name,
                 detail,
-                state.outputFolderName,
-                capturedConfig?.outputTreeUri,
+                ledger?.outputFolderName?.takeIf { it.isNotBlank() } ?: state.outputFolderName,
+                recordedDestUri,
                 null,
                 outcome,
-                state.errorMessage,
-                if (capturedConfig != null && outcome != ExportOutcome.DONE) {
-                    { ctx -> startAudioExport(ctx, capturedConfig) }
+                terminalError,
+                if (targetedRetryConfig != null && outcome != ExportOutcome.DONE) {
+                    { ctx -> startAudioExport(ctx, targetedRetryConfig) }
                 } else {
                     null
                 },
                 null,
                 finishedRunId,
-                true
+                state.isFolderDestination,
+                ledger?.succeededChapters?.mapNotNull { it.fileUri } ?: state.savedArtifactUris
             )
-        }
-    }
-
-    private fun handleCompileState(state: M4bCompileProgressState) {
-        if (state.isRunning) {
-            val runId: String
-            synchronized(lock) {
-                runId = activeCompileRunId ?: run {
-                    val created = "compile_run_${++compileRunSeq}"
-                    activeCompileRunId = created
-                    activeCompileRequest = compileRequestProvider()
-                    created
-                }
+            if (ledger != null) {
+                SessionExportHistory.attachRunLedger(finishedRunId, ledger)
             }
-            val request = synchronized(lock) { activeCompileRequest }
-            val title = request?.metadata?.title?.takeIf { it.isNotBlank() }
-                ?: state.createdFileName.takeIf { it.isNotBlank() }
-                ?: "Built audiobook"
-            val destLabel = request?.targetFolderUri?.let { labelForExportUri(it) }.orEmpty()
-            upsertActiveTask(
-                ActiveExportTask(
-                    runId = runId,
-                    kind = ExportKind.BUILT_AUDIOBOOK,
-                    title = title,
-                    phase = ActiveExportPhase.BUILDING,
-                    statusDetail = state.statusText,
-                    progressPercent = state.progressPercent.coerceIn(0, 100),
-                    destinationLabel = destLabel,
-                    canPause = false,
-                    canResume = false,
-                    canCancel = true
-                )
-            )
-            return
-        }
-
-        val finishedRunId: String?
-        val capturedRequest: M4bCompileRequest?
-        val shouldRecord: Boolean
-        synchronized(lock) {
-            finishedRunId = activeCompileRunId
-            capturedRequest = activeCompileRequest
-            activeCompileRunId = null
-            activeCompileRequest = null
-            shouldRecord = finishedRunId != null && recordedCompileRuns.add(finishedRunId)
-        }
-        if (finishedRunId != null) {
-            removeActiveTask(finishedRunId)
-        }
-        if (shouldRecord && finishedRunId != null) {
-            val name = state.createdFileName.takeIf { it.isNotBlank() }
-                ?: capturedRequest?.metadata?.title?.takeIf { it.isNotBlank() }
-                ?: "Built audiobook"
-            val chapterCount = capturedRequest?.chapters?.size ?: 0
-            val outcome = when {
-                state.isCompleted -> ExportOutcome.DONE
-                state.isCancelled -> ExportOutcome.CANCELLED
-                else -> ExportOutcome.FAILED
-            }
-            recordTerminal(
-                ExportKind.BUILT_AUDIOBOOK,
-                name,
-                if (chapterCount > 0) "$chapterCount chapter(s)" else "",
-                capturedRequest?.targetFolderUri?.let { labelForExportUri(it) }.orEmpty(),
-                capturedRequest?.targetFolderUri,
-                state.createdAudiobookId.takeIf { it > 0L },
-                outcome,
-                state.errorMessage,
-                if (capturedRequest != null && outcome != ExportOutcome.DONE) {
-                    { ctx -> startM4bCompile(ctx, capturedRequest) }
-                } else {
-                    null
-                },
-                state.createdFileName.takeIf { it.isNotBlank() },
-                finishedRunId,
-                capturedRequest?.targetFolderUri?.let { isTreeOnlyExportUri(it) }
-            )
         }
     }
 
@@ -388,6 +353,15 @@ class SessionExportObserver(
     private fun removeActiveByKind(kind: ExportKind) {
         _activeTasks.update { current -> current.filterNot { it.kind == kind } }
     }
+}
+
+/** Formats accurate chapter MP3 counts without counting cover, sync map, or retired M4B files. */
+fun formatSavedChaptersDetail(savedCount: Int, requestedCount: Int): String = when {
+    requestedCount > 0 && savedCount < requestedCount -> "$savedCount of $requestedCount chapters saved"
+    savedCount == 1 -> "1 chapter saved"
+    savedCount > 1 -> "$savedCount chapters saved"
+    requestedCount > 0 -> "0 of $requestedCount chapters saved"
+    else -> "0 chapters saved"
 }
 
 /** Last readable segment of a SAF tree or document URI / path. */

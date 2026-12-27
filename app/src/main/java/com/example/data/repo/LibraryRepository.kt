@@ -19,7 +19,10 @@ import com.example.data.db.WatchedFolderEntity
 import com.example.util.NaturalOrder
 import com.example.util.sortedNaturallyBy
 import com.example.epub.EpubParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,13 +32,102 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+internal data class FolderTraversalResult(
+    val completed: Boolean,
+    val unavailableCount: Int = 0,
+    val errorMessage: String? = null
+)
+
+internal object LibraryScanGuard {
+    /**
+     * Only delete missing rows from a watched folder when traversal completed cleanly across
+     * every directory in scope and no unreadable entries were encountered.
+     */
+    fun shouldPruneMissing(
+        traversal: FolderTraversalResult,
+        activeKeysCount: Int,
+        skippedInvalidCount: Int,
+        unavailableCount: Int
+    ): Boolean {
+        if (!traversal.completed) return false
+        if (traversal.unavailableCount > 0 || unavailableCount > 0) return false
+        // Empty-folder wipe requires zero invalid/skipped files too.
+        if (activeKeysCount == 0 && skippedInvalidCount > 0) return false
+        return true
+    }
+
+    /**
+     * Narrow heuristic for pre-F07 placeholder rows so they get revalidated without scanning
+     * the entire healthy library. A valid 1-chapter book passes revalidation cleanly.
+     */
+    fun isSuspectFallbackRow(book: BookEntity): Boolean =
+        book.chapterCount <= 1 &&
+            book.coverPath == null &&
+            book.language.isBlank() &&
+            book.author.equals("Unknown Author", ignoreCase = true)
+
+    fun traverseDirectTree(
+        root: File,
+        onEpubFound: (File) -> Unit
+    ): FolderTraversalResult {
+        if (!root.exists() || !root.isDirectory || !root.canRead()) {
+            return FolderTraversalResult(
+                completed = false,
+                unavailableCount = 1,
+                errorMessage = "Folder is unreadable or unavailable."
+            )
+        }
+        val queue = ArrayDeque<File>()
+        queue.add(root)
+        var completed = true
+        var unavailable = 0
+
+        while (queue.isNotEmpty()) {
+            val dir = queue.removeFirst()
+            val children = try {
+                dir.listFiles()
+            } catch (_: SecurityException) {
+                null
+            }
+            if (children == null) {
+                completed = false
+                unavailable++
+                continue
+            }
+            for (child in children) {
+                if (child.name.startsWith(".")) continue
+                if (child.isDirectory) {
+                    if (!child.canRead()) {
+                        completed = false
+                        unavailable++
+                    } else {
+                        queue.addLast(child)
+                    }
+                } else if (child.isFile && child.name.endsWith(".epub", ignoreCase = true)) {
+                    onEpubFound(child)
+                }
+            }
+        }
+        return FolderTraversalResult(completed = completed, unavailableCount = unavailable)
+    }
+}
+
 data class ScanProgressState(
     val isScanning: Boolean = false,
     val scannedFiles: Int = 0,
     val newlyIndexed: Int = 0,
+    val skippedInvalid: Int = 0,
+    val unavailableCount: Int = 0,
     val currentFolderName: String = "",
-    val currentFileName: String = ""
+    val currentFileName: String = "",
+    val lastSummaryMessage: String? = null
 )
+
+sealed class SingleImportResult {
+    data class Imported(val book: BookEntity) : SingleImportResult()
+    data class Rejected(val reason: String) : SingleImportResult()
+    data class Unavailable(val reason: String) : SingleImportResult()
+}
 
 class LibraryRepository(
     private val context: Context,
@@ -217,34 +309,47 @@ class LibraryRepository(
         }
     }
 
-    suspend fun importSingleEpubUri(uri: Uri): BookEntity? = withContext(Dispatchers.IO) {
+    suspend fun importSingleEpubUriChecked(uri: Uri): SingleImportResult = withContext(Dispatchers.IO) {
         val doc = DocumentFile.fromSingleUri(context, uri)
         val name = doc?.name ?: uri.lastPathSegment ?: "Imported.epub"
         val size = doc?.length() ?: 0L
         val mod = doc?.lastModified() ?: System.currentTimeMillis()
         val key = uri.toString()
-        val meta = EpubParser.extractMetadataForIndexing(
+        val indexResult = EpubParser.indexEpubForLibrary(
             context = context,
             fileKey = key,
             isDirectPath = false,
             fallbackFileName = name
         )
-        val entity = BookEntity(
-            fileKey = key,
-            folderKey = SINGLE_IMPORTS_FOLDER,
-            parentFolderName = "Imported Files",
-            isDirectPath = false,
-            title = meta.title,
-            author = meta.author,
-            language = meta.language,
-            coverPath = meta.coverPath,
-            chapterCount = meta.chapterCount,
-            fileSizeBytes = size,
-            lastModified = mod,
-            addedAt = System.currentTimeMillis()
-        )
-        val insertedId = bookDao.upsertBook(entity)
-        bookDao.getBookByFileKey(key) ?: entity.copy(id = insertedId)
+        when (indexResult) {
+            is EpubParser.EpubIndexResult.Invalid -> SingleImportResult.Rejected(indexResult.reason)
+            is EpubParser.EpubIndexResult.Unavailable -> SingleImportResult.Unavailable(indexResult.reason)
+            is EpubParser.EpubIndexResult.Valid -> {
+                val meta = indexResult.metadata
+                val entity = BookEntity(
+                    fileKey = key,
+                    folderKey = SINGLE_IMPORTS_FOLDER,
+                    parentFolderName = "Imported Files",
+                    isDirectPath = false,
+                    title = meta.title,
+                    author = meta.author,
+                    language = meta.language,
+                    coverPath = meta.coverPath,
+                    chapterCount = meta.chapterCount,
+                    fileSizeBytes = size,
+                    lastModified = mod,
+                    addedAt = System.currentTimeMillis()
+                )
+                val insertedId = bookDao.upsertBook(entity)
+                val stored = bookDao.getBookByFileKey(key) ?: entity.copy(id = insertedId)
+                SingleImportResult.Imported(stored)
+            }
+        }
+    }
+
+    suspend fun importSingleEpubUri(uri: Uri): BookEntity? = when (val res = importSingleEpubUriChecked(uri)) {
+        is SingleImportResult.Imported -> res.book
+        is SingleImportResult.Rejected, is SingleImportResult.Unavailable -> null
     }
 
     suspend fun removeFolder(uriOrPath: String) = withContext(Dispatchers.IO) {
@@ -334,13 +439,28 @@ class LibraryRepository(
      */
     suspend fun scanDeviceForEpubs() = withContext(Dispatchers.IO) {
         _scanProgress.value = ScanProgressState(isScanning = true, currentFolderName = "Device storage")
+        var totalSkipped = 0
+        var totalUnavailable = 0
+        var totalIndexed = 0
         try {
-            scanMediaStoreEpubs()
+            val ms = scanMediaStoreEpubs()
+            totalIndexed += ms.first
+            totalSkipped += ms.second
+            totalUnavailable += ms.third
             if (canReadLegacyStorage()) {
-                scanLegacyDirectories()
+                val leg = scanLegacyDirectories()
+                totalIndexed += leg.first
+                totalSkipped += leg.second
+                totalUnavailable += leg.third
             }
         } finally {
-            _scanProgress.value = ScanProgressState(isScanning = false)
+            _scanProgress.value = ScanProgressState(
+                isScanning = false,
+                newlyIndexed = totalIndexed,
+                skippedInvalid = totalSkipped,
+                unavailableCount = totalUnavailable,
+                lastSummaryMessage = buildScanSummary(totalIndexed, totalSkipped, totalUnavailable)
+            )
         }
     }
 
@@ -381,7 +501,7 @@ class LibraryRepository(
      * Legacy filesystem sweep for API <= 32 devices where READ_EXTERNAL_STORAGE
      * still grants a readable storage root.
      */
-    private suspend fun scanLegacyDirectories() {
+    private suspend fun scanLegacyDirectories(): Triple<Int, Int, Int> {
         val root = Environment.getExternalStorageDirectory()
         val discoveredDirs = linkedMapOf<String, MutableList<File>>()
         var scanned = 0
@@ -408,7 +528,7 @@ class LibraryRepository(
                 }
         }
 
-        if (discoveredDirs.isEmpty()) return
+        if (discoveredDirs.isEmpty()) return Triple(0, 0, 0)
 
         val fingerprints = bookDao.getAllBooksOnce()
             .filterNot { it.folderKey.startsWith(MEDIASTORE_FOLDER_PREFIX) }
@@ -416,6 +536,8 @@ class LibraryRepository(
             .toMutableSet()
 
         var newlyIndexed = 0
+        var skippedInvalid = 0
+        var unavailableCount = 0
         for ((dirPath, files) in discoveredDirs) {
             val dirFile = File(dirPath)
             val folderDisplayName = dirFile.name.ifBlank { dirPath }
@@ -443,33 +565,49 @@ class LibraryRepository(
                         isScanning = true,
                         scannedFiles = scanned,
                         newlyIndexed = newlyIndexed,
+                        skippedInvalid = skippedInvalid,
+                        unavailableCount = unavailableCount,
                         currentFolderName = folderDisplayName,
                         currentFileName = file.name
                     )
-                    val meta = EpubParser.extractMetadataForIndexing(
-                        context = context,
-                        fileKey = fileKey,
-                        isDirectPath = true,
-                        fallbackFileName = file.name
-                    )
-                    if (!fingerprints.add(fingerprint(size, meta.title))) continue
-                    batch.add(
-                        BookEntity(
+                    when (
+                        val indexResult = EpubParser.indexEpubForLibrary(
+                            context = context,
                             fileKey = fileKey,
-                            folderKey = dirPath,
-                            parentFolderName = folderDisplayName,
                             isDirectPath = true,
-                            title = meta.title,
-                            author = meta.author,
-                            language = meta.language,
-                            coverPath = meta.coverPath,
-                            chapterCount = meta.chapterCount,
-                            fileSizeBytes = size,
-                            lastModified = mod,
-                            addedAt = existing?.addedAt ?: System.currentTimeMillis()
+                            fallbackFileName = file.name
                         )
-                    )
-                    newlyIndexed++
+                    ) {
+                        is EpubParser.EpubIndexResult.Invalid -> {
+                            skippedInvalid++
+                            continue
+                        }
+                        is EpubParser.EpubIndexResult.Unavailable -> {
+                            unavailableCount++
+                            continue
+                        }
+                        is EpubParser.EpubIndexResult.Valid -> {
+                            val meta = indexResult.metadata
+                            if (!fingerprints.add(fingerprint(size, meta.title))) continue
+                            batch.add(
+                                BookEntity(
+                                    fileKey = fileKey,
+                                    folderKey = dirPath,
+                                    parentFolderName = folderDisplayName,
+                                    isDirectPath = true,
+                                    title = meta.title,
+                                    author = meta.author,
+                                    language = meta.language,
+                                    coverPath = meta.coverPath,
+                                    chapterCount = meta.chapterCount,
+                                    fileSizeBytes = size,
+                                    lastModified = mod,
+                                    addedAt = existing?.addedAt ?: System.currentTimeMillis()
+                                )
+                            )
+                            newlyIndexed++
+                        }
+                    }
                 }
             }
             if (batch.isNotEmpty()) {
@@ -478,6 +616,7 @@ class LibraryRepository(
             val count = bookDao.countBooksInFolder(dirPath)
             folderDao.updateSyncStats(dirPath, System.currentTimeMillis(), count)
         }
+        return Triple(newlyIndexed, skippedInvalid, unavailableCount)
     }
 
     /**
@@ -488,7 +627,7 @@ class LibraryRepository(
      * stored as content:// URIs with isDirectPath = false, so every read goes
      * through ContentResolver rather than a raw file path.
      */
-    private suspend fun scanMediaStoreEpubs() {
+    private suspend fun scanMediaStoreEpubs(): Triple<Int, Int, Int> {
         val collection = MediaStore.Files.getContentUri("external")
         val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Files.FileColumns.RELATIVE_PATH
@@ -551,7 +690,7 @@ class LibraryRepository(
                 }
         }
 
-        if (grouped.isEmpty()) return
+        if (grouped.isEmpty()) return Triple(0, 0, 0)
 
         // Suppress files already indexed through a SAF folder or a direct path.
         val fingerprints = bookDao.getAllBooksOnce()
@@ -560,6 +699,8 @@ class LibraryRepository(
             .toMutableSet()
 
         var newlyIndexed = 0
+        var skippedInvalid = 0
+        var unavailableCount = 0
         for ((folderKey, items) in grouped) {
             val folderName = items.first().folderDisplayName
             folderDao.upsertFolder(
@@ -586,33 +727,49 @@ class LibraryRepository(
                     isScanning = true,
                     scannedFiles = scanned,
                     newlyIndexed = newlyIndexed,
+                    skippedInvalid = skippedInvalid,
+                    unavailableCount = unavailableCount,
                     currentFolderName = folderName,
                     currentFileName = item.displayName
                 )
-                val meta = EpubParser.extractMetadataForIndexing(
-                    context = context,
-                    fileKey = fileKey,
-                    isDirectPath = false,
-                    fallbackFileName = item.displayName
-                )
-                if (!fingerprints.add(fingerprint(item.sizeBytes, meta.title))) continue
-                batch.add(
-                    BookEntity(
+                when (
+                    val indexResult = EpubParser.indexEpubForLibrary(
+                        context = context,
                         fileKey = fileKey,
-                        folderKey = folderKey,
-                        parentFolderName = folderName,
                         isDirectPath = false,
-                        title = meta.title,
-                        author = meta.author,
-                        language = meta.language,
-                        coverPath = meta.coverPath,
-                        chapterCount = meta.chapterCount,
-                        fileSizeBytes = item.sizeBytes,
-                        lastModified = item.lastModified,
-                        addedAt = existing?.addedAt ?: System.currentTimeMillis()
+                        fallbackFileName = item.displayName
                     )
-                )
-                newlyIndexed++
+                ) {
+                    is EpubParser.EpubIndexResult.Invalid -> {
+                        skippedInvalid++
+                        continue
+                    }
+                    is EpubParser.EpubIndexResult.Unavailable -> {
+                        unavailableCount++
+                        continue
+                    }
+                    is EpubParser.EpubIndexResult.Valid -> {
+                        val meta = indexResult.metadata
+                        if (!fingerprints.add(fingerprint(item.sizeBytes, meta.title))) continue
+                        batch.add(
+                            BookEntity(
+                                fileKey = fileKey,
+                                folderKey = folderKey,
+                                parentFolderName = folderName,
+                                isDirectPath = false,
+                                title = meta.title,
+                                author = meta.author,
+                                language = meta.language,
+                                coverPath = meta.coverPath,
+                                chapterCount = meta.chapterCount,
+                                fileSizeBytes = item.sizeBytes,
+                                lastModified = item.lastModified,
+                                addedAt = existing?.addedAt ?: System.currentTimeMillis()
+                            )
+                        )
+                        newlyIndexed++
+                    }
+                }
             }
             if (batch.isNotEmpty()) {
                 bookDao.upsertPreservingProgress(batch)
@@ -620,6 +777,7 @@ class LibraryRepository(
             val count = bookDao.countBooksInFolder(folderKey)
             folderDao.updateSyncStats(folderKey, System.currentTimeMillis(), count)
         }
+        return Triple(newlyIndexed, skippedInvalid, unavailableCount)
     }
 
     /** A single EPUB row discovered through MediaStore. */
@@ -635,30 +793,66 @@ class LibraryRepository(
         val all = folderDao.getAllFolders()
         if (all.isEmpty()) return@withContext
         _scanProgress.value = ScanProgressState(isScanning = true)
+        var totalIndexed = 0
+        var totalSkipped = 0
+        var totalUnavailable = 0
         try {
             for (folder in all) {
-                syncFolderInternal(folder)
+                val stats = syncFolderInternal(folder)
+                totalIndexed += stats.first
+                totalSkipped += stats.second
+                totalUnavailable += stats.third
             }
         } finally {
-            _scanProgress.value = ScanProgressState(isScanning = false)
+            _scanProgress.value = ScanProgressState(
+                isScanning = false,
+                newlyIndexed = totalIndexed,
+                skippedInvalid = totalSkipped,
+                unavailableCount = totalUnavailable,
+                lastSummaryMessage = buildScanSummary(totalIndexed, totalSkipped, totalUnavailable)
+            )
         }
     }
 
     suspend fun syncSingleFolder(folder: WatchedFolderEntity) = withContext(Dispatchers.IO) {
         _scanProgress.value = ScanProgressState(isScanning = true, currentFolderName = folder.displayName)
+        var totalIndexed = 0
+        var totalSkipped = 0
+        var totalUnavailable = 0
         try {
-            syncFolderInternal(folder)
+            val stats = syncFolderInternal(folder)
+            totalIndexed = stats.first
+            totalSkipped = stats.second
+            totalUnavailable = stats.third
         } finally {
-            _scanProgress.value = ScanProgressState(isScanning = false)
+            _scanProgress.value = ScanProgressState(
+                isScanning = false,
+                newlyIndexed = totalIndexed,
+                skippedInvalid = totalSkipped,
+                unavailableCount = totalUnavailable,
+                lastSummaryMessage = buildScanSummary(totalIndexed, totalSkipped, totalUnavailable)
+            )
         }
     }
 
-    private suspend fun syncFolderInternal(folder: WatchedFolderEntity) {
+    private fun buildScanSummary(indexed: Int, skippedInvalid: Int, unavailable: Int): String? {
+        if (skippedInvalid <= 0 && unavailable <= 0) return null
+        return buildString {
+            append("Scan finished")
+            if (indexed > 0) append(": $indexed indexed")
+            if (skippedInvalid > 0) append(", $skippedInvalid invalid EPUB(s) skipped")
+            if (unavailable > 0) append(", $unavailable unreadable file(s) left unchanged")
+        }
+    }
+
+    private suspend fun syncFolderInternal(folder: WatchedFolderEntity): Triple<Int, Int, Int> {
         val existingMap = bookDao.getBooksForFolder(folder.uriOrPath).associateBy { it.fileKey }
         val activeKeys = mutableListOf<String>()
         val batch = mutableListOf<BookEntity>()
         var scanned = 0
         var newlyIndexed = 0
+        var skippedInvalid = 0
+        var unavailableCount = 0
 
         suspend fun processDiscoveredFile(
             fileKey: String,
@@ -667,10 +861,10 @@ class LibraryRepository(
             lastModified: Long,
             isDirectPath: Boolean
         ) {
-            activeKeys.add(fileKey)
             scanned++
             val existing = existingMap[fileKey]
             val unchanged = existing != null &&
+                !LibraryScanGuard.isSuspectFallbackRow(existing) &&
                 existing.lastModified == lastModified &&
                 existing.fileSizeBytes == size &&
                 (existing.coverPath == null || File(existing.coverPath).exists())
@@ -680,104 +874,150 @@ class LibraryRepository(
                     isScanning = true,
                     scannedFiles = scanned,
                     newlyIndexed = newlyIndexed,
+                    skippedInvalid = skippedInvalid,
+                    unavailableCount = unavailableCount,
                     currentFolderName = folder.displayName,
                     currentFileName = fileName
                 )
-                val meta = EpubParser.extractMetadataForIndexing(
-                    context = context,
-                    fileKey = fileKey,
-                    isDirectPath = isDirectPath,
-                    fallbackFileName = fileName
-                )
-                batch.add(
-                    BookEntity(
+                when (
+                    val indexResult = EpubParser.indexEpubForLibrary(
+                        context = context,
                         fileKey = fileKey,
-                        folderKey = folder.uriOrPath,
-                        parentFolderName = folder.displayName,
                         isDirectPath = isDirectPath,
-                        title = meta.title,
-                        author = meta.author,
-                        language = meta.language,
-                        coverPath = meta.coverPath,
-                        chapterCount = meta.chapterCount,
-                        fileSizeBytes = size,
-                        lastModified = lastModified,
-                        addedAt = existing?.addedAt ?: System.currentTimeMillis()
+                        fallbackFileName = fileName
                     )
-                )
-                newlyIndexed++
-                if (batch.size >= 150) {
-                    bookDao.upsertPreservingProgress(batch.toList())
-                    batch.clear()
+                ) {
+                    is EpubParser.EpubIndexResult.Invalid -> {
+                        skippedInvalid++
+                        if (existing != null) {
+                            activeKeys.add(fileKey)
+                            // Mark proven-corrupt legacy rows hidden rather than presenting them as
+                            // ordinary readable cards, while preserving user links/progress/notes.
+                            if (!existing.isHidden) {
+                                bookDao.updateBookHidden(existing.id, true)
+                            }
+                        }
+                        return
+                    }
+                    is EpubParser.EpubIndexResult.Unavailable -> {
+                        unavailableCount++
+                        // Never erase an already-indexed valid book on a transient/permission error.
+                        if (existing != null) activeKeys.add(fileKey)
+                        return
+                    }
+                    is EpubParser.EpubIndexResult.Valid -> {
+                        val meta = indexResult.metadata
+                        activeKeys.add(fileKey)
+                        batch.add(
+                            BookEntity(
+                                fileKey = fileKey,
+                                folderKey = folder.uriOrPath,
+                                parentFolderName = folder.displayName,
+                                isDirectPath = isDirectPath,
+                                title = meta.title,
+                                author = meta.author,
+                                language = meta.language,
+                                coverPath = meta.coverPath,
+                                chapterCount = meta.chapterCount,
+                                fileSizeBytes = size,
+                                lastModified = lastModified,
+                                addedAt = existing?.addedAt ?: System.currentTimeMillis()
+                            )
+                        )
+                        newlyIndexed++
+                        if (batch.size >= 150) {
+                            bookDao.upsertPreservingProgress(batch.toList())
+                            batch.clear()
+                        }
+                    }
                 }
-            } else if (scanned % 100 == 0) {
-                _scanProgress.value = _scanProgress.value.copy(
-                    isScanning = true,
-                    scannedFiles = scanned,
-                    newlyIndexed = newlyIndexed,
-                    currentFolderName = folder.displayName,
-                    currentFileName = fileName
+            } else {
+                activeKeys.add(fileKey)
+                if (scanned % 100 == 0) {
+                    _scanProgress.value = _scanProgress.value.copy(
+                        isScanning = true,
+                        scannedFiles = scanned,
+                        newlyIndexed = newlyIndexed,
+                        skippedInvalid = skippedInvalid,
+                        unavailableCount = unavailableCount,
+                        currentFolderName = folder.displayName,
+                        currentFileName = fileName
+                    )
+                }
+            }
+        }
+
+        val traversal: FolderTraversalResult = if (folder.isDirectPath) {
+            val discoveredFiles = mutableListOf<File>()
+            val result = LibraryScanGuard.traverseDirectTree(File(folder.uriOrPath)) { file ->
+                discoveredFiles.add(file)
+            }
+            for (file in discoveredFiles) {
+                currentCoroutineContext().ensureActive()
+                processDiscoveredFile(
+                    fileKey = file.absolutePath,
+                    fileName = file.name,
+                    size = file.length(),
+                    lastModified = file.lastModified(),
+                    isDirectPath = true
+                )
+            }
+            result
+        } else {
+            val treeUri = Uri.parse(folder.uriOrPath)
+            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+            if (rootDocId == null) {
+                return Triple(0, 0, if (existingMap.isNotEmpty()) existingMap.size else 1)
+            }
+            traverseSafTreeFast(treeUri, rootDocId) { docUri, name, size, lastMod ->
+                currentCoroutineContext().ensureActive()
+                processDiscoveredFile(
+                    fileKey = docUri.toString(),
+                    fileName = name,
+                    size = size,
+                    lastModified = lastMod,
+                    isDirectPath = false
                 )
             }
         }
 
-        if (folder.isDirectPath) {
-            val root = File(folder.uriOrPath)
-            if (root.exists() && root.isDirectory) {
-                root.walkTopDown()
-                    .onEnter { dir -> !dir.name.startsWith(".") }
-                    .filter { it.isFile && it.name.endsWith(".epub", ignoreCase = true) }
-                    .forEach { file ->
-                        processDiscoveredFile(
-                            fileKey = file.absolutePath,
-                            fileName = file.name,
-                            size = file.length(),
-                            lastModified = file.lastModified(),
-                            isDirectPath = true
-                        )
-                    }
-            }
-        } else {
-            val treeUri = Uri.parse(folder.uriOrPath)
-            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-            if (rootDocId != null) {
-                traverseSafTreeFast(treeUri, rootDocId) { docUri, name, size, lastMod ->
-                    processDiscoveredFile(
-                        fileKey = docUri.toString(),
-                        fileName = name,
-                        size = size,
-                        lastModified = lastMod,
-                        isDirectPath = false
-                    )
-                }
-            }
-        }
+        unavailableCount += traversal.unavailableCount
 
         if (batch.isNotEmpty()) {
             bookDao.upsertPreservingProgress(batch.toList())
             batch.clear()
         }
 
-        if (activeKeys.isEmpty()) {
-            bookDao.deleteAllInFolder(folder.uriOrPath)
-        } else if (activeKeys.size <= 900) {
-            bookDao.deleteMissingInFolder(folder.uriOrPath, activeKeys)
-        } else {
-            val activeSet = activeKeys.toHashSet()
-            existingMap.values.filter { it.fileKey !in activeSet }.forEach {
-                bookDao.deleteBookById(it.id)
+        if (
+            LibraryScanGuard.shouldPruneMissing(
+                traversal = traversal,
+                activeKeysCount = activeKeys.size,
+                skippedInvalidCount = skippedInvalid,
+                unavailableCount = unavailableCount
+            )
+        ) {
+            if (activeKeys.isEmpty()) {
+                bookDao.deleteAllInFolder(folder.uriOrPath)
+            } else if (activeKeys.size <= 900) {
+                bookDao.deleteMissingInFolder(folder.uriOrPath, activeKeys)
+            } else {
+                val activeSet = activeKeys.toHashSet()
+                existingMap.values.filter { it.fileKey !in activeSet }.forEach {
+                    bookDao.deleteBookById(it.id)
+                }
             }
         }
 
         val count = bookDao.countBooksInFolder(folder.uriOrPath)
         folderDao.updateSyncStats(folder.uriOrPath, System.currentTimeMillis(), count)
+        return Triple(newlyIndexed, skippedInvalid, unavailableCount)
     }
 
     private suspend fun traverseSafTreeFast(
         treeUri: Uri,
         parentDocId: String,
         onEpubFound: suspend (Uri, String, Long, Long) -> Unit
-    ) {
+    ): FolderTraversalResult {
         val queue = ArrayDeque<String>()
         queue.add(parentDocId)
         val projection = arrayOf(
@@ -787,36 +1027,64 @@ class LibraryRepository(
             DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
+        var completed = true
+        var unavailable = 0
 
         while (queue.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
             val docId = queue.removeFirst()
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
-            runCatching {
-                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                    val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-
-                    while (cursor.moveToNext()) {
-                        val childId = cursor.getString(idIdx) ?: continue
-                        val name = cursor.getString(nameIdx).orEmpty()
-                        val mime = cursor.getString(mimeIdx).orEmpty()
+            val cursor = try {
+                context.contentResolver.query(childrenUri, projection, null, null, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                completed = false
+                unavailable++
+                continue
+            }
+            if (cursor == null) {
+                completed = false
+                unavailable++
+                continue
+            }
+            try {
+                cursor.use { c ->
+                    val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (idIdx < 0 || nameIdx < 0 || mimeIdx < 0) {
+                        completed = false
+                        unavailable++
+                        return@use
+                    }
+                    while (c.moveToNext()) {
+                        currentCoroutineContext().ensureActive()
+                        val childId = c.getString(idIdx) ?: continue
+                        val name = c.getString(nameIdx).orEmpty()
+                        val mime = c.getString(mimeIdx).orEmpty()
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                             if (!name.startsWith(".")) queue.addLast(childId)
                         } else if (name.endsWith(".epub", ignoreCase = true) ||
                             mime.equals("application/epub+zip", ignoreCase = true)
                         ) {
-                            val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
-                            val lastMod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                            val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                            val lastMod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
                             onEpubFound(docUri, name, size, lastMod)
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                completed = false
+                unavailable++
             }
         }
+        return FolderTraversalResult(completed = completed, unavailableCount = unavailable)
     }
 
     companion object {

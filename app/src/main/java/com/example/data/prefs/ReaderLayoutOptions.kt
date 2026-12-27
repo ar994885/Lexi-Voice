@@ -103,7 +103,11 @@ data class ReaderRoleFonts(
         heading=if(heading.safeCustomName()==name)ReaderRoleFont() else heading,
         quote=if(quote.safeCustomName()==name)ReaderRoleFont() else quote,
         code=if(code.safeCustomName()==name)ReaderRoleFont() else code)
-    fun css():String=buildString {
+    fun css(
+        includeHeading: Boolean = true,
+        includeQuote: Boolean = true,
+        includeCode: Boolean = true
+    ):String=buildString {
         fun rule(role:ReaderRoleFont,alias:String,tags:List<String>){
             val stack=role.cssStack(alias) ?: return
             // Override actual text descendants too, because the existing body-font control
@@ -111,9 +115,9 @@ data class ReaderRoleFonts(
             val selectors=tags.flatMap{ tag -> listOf("body $tag","body $tag :is(span,em,strong,i,b,small,a,sup,sub)") }
             append(selectors.joinToString(",")).append("{font-family:").append(stack).append(" !important;}")
         }
-        rule(quote,"LexiRoleQuote",listOf("blockquote"))
-        rule(heading,"LexiRoleHeading",listOf("h1","h2","h3","h4","h5","h6"))
-        rule(code,"LexiRoleCode",listOf("pre","code","kbd","samp"))
+        if (includeQuote) rule(quote,"LexiRoleQuote",listOf("blockquote"))
+        if (includeHeading) rule(heading,"LexiRoleHeading",listOf("h1","h2","h3","h4","h5","h6"))
+        if (includeCode) rule(code,"LexiRoleCode",listOf("pre","code","kbd","samp"))
     }
     companion object {
         fun decode(raw:String?):ReaderRoleFonts=runCatching{

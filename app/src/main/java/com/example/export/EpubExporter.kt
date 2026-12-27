@@ -63,32 +63,99 @@ object EpubExporter {
         metadata: EpubMetadataOverride? = null,
         onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
     ): EpubExportResult = withContext(Dispatchers.IO) {
+        val preflight = StoragePreflight.preflightEditedEpub(
+            context = context,
+            sourceFileKey = sourceFileKey,
+            isDirectPath = isDirectPath,
+            coverOverrideBytes = metadata?.coverBytes?.size?.toLong() ?: 0L,
+            destinationUri = destinationUri
+        )
+        if (preflight is PreflightVerdict.Insufficient) {
+            return@withContext EpubExportResult(
+                success = false,
+                errorMessage = preflight.message
+            )
+        }
+
         val opened = EpubParser.openReadableZip(context, sourceFileKey, isDirectPath)
             ?: return@withContext EpubExportResult(
                 success = false,
                 errorMessage = "Unable to open source EPUB archive."
             )
         val (zip, tempFile) = opened
+        var localStagingTemp: java.io.File? = null
         try {
-            val out = context.contentResolver.openOutputStream(destinationUri)
-                ?: return@withContext EpubExportResult(
-                    success = false,
-                    errorMessage = "Cannot open output destination."
+            val activeRules = visualRules.filter { it.isEnabled && it.applyToReaderText && it.findText.isNotEmpty() }
+            if (destinationUri.scheme.equals("file", ignoreCase = true)) {
+                val destPath = destinationUri.path
+                    ?: return@withContext EpubExportResult(success = false, errorMessage = "Cannot open output destination.")
+                val destFile = java.io.File(destPath)
+                val parent = destFile.parentFile
+                if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                    return@withContext EpubExportResult(success = false, errorMessage = "Cannot create destination folder.")
+                }
+                val tempDest = java.io.File(
+                    parent ?: destFile.absoluteFile.parentFile,
+                    ".${destFile.name}.${java.util.UUID.randomUUID().toString().take(8)}.tmp"
                 )
-            out.use { stream ->
-                val activeRules = visualRules.filter { it.isEnabled && it.applyToReaderText && it.findText.isNotEmpty() }
-                exportEditedEpubToStream(
-                    zip = zip,
-                    bookId = bookId,
-                    visualRules = activeRules,
-                    outputStream = stream,
-                    metadata = metadata,
-                    onProgress = onProgress
-                )
+                localStagingTemp = tempDest
+                val result = tempDest.outputStream().use { stream ->
+                    exportEditedEpubToStream(
+                        zip = zip,
+                        bookId = bookId,
+                        visualRules = activeRules,
+                        outputStream = stream,
+                        metadata = metadata,
+                        onProgress = onProgress
+                    )
+                }
+                if (!result.success) {
+                    runCatching { tempDest.delete() }
+                    return@withContext result
+                }
+                if (destFile.exists() && !destFile.delete()) {
+                    runCatching { tempDest.delete() }
+                    return@withContext EpubExportResult(
+                        success = false,
+                        errorMessage = "Could not replace destination EPUB. Previous file was preserved."
+                    )
+                }
+                if (!tempDest.renameTo(destFile)) {
+                    runCatching { tempDest.delete() }
+                    return@withContext EpubExportResult(
+                        success = false,
+                        errorMessage = "Could not finalize destination EPUB."
+                    )
+                }
+                localStagingTemp = null
+                result
+            } else {
+                val out = context.contentResolver.openOutputStream(destinationUri)
+                    ?: return@withContext EpubExportResult(
+                        success = false,
+                        errorMessage = "Cannot open output destination."
+                    )
+                out.use { stream ->
+                    exportEditedEpubToStream(
+                        zip = zip,
+                        bookId = bookId,
+                        visualRules = activeRules,
+                        outputStream = stream,
+                        metadata = metadata,
+                        onProgress = onProgress
+                    )
+                }
             }
         } catch (t: Throwable) {
-            EpubExportResult(success = false, errorMessage = t.message ?: "EPUB export failed.")
+            runCatching { localStagingTemp?.delete() }
+            val msg = if (StoragePreflight.isOutOfSpaceError(t)) {
+                "Not enough storage space to finish writing the edited EPUB. Free up storage and try again. Your original book was not modified."
+            } else {
+                t.message ?: "EPUB export failed."
+            }
+            EpubExportResult(success = false, errorMessage = msg)
         } finally {
+            runCatching { localStagingTemp?.delete() }
             runCatching { zip.close() }
             runCatching { tempFile?.delete() }
         }

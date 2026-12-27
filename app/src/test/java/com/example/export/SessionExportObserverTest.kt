@@ -9,7 +9,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -28,48 +27,40 @@ class SessionExportObserverTest {
         SessionExportHistory.clear()
     }
 
-    private fun sampleAudioConfig(title: String = "Book One") = ExportBatchConfig(
+    private fun sampleAudioConfig(
+        title: String = "Book One",
+        runId: String = "run_1",
+        chapterIndices: List<Int> = listOf(0, 1, 2, 3)
+    ) = ExportBatchConfig(
         sourceTitle = title,
         bookFileKey = "content://book/1",
         isDirectPath = false,
         coverPath = null,
         outputTreeUri = "content://tree/primary%3AAudiobooks",
         outputFolderName = "Audiobooks",
-        chapters = listOf(ExportChapterRequest(0, "Chapter 1", "Chapter 1", "ch1.xhtml", wordCount = 100, estimatedMinutes = 1)),
+        chapters = chapterIndices.map { idx ->
+            ExportChapterRequest(idx, "Chapter ${idx + 1}", "Chapter ${idx + 1}", "ch$idx.xhtml", wordCount = 100, estimatedMinutes = 1)
+        },
         m4aMetadata = M4aMetadataConfig(),
         enginePackage = "com.example.tts",
         voiceName = "en-us",
-        localeTag = "en-US"
-    )
-
-    private fun sampleCompileRequest(title: String = "Compiled Book") = M4bCompileRequest(
-        sourceAudiobook = null,
-        targetFolderUri = "content://tree/primary%3AM4b",
-        isDirectFolder = false,
-        chapters = listOf(
-            M4bCompileChapterItem(0, "Ch 1", "ch1.mp3", "content://ch/1", false, 60_000L)
-        ),
-        metadata = M4aMetadataConfig(title = title, author = "Author"),
-        coverPath = null,
-        deleteSourceMp3s = false
+        localeTag = "en-US",
+        runId = runId
     )
 
     @Test
-    fun audioLifecycle_tracksGeneratingPausedResumeAndSingleTerminalRecord() = runTest {
+    fun audioLifecycle_tracksGeneratingPausedResumeAccurateCountsAndSingleTerminalRecord() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val audioFlow = MutableStateFlow(ExportProgressState(isCompleted = true)) // Already terminal at startup -> ignored
-        val compileFlow = MutableStateFlow(M4bCompileProgressState())
         val epubFlow = MutableStateFlow<EditedBookExportUiState>(EditedBookExportUiState.Idle)
-        var currentConfig: ExportBatchConfig? = sampleAudioConfig()
+        var currentConfig: ExportBatchConfig? = sampleAudioConfig(runId = "run_alpha", chapterIndices = listOf(1, 6, 7, 8, 49))
 
         val observer = SessionExportObserver(
             scope = scope,
             audioStateFlow = audioFlow,
-            compileStateFlow = compileFlow,
             epubStateFlow = epubFlow,
-            audioConfigProvider = { currentConfig },
-            compileRequestProvider = { null }
+            audioConfigProvider = { currentConfig }
         )
         observer.start()
         observer.start() // Idempotent: second call must not register a duplicate collector.
@@ -79,12 +70,14 @@ class SessionExportObserverTest {
 
         // Start running
         audioFlow.value = ExportProgressState(
+            runId = "run_alpha",
             isRunning = true,
             currentChapterNumber = 1,
-            totalChapters = 4,
-            currentChapterTitle = "Chapter 1",
-            batchProgressPercent = 25,
-            outputFolderName = "Audiobooks"
+            totalChapters = 5,
+            requestedChaptersCount = 5,
+            currentChapterTitle = "Chapter 2",
+            batchProgressPercent = 20,
+            outputFolderName = "Book One"
         )
         runCurrent()
         val running = observer.activeTasks.value.single()
@@ -92,7 +85,7 @@ class SessionExportObserverTest {
         assertTrue(running.canPause)
         assertFalse(running.canResume)
         assertTrue(running.canCancel)
-        assertEquals(25, running.progressPercent)
+        assertEquals(20, running.progressPercent)
 
         // Pause
         audioFlow.value = audioFlow.value.copy(isPaused = true)
@@ -103,17 +96,43 @@ class SessionExportObserverTest {
         assertTrue(paused.canResume)
 
         // Resume + config overwritten externally before completion (observer keeps start snapshot)
-        currentConfig = sampleAudioConfig("Unrelated Later Book")
+        currentConfig = sampleAudioConfig("Unrelated Later Book", runId = "run_other")
         audioFlow.value = audioFlow.value.copy(isPaused = false, batchProgressPercent = 80)
         runCurrent()
         assertEquals(ActiveExportPhase.GENERATING, observer.activeTasks.value.single().phase)
 
-        // Finish + repeated terminal emissions must produce exactly one record
+        // Stale terminal callback from a mismatched runId must be ignored.
         audioFlow.value = ExportProgressState(
+            runId = "stale_run_id",
             isRunning = false,
             isCompleted = true,
-            exportedFilesCount = 4,
-            outputFolderName = "Audiobooks"
+            savedChaptersCount = 1,
+            requestedChaptersCount = 1,
+            outputFolderName = "Wrong Folder"
+        )
+        runCurrent()
+        assertTrue(SessionExportHistory.entries.value.isEmpty())
+        assertEquals(1, observer.activeTasks.value.size)
+
+        // Real completion with actual child folder URI & savedArtifactUris + repeated emission produces one record.
+        val artifacts = listOf(
+            "content://tree/doc/ch2.mp3",
+            "content://tree/doc/ch7.mp3",
+            "content://tree/doc/ch8.mp3",
+            "content://tree/doc/ch9.mp3",
+            "content://tree/doc/ch50.mp3"
+        )
+        audioFlow.value = ExportProgressState(
+            runId = "run_alpha",
+            isRunning = false,
+            isCompleted = true,
+            savedChaptersCount = 5,
+            requestedChaptersCount = 5,
+            exportedFilesCount = 5,
+            outputFolderName = "Book One",
+            outputFolderUri = "content://tree/doc/Book%20One",
+            isFolderDestination = true,
+            savedArtifactUris = artifacts
         )
         runCurrent()
         audioFlow.value = audioFlow.value.copy(batchProgressPercent = 100)
@@ -122,68 +141,24 @@ class SessionExportObserverTest {
         assertTrue(observer.activeTasks.value.isEmpty())
         val entries = SessionExportHistory.entries.value
         assertEquals(1, entries.size)
-        assertEquals("Book One", entries.single().name)
-        assertEquals(ExportOutcome.DONE, entries.single().outcome)
-        assertNull(entries.single().audiobookId)
-        assertNull(entries.single().fileName)
-        assertTrue(entries.single().isFolderDestination == true)
+        val rec = entries.single()
+        assertEquals("Book One", rec.name)
+        assertEquals(ExportOutcome.DONE, rec.outcome)
+        assertEquals("5 chapters saved", rec.detail)
+        assertEquals("content://tree/doc/Book%20One", rec.destinationUri)
+        assertEquals(artifacts, rec.savedArtifactUris)
+        assertNull(rec.audiobookId)
+        assertNull(rec.fileName)
+        assertTrue(rec.isFolderDestination == true)
     }
 
     @Test
-    fun compileLifecycle_neverAdvertisesPause_andSeparatesTwoConsecutiveIdenticalRuns() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val scope = TestScope(dispatcher)
-        val audioFlow = MutableStateFlow(ExportProgressState())
-        val compileFlow = MutableStateFlow(M4bCompileProgressState())
-        val epubFlow = MutableStateFlow<EditedBookExportUiState>(EditedBookExportUiState.Idle)
-        val req = sampleCompileRequest("Same Title")
-
-        val observer = SessionExportObserver(
-            scope = scope,
-            audioStateFlow = audioFlow,
-            compileStateFlow = compileFlow,
-            epubStateFlow = epubFlow,
-            audioConfigProvider = { null },
-            compileRequestProvider = { req }
-        )
-        observer.start()
-        runCurrent()
-
-        // Run 1: cancelled
-        compileFlow.value = M4bCompileProgressState(isRunning = true, progressPercent = 30, statusText = "Muxing")
-        runCurrent()
-        val active1 = observer.activeTasks.value.single()
-        assertEquals(ActiveExportPhase.BUILDING, active1.phase)
-        assertFalse(active1.canPause)
-        assertFalse(active1.canResume)
-        assertTrue(active1.canCancel)
-
-        compileFlow.value = M4bCompileProgressState(isRunning = false, isCancelled = true, errorMessage = "Cancelled")
-        runCurrent()
-
-        // Run 2: completed with exact same request & title
-        compileFlow.value = M4bCompileProgressState(isRunning = true, progressPercent = 10, statusText = "Starting")
-        runCurrent()
-        val active2 = observer.activeTasks.value.single()
-        assertNotEquals(active1.runId, active2.runId)
-
-        compileFlow.value = M4bCompileProgressState(
-            isRunning = false,
-            isCompleted = true,
-            createdAudiobookId = 88L,
-            createdFileName = "Same Title.m4b"
-        )
-        runCurrent()
-
-        assertTrue(observer.activeTasks.value.isEmpty())
-        val entries = SessionExportHistory.entries.value
-        assertEquals(2, entries.size)
-        assertEquals(ExportOutcome.DONE, entries[0].outcome)
-        assertEquals(88L, entries[0].audiobookId)
-        assertEquals("Same Title.m4b", entries[0].fileName)
-        assertNull(entries[0].onRetry)
-        assertEquals(ExportOutcome.CANCELLED, entries[1].outcome)
-        assertTrue(entries[1].onRetry != null)
+    fun formatSavedChaptersDetail_handlesNonContiguousPartialAndFullCounts() {
+        assertEquals("5 chapters saved", formatSavedChaptersDetail(5, 5))
+        assertEquals("2 of 5 chapters saved", formatSavedChaptersDetail(2, 5))
+        assertEquals("1 chapter saved", formatSavedChaptersDetail(1, 1))
+        assertEquals("0 of 3 chapters saved", formatSavedChaptersDetail(0, 3))
+        assertEquals("0 chapters saved", formatSavedChaptersDetail(0, 0))
     }
 
     @Test
@@ -191,13 +166,11 @@ class SessionExportObserverTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val audioFlow = MutableStateFlow(ExportProgressState())
-        val compileFlow = MutableStateFlow(M4bCompileProgressState())
         val epubFlow = MutableStateFlow<EditedBookExportUiState>(EditedBookExportUiState.Idle)
 
         val observer = SessionExportObserver(
             scope = scope,
             audioStateFlow = audioFlow,
-            compileStateFlow = compileFlow,
             epubStateFlow = epubFlow
         )
         observer.start()

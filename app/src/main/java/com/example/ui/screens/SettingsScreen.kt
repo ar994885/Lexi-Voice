@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -88,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -195,8 +197,9 @@ fun SettingsScreen(
     )
 
     val appUiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(initialValue = AppUiDensity.COMPACT)
+    val showBookCoverInTtsNotification by prefsRepo.showBookCoverInTtsNotification.collectAsStateWithLifecycle(initialValue = true)
 
-    var settingsQuery by remember { mutableStateOf("") }
+    var settingsQuery by rememberSaveable { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
     var showTtsSheet by remember { mutableStateOf(false) }
     var showAboutNotice by remember { mutableStateOf(false) }
@@ -269,10 +272,13 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val ok = app.backupSyncRepository.exportToUri(uri)
-                snackbarHostState.showSnackbar(
-                    if (ok) "Exported rules, bookmarks & highlights (.json)"
-                    else "Failed to export backup file"
+                app.backupSyncRepository.exportToUriChecked(uri).fold(
+                    onSuccess = {
+                        snackbarHostState.showSnackbar("Exported rules, bookmarks & highlights (.json)")
+                    },
+                    onFailure = { err ->
+                        snackbarHostState.showSnackbar(err.message ?: "Failed to export backup file")
+                    }
                 )
             }
         }
@@ -340,7 +346,8 @@ fun SettingsScreen(
             hasRow(SettingsRowId.PRONUNCIATION_RULES)
         val show_engines = hasRow(SettingsRowId.SPEECH_ENGINES)
         val show_playback = hasRow(SettingsRowId.REWIND_SECONDS) ||
-            hasRow(SettingsRowId.FORWARD_SECONDS)
+            hasRow(SettingsRowId.FORWARD_SECONDS) ||
+            hasRow(SettingsRowId.TTS_NOTIFICATION_COVER)
         val show_appearance = hasRow(SettingsRowId.UI_DENSITY) ||
             hasRow(SettingsRowId.APP_THEME) ||
             hasRow(SettingsRowId.FLOATING_PLAYER)
@@ -467,7 +474,8 @@ fun SettingsScreen(
                                             text = if (isDisabled) "Off — will not narrate" else engine.packageName,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     androidx.compose.material3.Switch(
@@ -684,7 +692,7 @@ fun SettingsScreen(
             item {
                 SettingsGroupHeader(
                     title = "Playback",
-                    explanation = "How far the skip buttons jump in the audiobook player.",
+                    explanation = "Skip distances for audiobooks and TTS playback notifications.",
                     testTag = "settings_group_playback"
                 )
             }
@@ -723,6 +731,51 @@ fun SettingsScreen(
                                     }
                                 }
                             )
+                        }
+                        if (hasRow(SettingsRowId.TTS_NOTIFICATION_COVER)) {
+                            if (hasRow(SettingsRowId.REWIND_SECONDS) || hasRow(SettingsRowId.FORWARD_SECONDS)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                            Text(
+                                text = "Notifications",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        scope.launch {
+                                            prefsRepo.setShowBookCoverInTtsNotification(!showBookCoverInTtsNotification)
+                                        }
+                                    }
+                                    .testTag("settings_tts_notification_cover"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Show book cover in TTS notification",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Display the active book's cover on the playback notification and lock screen.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = showBookCoverInTtsNotification,
+                                    onCheckedChange = { checked ->
+                                        scope.launch {
+                                            prefsRepo.setShowBookCoverInTtsNotification(checked)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("settings_tts_notification_cover_switch")
+                                )
+                            }
                         }
                     }
                 }
@@ -1092,7 +1145,7 @@ fun SettingsScreen(
                     SettingsPermissionCard(
                         title = "Keep running in the background",
                         subtitle = if (isIgnoringBatteryOptimizations) {
-                            "Unrestricted — TTS playback and batch MP3/M4B export stay alive in background"
+                            "Unrestricted — TTS playback and batch MP3 export stay alive in background"
                         } else {
                             "Recommended: allow unrestricted background use so screen-off TTS & exports don't pause"
                         },

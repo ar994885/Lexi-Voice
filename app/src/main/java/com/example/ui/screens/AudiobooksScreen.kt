@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Headphones
@@ -69,9 +68,6 @@ import com.example.audiobook.M4bPlayerStateHolder
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
 import com.example.data.repo.AudiobookRepository
-import com.example.export.M4bCompileProgressState
-import com.example.export.M4bCompileService
-import com.example.export.M4bCompileStateHolder
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.FloatingOverlayState
 import com.example.overlay.UnifiedOverlaySource
@@ -104,8 +100,8 @@ private enum class ListenSort(val label: String) {
  *
  * Two sections (audiobooks, folder audiobooks), a Continue listening card when something
  * has been played, and Quick Listen at the bottom. Every action the old screen offered is
- * still here: import .M4B (app bar + FAB), find audiobooks on device (overflow), open,
- * remove, the read-along badge and the compile-to-M4B shortcut on folder rows.
+ * still here: import audiobook/audio file (app bar + empty state), find audiobooks on device
+ * (overflow), open, remove, and the read-along badge.
  *
  * Sorting is client-side over the list the repository already returns; no query changes.
  */
@@ -126,10 +122,7 @@ fun AudiobooksScreen(
     val folderImport by viewModel.folderImport.collectAsStateWithLifecycle()
     val activePlayback by M4bPlayerStateHolder.state.collectAsStateWithLifecycle()
     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
-    val compileState by M4bCompileStateHolder.state.collectAsStateWithLifecycle()
-    val savedFolders by app.preferencesRepository.savedExportFolders.collectAsStateWithLifecycle(emptyList())
 
-    var compileDialogSeed by remember { mutableStateOf<CompileDialogSeed?>(null) }
     // A second volume of the book that is already playing: opening it moves the reading
     // position, so the user is told what will happen before it happens.
     var pendingVolumeSwitch by remember { mutableStateOf<PendingVolumeSwitch?>(null) }
@@ -209,7 +202,7 @@ fun AudiobooksScreen(
                 onClick = { openM4bLauncher.launch(arrayOf("audio/*", "application/octet-stream", "*/*")) },
                 modifier = Modifier.testTag("import_m4b_button")
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Import an .M4B file")
+                Icon(Icons.Default.Add, contentDescription = "Import audiobook/audio file")
             }
             IconButton(
                 onClick = { overflowOpen = true },
@@ -292,15 +285,6 @@ fun AudiobooksScreen(
                     state = state,
                     onDismiss = { viewModel.dismissFolderImport() },
                     onChoose = { candidate -> viewModel.chooseEpubForFolderImport(candidate) },
-                    onOpenPlayer = onOpenPlayer
-                )
-            }
-
-            if (compileState.isRunning || compileState.isCompleted ||
-                compileState.isCancelled || compileState.errorMessage != null
-            ) {
-                CompileStatusStrip(
-                    state = compileState,
                     onOpenPlayer = onOpenPlayer
                 )
             }
@@ -393,7 +377,6 @@ fun AudiobooksScreen(
                                 audiobook = book,
                                 linkedBookId = bookIdFor(book),
                                 onClick = { openAudiobook(book.id) },
-                                onCompileToM4b = null,
                                 onOpenBookDetails = onOpenBookDetails,
                                 onDelete = { viewModel.deleteAudiobook(book.id) }
                             )
@@ -428,7 +411,6 @@ fun AudiobooksScreen(
                                 audiobook = book,
                                 linkedBookId = bookIdFor(book),
                                 onClick = { openAudiobook(book.id) },
-                                onCompileToM4b = { compileDialogSeed = seedFromAudiobookEntity(book) },
                                 onOpenBookDetails = onOpenBookDetails,
                                 onDelete = { viewModel.deleteAudiobook(book.id) }
                             )
@@ -442,18 +424,6 @@ fun AudiobooksScreen(
                 }
             }
         }
-    }
-
-    compileDialogSeed?.let { seed ->
-        CompileMp3sToM4bDialog(
-            seed = seed,
-            savedExportFolders = savedFolders.map { it.uri to it.displayName },
-            onDismiss = { compileDialogSeed = null },
-            onConfirmCompile = { request ->
-                compileDialogSeed = null
-                M4bCompileService.startCompile(context, request)
-            }
-        )
     }
 }
 
@@ -533,8 +503,7 @@ private fun ContinueListeningCard(
 
 /**
  * One audiobook row: cover, title, author, "12h 40m · 41%", the Read-along and Generated
- * badges, and a per-row overflow. The compile shortcut stays a chip on folder rows —
- * it is the one action a folder audiobook needs that a single file does not.
+ * badges, and a per-row overflow.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -542,7 +511,6 @@ private fun AudiobookRow(
     audiobook: AudiobookEntity,
     linkedBookId: Long?,
     onClick: () -> Unit,
-    onCompileToM4b: (() -> Unit)?,
     onOpenBookDetails: (Long) -> Unit,
     onDelete: () -> Unit
 ) {
@@ -647,20 +615,6 @@ private fun AudiobookRow(
                             label = { Text("Generated", style = MaterialTheme.typography.labelSmall) }
                         )
                     }
-                    if (onCompileToM4b != null) {
-                        AssistChip(
-                            onClick = onCompileToM4b,
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Build,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            label = { Text("Build audiobook", style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("compile_mp3_folder_m4b_${audiobook.id}")
-                        )
-                    }
                 }
             }
             Box {
@@ -686,16 +640,6 @@ private fun AudiobookRow(
                             modifier = Modifier.testTag("audiobook_open_book_${audiobook.id}")
                         )
                     }
-                    if (onCompileToM4b != null) {
-                        DropdownMenuItem(
-                            text = { Text("Build audiobook") },
-                            leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onCompileToM4b()
-                            }
-                        )
-                    }
                     DropdownMenuItem(
                         text = { Text("Remove from list") },
                         leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
@@ -706,74 +650,6 @@ private fun AudiobookRow(
                         modifier = Modifier.testTag("audiobook_remove_${audiobook.id}")
                     )
                 }
-            }
-        }
-    }
-}
-
-/** The compile progress strip. Cancellable, like S14's card. */
-@Composable
-private fun CompileStatusStrip(
-    state: M4bCompileProgressState,
-    onOpenPlayer: (Long) -> Unit
-) {
-    val context = LocalContext.current
-    Surface(
-        color = when {
-            state.isCancelled -> MaterialTheme.colorScheme.surfaceVariant
-            state.errorMessage != null -> MaterialTheme.colorScheme.errorContainer
-            state.isCompleted -> MaterialTheme.colorScheme.secondaryContainer
-            else -> MaterialTheme.colorScheme.surfaceVariant
-        },
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .testTag("listen_compile_status_strip")
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (state.isCompleted) Icons.Default.CheckCircle else Icons.Default.Build,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = when {
-                        state.isCancelled -> "Build cancelled"
-                        else -> state.errorMessage ?: state.statusText
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f)
-                )
-                if (state.isCompleted && state.createdAudiobookId > 0L) {
-                    TextButton(
-                        onClick = {
-                            val id = state.createdAudiobookId
-                            M4bCompileStateHolder.reset()
-                            onOpenPlayer(id)
-                        }
-                    ) {
-                        Text("Open M4B")
-                    }
-                } else if (state.isRunning) {
-                    TextButton(onClick = { M4bCompileService.cancelCompile(context) }) {
-                        Text("Cancel build")
-                    }
-                } else {
-                    TextButton(onClick = { M4bCompileStateHolder.reset() }) {
-                        Text("Dismiss")
-                    }
-                }
-            }
-            if (state.isRunning) {
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
     }
@@ -873,7 +749,7 @@ private fun ListenEmptyState(
             }
             Spacer(Modifier.height(10.dp))
             TextButton(onClick = onImport, modifier = Modifier.testTag("listen_empty_import")) {
-                Text("Import an .M4B file")
+                Text("Import audiobook/audio file")
             }
             Spacer(Modifier.height(20.dp))
             QuickListenRow(

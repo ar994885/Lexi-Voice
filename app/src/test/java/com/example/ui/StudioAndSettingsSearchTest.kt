@@ -182,7 +182,11 @@ class StudioAndSettingsSearchTest {
     @Test
     fun filterSettingsRows_playbackGroupFallbackMatchesChildren() {
         assertEquals(
-            setOf(SettingsRowId.REWIND_SECONDS, SettingsRowId.FORWARD_SECONDS),
+            setOf(
+                SettingsRowId.REWIND_SECONDS,
+                SettingsRowId.FORWARD_SECONDS,
+                SettingsRowId.TTS_NOTIFICATION_COVER
+            ),
             filterSettingsRows("playback", proCapsWithFolders)
         )
     }

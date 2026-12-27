@@ -74,8 +74,10 @@ internal fun rememberReaderUtilityActions(
             scope.launch{
                 try{
                     awaitSaves()
-                    val ok=repository.exportToUri(uri,includeReaderOptions=true)
-                    Toast.makeText(context,if(ok)"Reading backup exported" else "Could not export backup",Toast.LENGTH_LONG).show()
+                    repository.exportToUriChecked(uri,includeReaderOptions=true).fold(
+                        onSuccess={Toast.makeText(context,"Reading backup exported",Toast.LENGTH_LONG).show()},
+                        onFailure={err->Toast.makeText(context,err.message?:"Could not export backup",Toast.LENGTH_LONG).show()}
+                    )
                 }finally{state.backupBusy=false}
             }
         }

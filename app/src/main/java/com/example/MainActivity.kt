@@ -98,7 +98,6 @@ import com.example.ui.screens.AudiobooksScreen
 import com.example.ui.screens.BookScreen
 import com.example.ui.screens.FoldersAndPermissionsScreen
 import com.example.ui.screens.LibraryScreen
-import com.example.ui.screens.M4bBuilderScreen
 import com.example.ui.screens.M4bPlayerScreen
 import com.example.ui.screens.RecentExportsScreen
 import com.example.ui.screens.PasteAndSpeakScreen
@@ -238,6 +237,7 @@ private fun selectedTabFor(route: String?): String? = when (route) {
 
 class MainActivity : ComponentActivity() {
     private val deepLinkFlow = MutableStateFlow<OverlayDeepLinkRequest?>(null)
+    private val openRecentExportsFlow = MutableStateFlow(false)
     private var volumeKeyHandler: ((Int) -> Boolean)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -245,6 +245,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         TtsPlaybackService.sendAction(this, TtsPlaybackService.ACTION_INIT_ENGINES)
         handleOverlayIntent(intent)
+        if (intent?.getBooleanExtra(com.example.export.AudioExportService.EXTRA_OPEN_RECENT_EXPORTS, false) == true) {
+            openRecentExportsFlow.value = true
+        }
 
         setContent {
             // The app's colour scheme: the phone's own dark mode unless the user chose one
@@ -266,6 +269,8 @@ class MainActivity : ComponentActivity() {
                 LexiVoiceAppRoot(
                     deepLinkFlow = deepLinkFlow,
                     onConsumeDeepLink = { deepLinkFlow.value = null },
+                    openRecentExportsFlow = openRecentExportsFlow,
+                    onConsumeOpenRecentExports = { openRecentExportsFlow.value = false },
                     onRegisterVolumeKeyHandler = { handler -> volumeKeyHandler = handler }
                 )
             }
@@ -294,6 +299,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleOverlayIntent(intent)
+        if (intent.getBooleanExtra(com.example.export.AudioExportService.EXTRA_OPEN_RECENT_EXPORTS, false)) {
+            openRecentExportsFlow.value = true
+        }
     }
 
     private fun handleOverlayIntent(intent: Intent?) {
@@ -315,6 +323,8 @@ class MainActivity : ComponentActivity() {
 private fun LexiVoiceAppRoot(
     deepLinkFlow: MutableStateFlow<OverlayDeepLinkRequest?>,
     onConsumeDeepLink: () -> Unit,
+    openRecentExportsFlow: MutableStateFlow<Boolean>,
+    onConsumeOpenRecentExports: () -> Unit,
     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit
 ) {
     val context = LocalContext.current
@@ -325,7 +335,17 @@ private fun LexiVoiceAppRoot(
     val audiobooksViewModel: AudiobooksViewModel = viewModel()
     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
     val pendingDeepLink by deepLinkFlow.collectAsStateWithLifecycle()
+    val pendingOpenRecent by openRecentExportsFlow.collectAsStateWithLifecycle()
     var forceReadAlongTrigger by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(pendingOpenRecent) {
+        if (pendingOpenRecent) {
+            onConsumeOpenRecentExports()
+            navController.navigate(Routes.RECENT_EXPORTS) {
+                launchSingleTop = true
+            }
+        }
+    }
 
     // Phase 1 keeps the old hamburger on every existing screen alive by pointing it at a
     // small sheet, because the drawer is gone and Quick Listen and Book folders have no
@@ -592,7 +612,6 @@ private fun LexiVoiceAppRoot(
                                     launchSingleTop = true
                                 }
                             },
-                            onBuildFromAudio = { navigateTopLevel(Routes.M4B_BUILDER) },
                             onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
                             onOpenRecentExports = {
                                 navController.navigate(Routes.RECENT_EXPORTS) {
@@ -604,6 +623,11 @@ private fun LexiVoiceAppRoot(
                             },
                             onOpenPronunciationRules = {
                                 navController.navigate(Routes.pronunciationRulesRoute()) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onExportEditedBook = { bookId ->
+                                navController.navigate(Routes.exportEpubRoute(bookId)) {
                                     launchSingleTop = true
                                 }
                             }
@@ -627,21 +651,10 @@ private fun LexiVoiceAppRoot(
                 }
 
                 composable(Routes.M4B_BUILDER) {
-                    M4bBuilderScreen(
-                        viewModel = audiobooksViewModel,
-                        // S14 walks back through its own steps first; once on step 1 the
-                        // back arrow leaves the flow. popBackStack returns false when the
-                        // builder was opened as the start of the stack, so fall back to
-                        // Studio rather than leaving the user on a dead arrow.
-                        onBack = {
-                            if (!navController.popBackStack()) {
-                                navigateTopLevel(Routes.STUDIO)
-                            }
-                        },
-                        onOpenPlayer = { audiobookId ->
-                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
-                        }
-                    )
+                    // Legacy route retired along with M4B creation; bounce gracefully to Studio.
+                    LaunchedEffect(Unit) {
+                        navigateTopLevel(Routes.STUDIO)
+                    }
                 }
 
                 composable(Routes.PASTE_SPEAK) {

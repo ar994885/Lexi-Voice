@@ -82,13 +82,12 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
 
     /**
      * Single process-lifetime observer for active and terminal export states across
-     * audio export, M4B compilation, and edited EPUB export.
+     * MP3 audio export and edited EPUB export.
      */
     val sessionExportObserver: com.example.export.SessionExportObserver by lazy {
         com.example.export.SessionExportObserver(
             scope = appScope,
             audioStateFlow = com.example.export.ExportStateHolder.state,
-            compileStateFlow = com.example.export.M4bCompileStateHolder.state,
             epubStateFlow = editedBookExportCoordinator.state
         )
     }
@@ -180,6 +179,20 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         super.onCreate()
         createNotificationChannels()
         FloatingOverlayController.attachPreferences(preferencesRepository)
+        runCatching {
+            val store = com.example.export.ExportRunStore.getInstance(this)
+            val reconciled = store.reconcileInterruptedRunsOnStartup()
+            val pendingIds = store.journalEntries.value.map { it.txId }.toSet()
+            com.example.export.SessionExportHistory.hydrateFromLedgers(reconciled)
+            if (pendingIds.isNotEmpty()) appScope.launch {
+                val recovered = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    store.reconcileStartupTransactions(com.example.export.AndroidSafFolderGateway(this@LexiVoiceApplication), pendingIds)
+                }
+                recovered.filterNot { it.isActive }.forEach {
+                    com.example.export.SessionExportHistory.attachRunLedger(it.runId, it)
+                }
+            }
+        }
         sessionExportObserver.start()
         runCatching {
             FolderSyncWorker.schedulePeriodic(this)
@@ -226,7 +239,7 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
                 getString(R.string.notification_channel_export),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Real-time dual progress notifications for MP3 and M4B audiobook export"
+                description = "Real-time progress notifications for MP3 audiobook export"
                 setShowBadge(false)
             }
 

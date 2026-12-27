@@ -54,13 +54,17 @@ import com.example.LexiVoiceApplication
 import com.example.export.ActiveExportPhase
 import com.example.export.ActiveExportTask
 import com.example.export.AudioExportService
+import com.example.export.ExportDestinationOpener
 import com.example.export.ExportKind
+import com.example.export.ExportLedgerDetailsPanel
 import com.example.export.ExportOutcome
 import com.example.export.ExportRecord
-import com.example.export.M4bCompileService
+import com.example.export.ExportStateHolder
+import com.example.export.OpenDestinationResult
 import com.example.export.SessionExportHistory
 import com.example.export.isTreeOnlyExportUri
 import com.example.export.mimeTypeForExportRecord
+import com.example.export.rememberExportRetryCoordinator
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSectionHeader
@@ -73,8 +77,9 @@ import com.example.ui.components.LexiSectionHeader
  * work is never evicted.
  *
  * Actions are strictly evidence-gated: Play requires a registered `audiobookId`, Share
- * and Delete require a single output file (never a folder tree), folder links say
- * "Open selected folder", and retry buttons say "Retry export" / "Retry build".
+ * and Delete require a single output file (never a folder tree), folder links use the
+ * actual recorded child folder URI via [ExportDestinationOpener], and retry says "Retry export".
+ * Historical M4B rows remain openable/playable if present, with no compile or retry build.
  */
 @Composable
 fun RecentExportsScreen(
@@ -104,7 +109,7 @@ fun RecentExportsScreen(
         ) {
             item {
                 Text(
-                    text = "This session. LexiVoice does not keep a record of exports after it closes.",
+                    text = "Recent exports. Up to 10 MP3 export ledgers persist across app restarts so incomplete runs can be retried.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("recent_exports_session_note")
@@ -126,7 +131,7 @@ fun RecentExportsScreen(
                         onCancel = {
                             when (task.kind) {
                                 ExportKind.AUDIOBOOK -> AudioExportService.cancelExport(context)
-                                ExportKind.BUILT_AUDIOBOOK -> M4bCompileService.cancelCompile(context)
+                                ExportKind.BUILT_AUDIOBOOK,
                                 ExportKind.EDITED_BOOK -> Unit
                             }
                         },
@@ -154,7 +159,7 @@ fun RecentExportsScreen(
             if (activeTasks.isNotEmpty() || entries.isNotEmpty()) {
                 item {
                     LexiSectionHeader(
-                        title = "Finished this session (${entries.size})",
+                        title = "Recent history (${entries.size})",
                         modifier = Modifier.testTag("recent_exports_history_header")
                     )
                 }
@@ -164,7 +169,7 @@ fun RecentExportsScreen(
                 item {
                     LexiCard {
                         Text(
-                            text = "Nothing exported yet this session. Create an audiobook, export an edited book or build one from audio files and it appears here.",
+                            text = "Nothing exported yet this session. Create an audiobook or export an edited book and it appears here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("recent_exports_empty")
@@ -401,6 +406,14 @@ fun ExportRecordCard(
     val isFolder = destinationUri?.let { record.isFolderDestination ?: isTreeOnlyExportUri(it) } == true
     val isSingleFile = destinationUri != null && !isFolder
     val isContentUri = destinationUri?.startsWith("content://") == true
+    val exportState by ExportStateHolder.state.collectAsStateWithLifecycle()
+    var openError by remember(record.id) { mutableStateOf<String?>(null) }
+    var showArtifactsDialog by remember(record.id) { mutableStateOf(false) }
+    val retryCoordinator = rememberExportRetryCoordinator(
+        onLaunchConfig = { config -> AudioExportService.startExport(context, config) },
+        onRetryError = { err -> openError = err }
+    )
+    val ledger = record.runLedger
 
     LexiCard(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -423,7 +436,7 @@ fun ExportRecordCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 val subtitle = buildList {
-                    if (record.detail.isNotBlank()) add(record.detail)
+                    if (ledger == null && record.detail.isNotBlank()) add(record.detail)
                     if (record.destinationLabel.isNotBlank()) add(record.destinationLabel)
                     add(formatRelativeTime(record.timestampMs))
                 }.joinToString(" · ")
@@ -449,7 +462,16 @@ fun ExportRecordCard(
             )
         }
 
-        if (record.outcome != ExportOutcome.DONE && record.errorMessage != null) {
+        if (ledger != null) {
+            Spacer(Modifier.height(6.dp))
+            ExportLedgerDetailsPanel(
+                ledger = ledger,
+                isBusy = exportState.isRunning,
+                onRetryMode = { mode -> retryCoordinator.requestRetry(ledger, mode) },
+                showHeadline = true,
+                compactActions = true
+            )
+        } else if (record.outcome != ExportOutcome.DONE && record.errorMessage != null) {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = record.errorMessage,
@@ -462,6 +484,16 @@ fun ExportRecordCard(
             )
         }
 
+        if (openError != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = openError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("export_row_open_error")
+            )
+        }
+
         Spacer(Modifier.height(2.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -469,12 +501,31 @@ fun ExportRecordCard(
         ) {
             if (destinationUri != null) {
                 TextButton(
-                    onClick = { openDestination(context, record) },
+                    onClick = {
+                        when (val result = ExportDestinationOpener.openRecord(context, record)) {
+                            OpenDestinationResult.Opened -> openError = null
+                            is OpenDestinationResult.Failed -> openError = result.message
+                        }
+                    },
                     modifier = Modifier.testTag("export_row_open_folder")
                 ) {
                     Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (isFolder) "Open selected folder" else "Open")
+                    Text(
+                        when {
+                            isFolder && ExportDestinationOpener.isLikelyProviderRootOnly(destinationUri) -> "Browse export location"
+                            isFolder -> "Open folder"
+                            else -> "Open"
+                        }
+                    )
+                }
+            }
+            if (record.savedArtifactUris.isNotEmpty()) {
+                TextButton(
+                    onClick = { showArtifactsDialog = true },
+                    modifier = Modifier.testTag("export_row_files")
+                ) {
+                    Text("Saved files (${record.savedArtifactUris.size})")
                 }
             }
             val audiobookId = record.audiobookId
@@ -489,10 +540,10 @@ fun ExportRecordCard(
                 }
             }
             val retry = record.onRetry
-            if (retry != null) {
+            if (ledger == null && retry != null && record.kind != ExportKind.BUILT_AUDIOBOOK) {
                 val retryLabel = when (record.kind) {
                     ExportKind.AUDIOBOOK -> "Retry export"
-                    ExportKind.BUILT_AUDIOBOOK -> "Retry build"
+                    ExportKind.BUILT_AUDIOBOOK -> "Retry"
                     ExportKind.EDITED_BOOK -> "Try again"
                 }
                 TextButton(
@@ -535,6 +586,46 @@ fun ExportRecordCard(
             }
         }
     }
+
+    if (showArtifactsDialog) {
+        AlertDialog(
+            onDismissRequest = { showArtifactsDialog = false },
+            title = { Text("Saved files") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (record.destinationLabel.isNotBlank()) {
+                        Text(
+                            text = record.destinationLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    record.savedArtifactUris.forEach { fileUri ->
+                        val label = com.example.export.labelForExportUri(fileUri)
+                        TextButton(
+                            onClick = {
+                                when (val result = ExportDestinationOpener.openSingleFile(context, fileUri, "audio/mpeg")) {
+                                    OpenDestinationResult.Opened -> openError = null
+                                    is OpenDestinationResult.Failed -> openError = result.message
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = label,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showArtifactsDialog = false }) { Text("Close") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -554,15 +645,7 @@ private fun OutcomeChip(outcome: ExportOutcome) {
     )
 }
 
-private fun openDestination(context: Context, record: ExportRecord) {
-    val uriString = record.destinationUri ?: return
-    val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, mimeTypeForExportRecord(record))
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    runCatching { context.startActivity(intent) }
-}
+
 
 private fun shareFile(context: Context, record: ExportRecord) {
     val uriString = record.destinationUri ?: return

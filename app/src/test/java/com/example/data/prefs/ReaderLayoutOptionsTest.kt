@@ -76,8 +76,10 @@ class ReaderLayoutOptionsTest {
         assertTrue(flowCss.contains("body blockquote p"))
         assertTrue(flowCss.contains("body h1"))
 
+        // Paged mode Condense is universally handled by paged-engine.js (inverse layout width + scaleX),
+        // so CSS must not emit font-stretch or per-block scaleX (avoids double scaling).
         val pagedCss=buildThemeInjectionScript(settings.copy(readingMode = ReaderMode.PAGED),true)
-        assertTrue(pagedCss.contains("font-stretch:85% !important;"))
+        assertFalse(pagedCss.contains("font-stretch:"))
         assertFalse(pagedCss.contains("transform:scaleX("))
         assertFalse(pagedCss.contains("width:calc(100% /"))
 
@@ -85,5 +87,105 @@ class ReaderLayoutOptionsTest {
         assertFalse(publisherCss.contains("font-size: 30px"))
         assertFalse(publisherCss.contains("font-stretch:"))
         assertFalse(publisherCss.contains("scaleX("))
+
+        // R4: Explicit single-property override (Condense only) with EPUB default base ON leaves font-size dormant
+        val singleCondenseOverride = buildThemeInjectionScript(
+            settings.copy(
+                readingMode = ReaderMode.SCROLL,
+                usePublisherStyling = true,
+                fontFamily = ReaderFontFamily.SERIF,
+                typography = settings.typography.copy(
+                    publisherTypography = true,
+                    originalOverrides = setOf(TypographyOverrideField.CONDENSE)
+                )
+            ),
+            forceScrollMode = true
+        )
+        assertTrue(singleCondenseOverride.contains("font-stretch:85%"))
+        assertFalse(singleCondenseOverride.contains("font-size: 30px"))
+        assertFalse(singleCondenseOverride.contains("LexiLiterata"))
+
+        // R4: Story font with publisher styling ON scopes to prose and does not blast h1..h6
+        val storyFontOnly = buildThemeInjectionScript(
+            ReaderSettings(
+                usePublisherStyling = true,
+                fontFamily = ReaderFontFamily.SANS_SERIF,
+                typography = ReaderTypographySettings(
+                    publisherTypography = true,
+                    originalOverrides = setOf(TypographyOverrideField.STORY_FONT)
+                )
+            ),
+            forceScrollMode = true
+        )
+        assertTrue(storyFontOnly.contains("LexiSans"))
+        assertFalse(storyFontOnly.contains("body h1, body h2"))
+    }
+
+    @Test fun pagedCondenseDetectsOpenTypeWidthAxisAndDisablesStaticFonts() {
+        assertFalse(ReaderFontFiles.hasWidthAxis(byteArrayOf(0, 1, 2, 3)))
+        assertFalse(ReaderFontFiles.hasWidthAxis(syntheticSfnt(includeFvar = false, axisTag = "wdth")))
+        assertFalse(ReaderFontFiles.hasWidthAxis(syntheticSfnt(includeFvar = true, axisTag = "wght")))
+        assertTrue(ReaderFontFiles.hasWidthAxis(syntheticSfnt(includeFvar = true, axisTag = "wdth")))
+
+        val dir = createTempDir("font_axes_test")
+        try {
+            java.io.File(dir, "Static.ttf").writeBytes(syntheticSfnt(includeFvar = true, axisTag = "wght"))
+            java.io.File(dir, "VariableWidth.ttf").writeBytes(syntheticSfnt(includeFvar = true, axisTag = "wdth"))
+            java.io.File(dir, "Compressed.woff2").writeBytes(byteArrayOf('w'.code.toByte(), 'O'.code.toByte(), 'F'.code.toByte(), '2'.code.toByte()) + ByteArray(64))
+
+            assertEquals(
+                ReaderFontFiles.PagedCondenseSupport.UNSUPPORTED_STATIC,
+                ReaderFontFiles.pagedCondenseSupport(dir, ReaderSettings(fontFamily = ReaderFontFamily.SERIF))
+            )
+            assertEquals(
+                ReaderFontFiles.PagedCondenseSupport.UNSUPPORTED_STATIC,
+                ReaderFontFiles.pagedCondenseSupport(dir, ReaderSettings(fontFamily = ReaderFontFamily.ORIGINAL, usePublisherStyling = false))
+            )
+            assertEquals(
+                ReaderFontFiles.PagedCondenseSupport.UNKNOWN_EXTERNAL,
+                ReaderFontFiles.pagedCondenseSupport(dir, ReaderSettings(fontFamily = ReaderFontFamily.ORIGINAL, usePublisherStyling = true))
+            )
+            assertEquals(
+                ReaderFontFiles.PagedCondenseSupport.UNSUPPORTED_STATIC,
+                ReaderFontFiles.pagedCondenseSupport(dir, ReaderSettings(fontFamily = ReaderFontFamily.CUSTOM, customFontName = "Static"))
+            )
+            assertEquals(
+                ReaderFontFiles.PagedCondenseSupport.SUPPORTED,
+                ReaderFontFiles.pagedCondenseSupport(dir, ReaderSettings(fontFamily = ReaderFontFamily.CUSTOM, customFontName = "VariableWidth"))
+            )
+            assertEquals(
+                ReaderFontFiles.PagedCondenseSupport.UNKNOWN_EXTERNAL,
+                ReaderFontFiles.pagedCondenseSupport(dir, ReaderSettings(fontFamily = ReaderFontFamily.CUSTOM, customFontName = "Compressed"))
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun syntheticSfnt(includeFvar: Boolean, axisTag: String): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        fun u16(v: Int) { out.write((v shr 8) and 0xFF); out.write(v and 0xFF) }
+        fun u32(v: Int) { out.write((v shr 24) and 0xFF); out.write((v shr 16) and 0xFF); out.write((v shr 8) and 0xFF); out.write(v and 0xFF) }
+        u32(0x00010000) // TrueType SFNT
+        u16(1) // numTables
+        u16(16); u16(0); u16(0)
+        val tag = if (includeFvar) "fvar" else "head"
+        val tableOffset = 12 + 16
+        val tableLen = 16 + 20 // fvar header + 1 axis record
+        out.write(tag.toByteArray(Charsets.US_ASCII))
+        u32(0) // checksum
+        u32(tableOffset)
+        u32(tableLen)
+        // fvar header (16 bytes)
+        u16(1); u16(0) // major/minor
+        u16(16) // axesArrayOffset
+        u16(2) // reserved
+        u16(1) // axisCount
+        u16(20) // axisSize
+        u16(0); u16(0) // instanceCount/Size
+        // axis record (20 bytes)
+        out.write(axisTag.toByteArray(Charsets.US_ASCII))
+        repeat(16) { out.write(0) }
+        return out.toByteArray()
     }
 }

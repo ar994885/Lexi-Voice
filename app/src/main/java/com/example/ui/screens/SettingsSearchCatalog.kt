@@ -21,6 +21,7 @@ enum class SettingsRowId {
     PRONUNCIATION_RULES,
     REWIND_SECONDS,
     FORWARD_SECONDS,
+    TTS_NOTIFICATION_COVER,
     UI_DENSITY,
     APP_THEME,
     FLOATING_PLAYER,
@@ -112,6 +113,13 @@ val SETTINGS_SEARCH_CATALOG: List<SettingsRowDescriptor> = listOf(
         title = "Forward",
         description = "How far the forward skip button jumps ahead in the audiobook player",
         aliases = listOf("skip", "skip forward", "jump ahead", "seconds", "audiobook", "forward")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.TTS_NOTIFICATION_COVER,
+        group = SettingsGroupId.PLAYBACK,
+        title = "Show book cover in TTS notification",
+        description = "Display the active book's cover on the TTS notification and lock screen",
+        aliases = listOf("notification", "cover", "artwork", "lock screen", "tts", "media card", "album art")
     ),
     SettingsRowDescriptor(
         id = SettingsRowId.UI_DENSITY,

@@ -236,7 +236,10 @@ fun LibraryScreen(
             }
             viewModel.findImportDuplicate(uri) { existing ->
                 if (existing == null) {
-                    viewModel.importSingleEpub(uri) { bookId ->
+                    viewModel.importSingleEpub(
+                        uri = uri,
+                        onRejected = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                    ) { bookId ->
                         onOpenBook(bookId)
                     }
                 } else {
@@ -1101,7 +1104,7 @@ fun LibraryScreen(
                             if (linkedAudiobook != null) {
                                 "Open the audiobook for this book"
                             } else {
-                                "Turn this book into MP3 chapters or one M4B file"
+                                "Turn this book into MP3 chapters"
                             }
                         )
                     },
@@ -1274,7 +1277,10 @@ fun LibraryScreen(
                 TextButton(
                     onClick = {
                         pendingDuplicateUri = null
-                        viewModel.importSingleEpub(duplicateUri) { bookId -> onOpenBook(bookId) }
+                        viewModel.importSingleEpub(
+                            uri = duplicateUri,
+                            onRejected = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                        ) { bookId -> onOpenBook(bookId) }
                     },
                     modifier = Modifier.testTag("duplicate_import_add_anyway")
                 ) { Text("Add anyway") }

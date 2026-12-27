@@ -1,127 +1,396 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
+import android.util.Log
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
+
+private const val TAG = "LexiPageTurnSfx"
 
 /**
- * Generates a short, gentle paper-rustle PCM sample (band-passed noise with smooth fade envelope).
- * Deterministic and bounded so tests can verify duration, amplitude, and end tapering on the JVM.
+ * Generates a natural, gentle single-sheet paper-rustle PCM sample.
+ *
+ * Uses Paul Kellet pink-filtered noise shaped by a gentle sweeping bandpass and an
+ * asymmetric lift -> brush -> settle envelope so it sounds like physical paper turning
+ * on a phone speaker rather than a beep, click, or harsh white-noise burst.
+ * Deterministic and offline so tests can verify duration, envelope, and bounds on the JVM.
  */
 internal fun generatePageTurnNoisePcm(
-    sampleRate: Int = 22_050,
-    durationMs: Int = 85
+    sampleRate: Int = 24_000,
+    durationMs: Int = 210
 ): ShortArray {
     val safeRate = sampleRate.coerceIn(8_000, 48_000)
-    val safeDuration = durationMs.coerceIn(20, 200)
+    val safeDuration = durationMs.coerceIn(20, 400)
     val count = ((safeRate.toLong() * safeDuration) / 1000L).toInt().coerceAtLeast(1)
-    val pcm = ShortArray(count)
+    val raw = DoubleArray(count)
 
-    // Deterministic LCG noise so output is reproducible and needs no bundled audio asset.
+    // Deterministic LCG noise so output is reproducible and needs no external audio asset.
     var seed = 0x51A7BEEFL
+    // Paul Kellet refined pink-noise filter state (warmer, softer than white noise).
+    var b0 = 0.0
+    var b1 = 0.0
+    var b2 = 0.0
+    var b3 = 0.0
+    var b4 = 0.0
+    var b5 = 0.0
+    var b6 = 0.0
+
     var lpState = 0.0
     var hpPrevIn = 0.0
     var hpState = 0.0
-
-    // One-pole low-pass (~2.8 kHz) + high-pass (~450 Hz) bandpass shaping for a soft paper brush.
-    val lpAlpha = (2.0 * PI * 2800.0 / safeRate).let { it / (it + 1.0) }.coerceIn(0.05, 0.95)
-    val hpRc = 1.0 / (2.0 * PI * 450.0)
     val dt = 1.0 / safeRate
-    val hpAlpha = (hpRc / (hpRc + dt)).coerceIn(0.05, 0.99)
 
     for (i in 0 until count) {
         seed = seed * 1664525L + 1013904223L
         val white = (((seed ushr 16) and 0xFFFFL).toDouble() / 32768.0) - 1.0
 
-        lpState += lpAlpha * (white - lpState)
+        b0 = 0.99886 * b0 + white * 0.0555179
+        b1 = 0.99332 * b1 + white * 0.0750759
+        b2 = 0.96900 * b2 + white * 0.1538520
+        b3 = 0.86650 * b3 + white * 0.3104856
+        b4 = 0.55000 * b4 + white * 0.5329522
+        b5 = -0.7616 * b5 - white * 0.0168980
+        val pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11
+        b6 = white * 0.115926
+
+        val p = if (count <= 1) 1.0 else i.toDouble() / (count - 1).toDouble()
+        // Sweeping bandpass: softer dark lift -> brighter mid-page brush -> soft settle.
+        val arch = sin(p * PI)
+        val lpCutoffHz = 2100.0 + 2500.0 * arch
+        val hpCutoffHz = 460.0 + 440.0 * arch
+
+        val lpOmega = 2.0 * PI * lpCutoffHz * dt
+        val lpAlpha = (lpOmega / (lpOmega + 1.0)).coerceIn(0.05, 0.95)
+        lpState += lpAlpha * (pink - lpState)
+
+        val hpRc = 1.0 / (2.0 * PI * hpCutoffHz)
+        val hpAlpha = (hpRc / (hpRc + dt)).coerceIn(0.05, 0.99)
         hpState = hpAlpha * (hpState + lpState - hpPrevIn)
         hpPrevIn = lpState
 
-        val progress = if (count <= 1) 1.0 else i.toDouble() / (count - 1).toDouble()
-        // Smooth asymmetric envelope (slightly faster attack, soft tail) with exact 0 endpoints.
-        val envelope = sin(progress * PI) * (1.0 - 0.32 * progress)
-        val sample = (hpState * envelope * 0.42).coerceIn(-0.65, 0.65)
-        pcm[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        // Dual-phase paper-brush envelope: quick gentle lift, soft sliding crest, tapered settle.
+        val env = when {
+            p < 0.06 -> (p / 0.06).pow(1.4) * 0.35
+            p < 0.42 -> {
+                val u = (p - 0.06) / 0.36
+                0.35 + 0.65 * sin(u * PI * 0.5)
+            }
+            p < 0.72 -> {
+                val u = (p - 0.42) / 0.30
+                1.0 - 0.52 * u * u
+            }
+            else -> {
+                val u = (p - 0.72) / 0.28
+                0.48 * (1.0 - u).pow(1.7)
+            }
+        }
+        // Subtle organic fiber grain modulation (not a click or tremolo beep).
+        val grain = 0.86 + 0.10 * sin(2.0 * PI * (p * 3.1 + 0.15)) + 0.04 * sin(2.0 * PI * (p * 7.3))
+        raw[i] = hpState * env * grain
     }
+
+    // Force exact zero endpoints to prevent start/stop DC clicks.
+    raw[0] = 0.0
+    raw[count - 1] = 0.0
+
+    // Gentle RMS target with soft peak ceiling so it is audible on phone speakers without clipping.
+    val maxAbs = raw.maxOf { abs(it) }.coerceAtLeast(1e-6)
+    val rms = sqrt(raw.sumOf { it * it } / count).coerceAtLeast(1e-6)
+    val targetRms = 0.165
+    val maxPeak = 0.72
+    val gain = minOf(targetRms / rms, maxPeak / maxAbs)
+
+    val pcm = ShortArray(count)
+    for (i in 0 until count) {
+        val v = (raw[i] * gain).coerceIn(-maxPeak, maxPeak)
+        pcm[i] = (v * Short.MAX_VALUE).toInt()
+            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            .toShort()
+    }
+    pcm[0] = 0
+    pcm[count - 1] = 0
     return pcm
 }
 
+internal interface StaticTrackInitOps {
+    val state: Int
+    fun write(samples: ShortArray): Int
+    fun release()
+}
+
 /**
- * Plays a single short page-turn rustle natively on committed paged turns.
- * Uses [AudioAttributes.USAGE_ASSISTANCE_SONIFICATION] with zero audio-focus requests
- * so it never pauses or interferes with TTS, audiobooks, or external media sessions.
+ * Initializes a `MODE_STATIC` AudioTrack safely.
+ *
+ * Freshly constructed `MODE_STATIC` tracks start in [AudioTrack.STATE_NO_STATIC_DATA] on real
+ * Android devices until sample data is written; only after a complete write do they transition
+ * to [AudioTrack.STATE_INITIALIZED].
+ */
+internal fun initializeStaticTrack(
+    samples: ShortArray,
+    ops: StaticTrackInitOps,
+    logFailure: (String, Throwable?) -> Unit
+): Int? {
+    val initialState = ops.state
+    if (initialState != AudioTrack.STATE_NO_STATIC_DATA && initialState != AudioTrack.STATE_INITIALIZED) {
+        logFailure("AudioTrack state=$initialState before static write", null)
+        runCatching { ops.release() }
+        return null
+    }
+    val written = try {
+        ops.write(samples)
+    } catch (t: Throwable) {
+        logFailure("AudioTrack write() threw for ${samples.size} samples", t)
+        runCatching { ops.release() }
+        return null
+    }
+    if (written != samples.size) {
+        logFailure("AudioTrack write() returned $written for ${samples.size} samples", null)
+        runCatching { ops.release() }
+        return null
+    }
+    val postWriteState = ops.state
+    if (postWriteState != AudioTrack.STATE_INITIALIZED) {
+        logFailure("AudioTrack state=$postWriteState after static write", null)
+        runCatching { ops.release() }
+        return null
+    }
+    return written
+}
+
+internal interface PageTurnAudioBackend {
+    val isInitialized: Boolean
+    val isPlaying: Boolean
+    fun stop()
+    fun rewind(): Int
+    fun reload(): Int
+    fun play()
+    fun release()
+}
+
+private class AndroidStaticAudioTrackBackend(
+    private val track: AudioTrack,
+    private val onInitLog: String
+) : PageTurnAudioBackend {
+    override val isInitialized: Boolean get() = track.state == AudioTrack.STATE_INITIALIZED
+    override val isPlaying: Boolean get() = track.playState == AudioTrack.PLAYSTATE_PLAYING
+
+    override fun stop() {
+        track.stop()
+    }
+
+    override fun rewind(): Int = track.setPlaybackHeadPosition(0)
+
+    override fun reload(): Int = track.reloadStaticData()
+
+    override fun play() {
+        track.play()
+    }
+
+    override fun release() {
+        track.release()
+    }
+
+    override fun toString(): String = onInitLog
+}
+
+/**
+ * Plays a single short paper-rustle sound natively on committed paged turns.
+ *
+ * Uses [AudioAttributes.USAGE_MEDIA] with [AudioAttributes.CONTENT_TYPE_SONIFICATION]
+ * and ZERO audio-focus requests:
+ * - `USAGE_ASSISTANCE_SONIFICATION` routes to `STREAM_SYSTEM`, which is frequently muted
+ *   on phones even when Media volume is turned up.
+ * - `USAGE_MEDIA` without requesting audio focus follows the user's listening volume
+ *   and mute state without pausing, ducking, or interrupting TTS, audiobooks, or external media.
  */
 internal class PageTurnSoundPlayer(
-    private val sampleRate: Int = 22_050,
-    private val durationMs: Int = 85
+    private val context: Context? = null,
+    private val sampleRate: Int = 24_000,
+    private val durationMs: Int = 210,
+    private val runAsync: Boolean = true,
+    private val backendFactory: ((ShortArray, Int) -> PageTurnAudioBackend?)? = null,
+    private val logger: (level: String, message: String, error: Throwable?) -> Unit = ::defaultLog
 ) {
     private val lock = Any()
-    private var track: AudioTrack? = null
-    private var released = false
+    private val released = AtomicBoolean(false)
+    private var backend: PageTurnAudioBackend? = null
+    private val loggedInit = AtomicBoolean(false)
+    private val loggedFailure = AtomicBoolean(false)
     private val pcm: ShortArray by lazy { generatePageTurnNoisePcm(sampleRate, durationMs) }
+    private val executor by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "lexi-page-turn-sfx").apply { isDaemon = true }
+        }
+    }
 
     fun play() {
-        synchronized(lock) {
-            if (released) return
+        if (released.get()) return
+        if (runAsync && backendFactory == null) {
             runCatching {
-                val active = ensureTrackLocked() ?: return@runCatching
-                if (active.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    active.stop()
-                }
-                active.setPlaybackHeadPosition(0)
-                active.reloadStaticData()
-                active.play()
+                executor.execute { playInternal() }
+            }.onFailure { err ->
+                logFailureOnce("Failed to schedule page-turn sound playback", err)
             }
+        } else {
+            playInternal()
+        }
+    }
+
+    internal fun playInternal() {
+        synchronized(lock) {
+            if (released.get()) return
+            if (attemptPlayLocked(allowRecreate = true)) {
+                loggedFailure.set(false)
+            }
+        }
+    }
+
+    private fun attemptPlayLocked(allowRecreate: Boolean): Boolean {
+        val active = ensureBackendLocked() ?: return false
+        return try {
+            if (active.isPlaying) {
+                runCatching { active.stop() }
+                    .onFailure { logFailureOnce("stop() failed before replay", it) }
+            }
+            val rewindStatus = active.rewind()
+            val reloadStatus = active.reload()
+            if (rewindStatus != AudioTrack.SUCCESS || reloadStatus != AudioTrack.SUCCESS) {
+                logFailureOnce(
+                    "Static track reset returned rewind=$rewindStatus reload=$reloadStatus; recreating",
+                    null
+                )
+                releaseBackendLocked()
+                return if (allowRecreate) attemptPlayLocked(allowRecreate = false) else false
+            }
+            active.play()
+            true
+        } catch (t: Throwable) {
+            logFailureOnce("Page-turn AudioTrack play failed", t)
+            releaseBackendLocked()
+            if (allowRecreate) attemptPlayLocked(allowRecreate = false) else false
         }
     }
 
     fun release() {
-        synchronized(lock) {
-            released = true
-            runCatching {
-                track?.stop()
-                track?.release()
+        if (!released.compareAndSet(false, true)) return
+        val doRelease = {
+            synchronized(lock) {
+                releaseBackendLocked()
             }
-            track = null
+        }
+        if (runAsync && backendFactory == null) {
+            runCatching {
+                executor.execute(doRelease)
+                executor.shutdown()
+            }.onFailure {
+                doRelease()
+            }
+        } else {
+            doRelease()
         }
     }
 
-    private fun ensureTrackLocked(): AudioTrack? {
-        track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }?.let { return it }
-        runCatching { track?.release() }
-        track = null
+    private fun releaseBackendLocked() {
+        val current = backend ?: return
+        backend = null
+        try {
+            runCatching {
+                if (current.isPlaying) current.stop()
+            }
+        } finally {
+            runCatching { current.release() }
+        }
+    }
+
+    private fun ensureBackendLocked(): PageTurnAudioBackend? {
+        backend?.takeIf { it.isInitialized }?.let { return it }
+        releaseBackendLocked()
         val samples = pcm
+        val created = try {
+            if (backendFactory != null) {
+                backendFactory.invoke(samples, sampleRate)
+            } else {
+                createAndroidTrackBackend(samples, sampleRate)
+            }
+        } catch (t: Throwable) {
+            logFailureOnce("Failed to create page-turn AudioTrack", t)
+            null
+        }
+        if (created == null || !created.isInitialized) {
+            created?.let { runCatching { it.release() } }
+            logFailureOnce("Page-turn AudioTrack was not initialized", null)
+            return null
+        }
+        backend = created
+        if (loggedInit.compareAndSet(false, true)) {
+            logger("I", "Initialized page-turn rustle (${samples.size} samples @ ${sampleRate}Hz, ${volumeSummary()})", null)
+        }
+        return created
+    }
+
+    private fun createAndroidTrackBackend(samples: ShortArray, rate: Int): PageTurnAudioBackend? {
         val byteSize = samples.size * 2
         val built = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
+                    .setSampleRate(rate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
             .setTransferMode(AudioTrack.MODE_STATIC)
             .setBufferSizeInBytes(byteSize)
             .build()
-        // MODE_STATIC starts in STATE_NO_STATIC_DATA until its first successful write.
-        if (built.state == AudioTrack.STATE_UNINITIALIZED) {
-            built.release()
-            return null
+        val initOps = object : StaticTrackInitOps {
+            override val state: Int get() = built.state
+            override fun write(samples: ShortArray): Int = built.write(samples, 0, samples.size)
+            override fun release() = built.release()
         }
-        val written = built.write(samples, 0, samples.size)
-        if (written != samples.size || built.state != AudioTrack.STATE_INITIALIZED) {
-            built.release()
-            return null
+        val written = initializeStaticTrack(samples, initOps, ::logFailureOnce) ?: return null
+        val routed = runCatching { built.routedDevice?.type }.getOrNull()
+        val routeInfo = "usage=MEDIA write=$written/${samples.size} routed=$routed"
+        return AndroidStaticAudioTrackBackend(built, routeInfo)
+    }
+
+    private fun volumeSummary(): String {
+        val ctx = context ?: return "volume=unknown"
+        return runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching "volume=no_audio_mgr"
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val ringer = am.ringerMode
+            "mediaVol=$cur/$max ringer=$ringer"
+        }.getOrDefault("volume=unavailable")
+    }
+
+    private fun logFailureOnce(message: String, error: Throwable?) {
+        if (loggedFailure.compareAndSet(false, true)) {
+            logger("W", "$message (${volumeSummary()})", error)
         }
-        track = built
-        return built
+    }
+
+    companion object {
+        private fun defaultLog(level: String, message: String, error: Throwable?) {
+            if (level == "W") {
+                Log.w(TAG, message, error)
+            } else {
+                Log.i(TAG, message)
+            }
+        }
     }
 }

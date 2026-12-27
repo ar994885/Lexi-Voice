@@ -146,30 +146,18 @@ object ExportChapterRangeFormatter {
 }
 
 /**
- * Decimal payload estimator matching the existing fixed encoder constants:
- * - MP3: 96 kbps (`AudioExportService.kt` lines 424, 522) = 0.72 decimal MB/min
- * - AAC/M4B: 64 kbps (`M4aAudiobookBuilder.kt` line 310) = 0.48 decimal MB/min
- * Uses strict decimal SI units (1 GB = 1,000 MB).
+ * Decimal payload estimator matching the existing fixed MP3 encoder constant:
+ * - MP3: 96 kbps (`AudioExportService.kt`) = 0.72 decimal MB/min
+ * Uses strict decimal SI units (1 GB = 1,000 MB). M4B creation is retired (F01).
  */
 object ExportSizeEstimator {
     const val MP3_KBPS = 96
-    const val AAC_KBPS = 64
 
     const val MP3_DECIMAL_MB_PER_MIN: Double = (MP3_KBPS * 1000.0 / 8.0) * 60.0 / 1_000_000.0
-    const val AAC_DECIMAL_MB_PER_MIN: Double = (AAC_KBPS * 1000.0 / 8.0) * 60.0 / 1_000_000.0
 
-    fun estimateAudioPayloadMb(
-        minutes: Int,
-        combineM4b: Boolean,
-        keepMp3s: Boolean
-    ): Double {
+    fun estimateAudioPayloadMb(minutes: Int): Double {
         if (minutes <= 0) return 0.0
-        val ratePerMin = when {
-            combineM4b && keepMp3s -> MP3_DECIMAL_MB_PER_MIN + AAC_DECIMAL_MB_PER_MIN
-            combineM4b -> AAC_DECIMAL_MB_PER_MIN
-            else -> MP3_DECIMAL_MB_PER_MIN
-        }
-        return minutes * ratePerMin
+        return minutes * MP3_DECIMAL_MB_PER_MIN
     }
 
     fun formatDecimalSize(mb: Double): String {
@@ -181,14 +169,8 @@ object ExportSizeEstimator {
         }
     }
 
-    fun formatPayloadNote(combineM4b: Boolean, keepMp3s: Boolean): String {
-        val rates = when {
-            combineM4b && keepMp3s -> "MP3 $MP3_KBPS kbps + AAC $AAC_KBPS kbps"
-            combineM4b -> "AAC $AAC_KBPS kbps"
-            else -> "MP3 $MP3_KBPS kbps"
-        }
-        return "Estimated audio payload ($rates, decimal). Cover, tags, container overhead, and temporary files are extra."
-    }
+    fun formatPayloadNote(): String =
+        "Estimated audio payload (MP3 $MP3_KBPS kbps, decimal). Cover, tags, sync map, and temporary files are extra."
 }
 
 /**
@@ -217,16 +199,8 @@ object ExportReviewSnapshotBuilder {
         val chapters = config.chapters
         val minutes = chapters.sumOf { it.estimatedMinutes }
         val meta = config.m4aMetadata
-        val formatLabel = when {
-            meta.enabled && meta.keepMp3Files -> "MP3 chapters + chaptered M4B"
-            meta.enabled -> "Chaptered M4B"
-            else -> "MP3 chapters"
-        }
-        val keepMp3Label = when {
-            meta.enabled && meta.keepMp3Files -> "Yes (keep MP3 files alongside M4B)"
-            meta.enabled -> "No (M4B only)"
-            else -> "Yes (MP3 output format)"
-        }
+        val formatLabel = "MP3 chapters (96 kbps)"
+        val keepMp3Label = "Yes (MP3 output format)"
         val syncLabel = if (config.bookFileKey.isBlank()) {
             "Not available for Quick Read text"
         } else if (meta.syncWithEpub) {
@@ -240,7 +214,7 @@ object ExportReviewSnapshotBuilder {
         val plannedOutput = if (config.outputTreeUri.isBlank()) {
             "Not chosen"
         } else {
-            "$baseFolder/$plannedSubfolder/ (falls back to base folder if subfolder cannot be created)"
+            "$baseFolder/$plannedSubfolder/"
         }
 
         val coverLabel = when (draft.coverMode) {
@@ -262,11 +236,7 @@ object ExportReviewSnapshotBuilder {
             ExportCoverMode.BOOK_COVER -> config.coverPath
         }
 
-        val payloadMb = ExportSizeEstimator.estimateAudioPayloadMb(
-            minutes = minutes,
-            combineM4b = meta.enabled,
-            keepMp3s = meta.keepMp3Files
-        )
+        val payloadMb = ExportSizeEstimator.estimateAudioPayloadMb(minutes = minutes)
         val items = chapters.map { req ->
             ExportReviewChapterItem(
                 displayNumber = req.index + 1,
@@ -308,7 +278,12 @@ object ExportReviewSnapshotBuilder {
             coverLabel = coverLabel,
             coverPreviewModel = coverPreviewModel,
             sizeEstimateLabel = "~${ExportSizeEstimator.formatDecimalSize(payloadMb)} · ${chapters.size} ch · ~$minutes min",
-            sizeNote = ExportSizeEstimator.formatPayloadNote(meta.enabled, meta.keepMp3Files)
+            sizeNote = buildString {
+                append(ExportSizeEstimator.formatPayloadNote())
+                if (config.outputTreeUri.startsWith("content://", ignoreCase = true)) {
+                    append(" Destination free space could not be checked.")
+                }
+            }
         )
     }
 }

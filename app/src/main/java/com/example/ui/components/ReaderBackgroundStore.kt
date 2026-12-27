@@ -26,6 +26,11 @@ internal object ReaderBackgroundStore {
     private fun directory(context: Context) = File(context.filesDir, "reader_backgrounds")
 
     fun importImage(context: Context, uri: Uri): String {
+        val dir = directory(context)
+        val preflight = com.example.export.StoragePreflight.preflightBackgroundImport(dir)
+        if (preflight is com.example.export.PreflightVerdict.Insufficient) {
+            throw com.example.export.LowStorageException(preflight.message)
+        }
         val decoded = if (Build.VERSION.SDK_INT >= 28) {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
                 val w = info.size.width
@@ -46,7 +51,7 @@ internal object ReaderBackgroundStore {
             } ?: error("Could not decode image")
         }
         val token = UUID.randomUUID().toString().replace("-","")
-        val dir=directory(context).apply { mkdirs() }
+        dir.mkdirs()
         val original=decoded
         try {
             // Downsample + filtered upscale creates progressively softened textures.
@@ -73,6 +78,12 @@ internal object ReaderBackgroundStore {
             return token
         } catch(t: Throwable) {
             for(level in 0..3) File(dir,"$token-$level.webp").delete()
+            if (com.example.export.StoragePreflight.isOutOfSpaceError(t)) {
+                throw com.example.export.LowStorageException(
+                    "Not enough storage space to finish saving the background image.",
+                    t
+                )
+            }
             throw t
         } finally {
             original.recycle()

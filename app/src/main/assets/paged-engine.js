@@ -120,6 +120,8 @@
     marginTopPx: 14,
     marginBottomPx: 14,
     wideSpread: false,
+    // Horizontal glyph-width scaling (75..125%, neutral 100%).
+    condensePct: 100,
     // progress = |dx| / (viewportWidth * dragGain).
     dragGain: 0.85,
     // Draw the mirrored ghost of the page on the back of the flap.
@@ -201,11 +203,58 @@
     var bottom = Math.max(0, Math.min(vMax, cfg.marginBottomPx == null ? 14 : cfg.marginBottomPx));
     var columns = cfg.wideSpread && width >= 660 ? 2 : 1;
     var gap = left + right;
-    return {left:left,right:right,top:top,bottom:bottom,columns:columns,gap:gap,columnWidth:width/columns-gap,pageWidth:width};
+    var pct = clamp(Math.round(cfg.condensePct == null ? 100 : cfg.condensePct), 75, 125);
+    var scale = pct / 100;
+    var inv = 1 / scale;
+    var layoutWidth = width * inv;
+    var layoutLeft = left * inv;
+    var layoutRight = right * inv;
+    var layoutGap = gap * inv;
+    return {
+      left:left,
+      right:right,
+      top:top,
+      bottom:bottom,
+      columns:columns,
+      gap:gap,
+      columnWidth:width/columns-gap,
+      pageWidth:width,
+      condensePct:pct,
+      condenseScale:scale,
+      layoutWidth:layoutWidth,
+      layoutLeft:layoutLeft,
+      layoutRight:layoutRight,
+      layoutGap:layoutGap,
+      layoutColumnWidth:layoutWidth/columns-layoutGap
+    };
+  }
+
+  function condenseScale() {
+    var pct = clamp(Math.round(CFG.condensePct == null ? 100 : CFG.condensePct), 75, 125);
+    return pct / 100;
+  }
+
+  function fmtPx(n) {
+    return Math.round(n * 1000) / 1000;
+  }
+
+  function layoutBodyWidth(visualW) {
+    var s = condenseScale();
+    return s === 1 ? visualW : fmtPx(visualW / s);
+  }
+
+  function restingTransform(pageIdx, visualW) {
+    var s = condenseScale();
+    var x = -Math.round(pageIdx * visualW);
+    return s === 1
+      ? 'translate3d(' + x + 'px, 0, 0)'
+      : 'translate3d(' + x + 'px, 0, 0) scaleX(' + s + ')';
   }
 
   function pageStep() {
-    if (CFG.wideSpread && viewportW() >= 660) return viewportW();
+    var vw = viewportW();
+    if (condenseScale() !== 1) return vw;
+    if (CFG.wideSpread && vw >= 660) return vw;
 
     var body = document.body;
     if (body) {
@@ -214,7 +263,7 @@
       var gap = parseFloat(cs.columnGap) || 0;
       if (isFinite(colW) && colW > 0) return Math.max(1, colW + gap);
     }
-    return viewportW();
+    return vw;
   }
 
   function bridge() {
@@ -261,11 +310,31 @@
       el.id = STYLE_ID;
     }
     var g = layoutGeometry(viewportW(), (document.documentElement && document.documentElement.clientHeight) || global.innerHeight || 1, CFG);
+    global.__lexiPagedMarginLeftPx = g.left;
+    global.__lexiPagedMarginRightPx = g.right;
+    var isScaled = Math.abs(g.condenseScale - 1) > 1e-4;
     var gap = g.gap;
     var columnVw = g.columns === 2 ? '50vw' : '100vw';
     var vertical = g.top + g.bottom;
-    var pad = '0 ' + g.right + 'px 0 ' + g.left + 'px';
     var margin = g.top + 'px 0 ' + g.bottom + 'px 0';
+    var bodyWidthCss = isScaled ? fmtPx(g.layoutWidth) + 'px' : '100vw';
+    var pad = isScaled
+      ? '0 ' + fmtPx(g.layoutRight) + 'px 0 ' + fmtPx(g.layoutLeft) + 'px'
+      : '0 ' + g.right + 'px 0 ' + g.left + 'px';
+    var colWidthCss = isScaled
+      ? fmtPx(g.layoutColumnWidth) + 'px'
+      : 'calc(' + columnVw + ' - ' + gap + 'px)';
+    var colGapCss = isScaled ? fmtPx(g.layoutGap) + 'px' : gap + 'px';
+    var mediaCounterCss = '';
+    if (isScaled) {
+      var invStr = Math.round((1 / g.condenseScale) * 10000) / 10000;
+      var mediaMaxW = g.condenseScale < 1 ? (Math.round(g.condenseScale * 10000) / 100) + '%' : '100%';
+      mediaCounterCss =
+        'img,svg,video{max-width:' + mediaMaxW + '!important;}' +
+        'body img,body video,body svg,.lexi-clone img,.lexi-clone video,.lexi-clone svg{' +
+        'transform:scaleX(' + invStr + ')!important;transform-origin:center center!important;}' +
+        'body svg svg,.lexi-clone svg svg{max-width:100%!important;transform:none!important;}';
+    }
     var modeCss = S.enabled
       ? 'html{position:relative!important;overflow:hidden!important;overflow-x:hidden!important;overflow-y:hidden!important;' +
         'touch-action:none!important;height:100%!important;width:100vw!important;margin:0!important;padding:0!important;' +
@@ -273,13 +342,13 @@
         'html::-webkit-scrollbar{display:none!important;}' +
         'html,body{overscroll-behavior:none!important;}' +
         'html>body{position:absolute!important;left:0!important;top:0!important;' +
-        'width:100vw!important;height:calc(100vh - ' + vertical + 'px)!important;margin:' + margin + '!important;' +
+        'width:' + bodyWidthCss + '!important;height:calc(100vh - ' + vertical + 'px)!important;margin:' + margin + '!important;' +
         'padding:' + pad + '!important;box-sizing:border-box!important;' +
         'overflow:visible!important;overflow-x:visible!important;overflow-y:visible!important;' +
         'touch-action:none!important;-ms-touch-action:none!important;' +
-        'column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
-        '-webkit-column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
-        'column-gap:' + gap + 'px!important;-webkit-column-gap:' + gap + 'px!important;' +
+        'column-width:' + colWidthCss + '!important;' +
+        '-webkit-column-width:' + colWidthCss + '!important;' +
+        'column-gap:' + colGapCss + '!important;-webkit-column-gap:' + colGapCss + '!important;' +
         'column-fill:auto!important;-webkit-column-fill:auto!important;' +
         'transform-origin:0 0!important;' +
         'word-wrap:break-word!important;overflow-wrap:break-word!important;}' +
@@ -287,6 +356,7 @@
         'p,li,blockquote{orphans:2;widows:2;}' +
         'img,svg,video,figure{max-width:100%!important;max-height:calc(100vh - ' + (vertical + 28) + 'px)!important;' +
         'height:auto!important;object-fit:contain!important;}' +
+        mediaCounterCss +
         '#lexi-turn-stage{position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147480000;' +
         'pointer-events:none;overflow:hidden;display:none;}' +
         '#lexi-turn-stage.lexi-on{display:block;}' +
@@ -296,12 +366,13 @@
         '#lexi-turn-stage .lexi-clone,#lexi-turn-stage .lexi-clone *{' +
         'animation-play-state:paused!important;-webkit-animation-play-state:paused!important;}' +
         '#lexi-turn-stage .lexi-clone{position:absolute;left:0;top:0;' +
-        'height:calc(100vh - ' + vertical + 'px)!important;margin:' + margin + '!important;' +
+        'width:' + bodyWidthCss + '!important;height:calc(100vh - ' + vertical + 'px)!important;margin:' + margin + '!important;' +
         'padding:' + pad + '!important;box-sizing:border-box!important;' +
-        'column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
-        '-webkit-column-width:calc(' + columnVw + ' - ' + gap + 'px)!important;' +
-        'column-gap:' + gap + 'px!important;-webkit-column-gap:' + gap + 'px!important;' +
+        'column-width:' + colWidthCss + '!important;' +
+        '-webkit-column-width:' + colWidthCss + '!important;' +
+        'column-gap:' + colGapCss + '!important;-webkit-column-gap:' + colGapCss + '!important;' +
         'column-fill:auto!important;-webkit-column-fill:auto!important;' +
+        'transform-origin:0 0!important;' +
         'overflow:visible!important;overflow-x:visible!important;overflow-y:visible!important;}'
       : '';
     // Keep paged engine styles at the end of <head> so they always override
@@ -330,11 +401,14 @@
     body.style.setProperty('overflow-x', 'visible', 'important');
     body.style.setProperty('overflow-y', 'visible', 'important');
     body.style.setProperty('transform', 'none', 'important');
-    var sw = Math.max(
-      body.scrollWidth || 0,
-      de ? de.scrollWidth : 0,
-      de ? de.clientWidth : 0
-    );
+    var s = condenseScale();
+    var sw = s === 1
+      ? Math.max(
+          body.scrollWidth || 0,
+          de ? de.scrollWidth : 0,
+          de ? de.clientWidth : 0
+        )
+      : Math.max(body.scrollWidth || 0, W / s) * s;
     if (prevTransform) {
       body.style.setProperty('transform', prevTransform, 'important');
     } else {
@@ -352,7 +426,6 @@
    */
   function jumpTo(page, notify) {
     var W = S.pageW;
-    var x = -Math.round(page * W);
     try {
       if (document.documentElement) {
         document.documentElement.scrollLeft = 0;
@@ -364,12 +437,12 @@
         document.body.style.setProperty('position', 'absolute', 'important');
         document.body.style.setProperty('left', '0', 'important');
         document.body.style.setProperty('top', '0', 'important');
-        document.body.style.setProperty('width', W + 'px', 'important');
+        document.body.style.setProperty('width', layoutBodyWidth(W) + 'px', 'important');
         document.body.style.setProperty('overflow', 'visible', 'important');
         document.body.style.setProperty('overflow-x', 'visible', 'important');
         document.body.style.setProperty('overflow-y', 'visible', 'important');
         document.body.style.setProperty('transform-origin', '0 0', 'important');
-        document.body.style.setProperty('transform', 'translate3d(' + x + 'px, 0, 0)', 'important');
+        document.body.style.setProperty('transform', restingTransform(page, W), 'important');
       }
     } catch (e) {}
     if (notify) notifyPageState();
@@ -406,8 +479,7 @@
       }
       // Never fight a turn that is mid-flight; its own renderer owns the transform.
       if (!S.turn && S.pageW > 0 && document.body) {
-        var x = -Math.round(S.index * S.pageW);
-        document.body.style.setProperty('transform', 'translate3d(' + x + 'px, 0, 0)', 'important');
+        document.body.style.setProperty('transform', restingTransform(S.index, S.pageW), 'important');
       }
     } catch (e) {}
   }
@@ -501,12 +573,12 @@
     el.style.setProperty('position', 'absolute', 'important');
     el.style.setProperty('left', '0', 'important');
     el.style.setProperty('top', '0', 'important');
-    el.style.setProperty('width', S.pageW + 'px', 'important');
+    el.style.setProperty('width', layoutBodyWidth(S.pageW) + 'px', 'important');
     el.style.setProperty('overflow', 'visible', 'important');
     el.style.setProperty('overflow-x', 'visible', 'important');
     el.style.setProperty('overflow-y', 'visible', 'important');
     el.style.setProperty('transform-origin', '0 0', 'important');
-    el.style.setProperty('transform', 'translate3d(0px, 0, 0)', 'important');
+    el.style.setProperty('transform', restingTransform(0, S.pageW), 'important');
     var inline = document.body ? document.body.getAttribute('style') : null;
     if (inline) {
       var probe = document.createElement('div');
@@ -665,6 +737,11 @@
         var nextEl = makeNeighborClone('next', S.neighbors.next);
         if (nextEl) {
           S.layers.reveal.appendChild(nextEl);
+          if (global.lexiApplyTypographyAidsTo && global.__lexiTypographyConfig) {
+            nextEl.style.display = 'block';
+            global.lexiApplyTypographyAidsTo(nextEl, global.__lexiTypographyConfig);
+            nextEl.style.display = 'none';
+          }
           S.clones.neighborNext = nextEl;
         }
       }
@@ -675,6 +752,11 @@
         var prevEl = makeNeighborClone('prev', S.neighbors.prev);
         if (prevEl) {
           S.layers.reveal.appendChild(prevEl);
+          if (global.lexiApplyTypographyAidsTo && global.__lexiTypographyConfig) {
+            prevEl.style.display = 'block';
+            global.lexiApplyTypographyAidsTo(prevEl, global.__lexiTypographyConfig);
+            prevEl.style.display = 'none';
+          }
           S.clones.neighborPrev = prevEl;
         }
       }
@@ -699,17 +781,32 @@
   function placeClone(clone, pageIdx, mirror) {
     if (!clone) return;
     var W = S.pageW;
+    var s = condenseScale();
     var x = -(pageIdx * W);
+    clone.style.setProperty('transform-origin', '0 0', 'important');
     if (mirror) {
-      clone.style.setProperty('transform-origin', '0 0', 'important');
+      if (s === 1) {
+        clone.style.setProperty(
+          'transform',
+          'translate3d(' + W + 'px, 0, 0) scaleX(-1) translate3d(' + x + 'px, 0, 0)',
+          'important'
+        );
+      } else {
+        var layoutX = -(pageIdx * (W / s));
+        clone.style.setProperty(
+          'transform',
+          'translate3d(' + W + 'px, 0, 0) scaleX(' + (-s) + ') translate3d(' + fmtPx(layoutX) + 'px, 0, 0)',
+          'important'
+        );
+      }
+    } else {
       clone.style.setProperty(
         'transform',
-        'translate3d(' + W + 'px, 0, 0) scaleX(-1) translate3d(' + x + 'px, 0, 0)',
+        s === 1
+          ? 'translate3d(' + x + 'px, 0, 0)'
+          : 'translate3d(' + x + 'px, 0, 0) scaleX(' + s + ')',
         'important'
       );
-    } else {
-      clone.style.setProperty('transform-origin', '0 0', 'important');
-      clone.style.setProperty('transform', 'translate3d(' + x + 'px, 0, 0)', 'important');
     }
   }
 
@@ -1342,7 +1439,9 @@
         if(global.lexiApplyReadingAidsTo && global.__lexiReadingAids)
           global.lexiApplyReadingAidsTo(probe,global.__lexiReadingAids.bionic,global.__lexiReadingAids.firstWord);
         document.documentElement.appendChild(probe);
-        pages = Math.max(1, Math.ceil((probe.scrollWidth - 2) / Math.max(1, S.pageW)));
+        if(global.lexiApplyTypographyAidsTo && global.__lexiTypographyConfig)
+          global.lexiApplyTypographyAidsTo(probe, global.__lexiTypographyConfig);
+        pages = Math.max(1, Math.ceil((probe.scrollWidth * condenseScale() - 2) / Math.max(1, S.pageW)));
         document.documentElement.removeChild(probe);
         S.neighborLayoutDirty=false;
       } catch (e) {}
@@ -1413,6 +1512,9 @@
           setLayoutOption(key, clamp(Math.round(opts[key]), 0, key === 'marginTopPx' || key === 'marginBottomPx' ? 96 : 64));
       });
       if (typeof opts.wideSpread === 'boolean') setLayoutOption('wideSpread', opts.wideSpread);
+      if (typeof opts.condensePct === 'number' && isFinite(opts.condensePct)) {
+        setLayoutOption('condensePct', clamp(Math.round(opts.condensePct), 75, 125));
+      }
       if (layoutChanged) { S.stageStale = true; S.neighborLayoutDirty=true; applyModeStyles(); }
       if (typeof opts.dragGain === 'number' && opts.dragGain > 0) CFG.dragGain = opts.dragGain;
       if (typeof opts.ghostText === 'boolean') {
@@ -1448,6 +1550,20 @@
           CFG.marginLeftPx = null;
           CFG.marginRightPx = null;
           S.neighborLayoutDirty=true;
+          applyModeStyles();
+          API.recalc();
+        }
+      }
+      return API;
+    },
+
+    setCondensePct: function (pct) {
+      if (typeof pct === 'number' && isFinite(pct)) {
+        var clamped = clamp(Math.round(pct), 75, 125);
+        if (clamped !== CFG.condensePct) {
+          CFG.condensePct = clamped;
+          S.stageStale = true;
+          S.neighborLayoutDirty = true;
           applyModeStyles();
           API.recalc();
         }
@@ -1543,6 +1659,9 @@
         S.enabled = global.__lexiPagedMode;
       }
       applyModeStyles();
+      if (global.lexiApplyTypographyAids && document.body && global.__lexiTypographyConfig) {
+        global.lexiApplyTypographyAids(document.body, global.__lexiTypographyConfig);
+      }
       var prevPageW = S.pageW;
       S.pageW = pageStep();
       var total = measureTotal();
@@ -1561,7 +1680,9 @@
           if (global.lexiApplyReadingAidsTo && global.__lexiReadingAids)
             global.lexiApplyReadingAidsTo(probe, global.__lexiReadingAids.bionic, global.__lexiReadingAids.firstWord);
           document.documentElement.appendChild(probe);
-          S.neighbors.prev.pages = Math.max(1, Math.ceil((probe.scrollWidth - 2) / Math.max(1, S.pageW)));
+          if (global.lexiApplyTypographyAidsTo && global.__lexiTypographyConfig)
+            global.lexiApplyTypographyAidsTo(probe, global.__lexiTypographyConfig);
+          S.neighbors.prev.pages = Math.max(1, Math.ceil((probe.scrollWidth * condenseScale() - 2) / Math.max(1, S.pageW)));
           document.documentElement.removeChild(probe);
           S.neighborLayoutDirty=false;
         } catch (e) {}
@@ -1680,6 +1801,8 @@
         ratio: API.getRatio(),
         savedRatio: API.getSavedRatio(),
         pageW: S.pageW,
+        condensePct: clamp(Math.round(CFG.condensePct == null ? 100 : CFG.condensePct), 75, 125),
+        condenseScale: condenseScale(),
         style: CFG.pageAnimation,
         speedMs: CFG.speedMs,
         turning: !!(S.turn && S.turn.animating),
@@ -1944,6 +2067,9 @@
       }
       if (typeof global.__lexiHorizontalMarginPx === 'number') {
         CFG.marginPx = clamp(Math.round(global.__lexiHorizontalMarginPx), 8, 64);
+      }
+      if (typeof global.__lexiPagedCondensePct === 'number' && isFinite(global.__lexiPagedCondensePct)) {
+        CFG.condensePct = clamp(Math.round(global.__lexiPagedCondensePct), 75, 125);
       }
     } catch (e) {}
 

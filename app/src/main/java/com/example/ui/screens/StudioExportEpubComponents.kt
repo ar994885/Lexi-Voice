@@ -497,7 +497,7 @@ private fun EpubSavedFileActions(destination: Uri) {
 
 @Composable
 private fun EpubValidationReportView(report: EpubValidationReport) {
-    val hasErrors = report.errors.isNotEmpty()
+    val hasErrors = report.errors.isNotEmpty() || !report.isClean
     val hasWarnings = report.warnings.isNotEmpty()
     var showErrors by rememberSaveable(report.engine, report.errors.size) { mutableStateOf(hasErrors) }
     var showWarnings by rememberSaveable(report.engine, report.warnings.size) {
@@ -520,9 +520,9 @@ private fun EpubValidationReportView(report: EpubValidationReport) {
             style = MaterialTheme.typography.bodyMedium,
             color = statusColor
         )
+        val entriesSuffix = report.checkedEntries?.takeIf { it > 0 }?.let { " · $it entries" }.orEmpty()
         Text(
-            text = "Checker: ${report.engine}" +
-                if (report.checkedEntries > 0) " · ${report.checkedEntries} entries" else "",
+            text = "Checker: ${report.engine}$entriesSuffix",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.testTag("epub_validation_engine")

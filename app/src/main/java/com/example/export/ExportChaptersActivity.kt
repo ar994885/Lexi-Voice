@@ -47,12 +47,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -253,8 +253,6 @@ private fun ExportChaptersScreen(
     val step = draft.step
     val selectedFolderUri = draft.selectedFolderUri
     val selectedFolderName = draft.selectedFolderName
-    val combineM4b = draft.combineM4b
-    val keepMp3s = draft.keepMp3s
     val syncWithEpub = draft.syncWithEpub
     val metaTitle = draft.metaTitle
     val metaAuthor = draft.metaAuthor
@@ -272,7 +270,62 @@ private fun ExportChaptersScreen(
     var showVoicePicker by remember { mutableStateOf(false) }
     var showReviewChapters by remember { mutableStateOf(false) }
     var openFolderError by remember { mutableStateOf<String?>(null) }
-    var dismissedResultKey by remember { mutableStateOf<String?>(null) }
+    var showSavedFilesDialog by remember { mutableStateOf(false) }
+
+    val isOwnedRun = draft.ownedRunId != null &&
+        exportProgress.runId == draft.ownedRunId &&
+        exportProgress.sourceKey == draft.sourceKey
+    val isOwnedRunRunning = isOwnedRun && exportProgress.isRunning
+    val isOtherRunRunning = exportProgress.isRunning && !isOwnedRun
+    val ownedSavedCount = if (exportProgress.savedChaptersCount > 0) {
+        exportProgress.savedChaptersCount
+    } else {
+        exportProgress.exportedFilesCount
+    }
+    val ownedOutputTargetUri = exportProgress.outputFolderUri ?: exportProgress.baseFolderTreeUri
+    val isOwnedRootOnly = ExportDestinationOpener.isLikelyProviderRootOnly(ownedOutputTargetUri)
+    val ownedTerminalRunId = if (isOwnedRun &&
+        (exportProgress.isCompleted || exportProgress.isCancelled || exportProgress.errorMessage != null) &&
+        exportProgress.runId.isNotBlank()
+    ) {
+        exportProgress.runId
+    } else {
+        null
+    }
+    val showOwnedTerminalCard = ownedTerminalRunId != null && ownedTerminalRunId != draft.dismissedRunId
+    val ownedTerminalLedger = if (showOwnedTerminalCard) exportProgress.runLedger else null
+    val persistedLedgers by remember(app) { ExportRunStore.getInstance(app).ledgers }
+        .collectAsStateWithLifecycle()
+    val persistedRecoverableLedger = remember(
+        persistedLedgers,
+        draft.sourceKey,
+        showOwnedTerminalCard,
+        isOwnedRunRunning,
+        isOtherRunRunning,
+        draft.dismissedRunId
+    ) {
+        if (showOwnedTerminalCard || isOwnedRunRunning || isOtherRunRunning) {
+            null
+        } else {
+            persistedLedgers.firstOrNull {
+                !it.isActive &&
+                    it.sourceKey == draft.sourceKey &&
+                    it.runId != draft.dismissedRunId &&
+                    it.hasAnyFailedOrRemaining
+            }
+        }
+    }
+    val retryCoordinator = rememberExportRetryCoordinator(
+        onLaunchConfig = { config ->
+            var reservationResult: ExportReservationResult =
+                ExportReservationResult.RejectedInvalid("Export submission in progress.")
+            draftViewModel.submitRetryConfig(config) { cfg ->
+                AudioExportService.startExport(context, cfg).also { reservationResult = it }
+            }
+            reservationResult
+        },
+        onRetryError = { err -> openFolderError = err }
+    )
 
     val liveVoiceParams = remember(
         ttsState.selectedEnginePackage,
@@ -324,9 +377,8 @@ private fun ExportChaptersScreen(
         )
     }
 
-    LaunchedEffect(exportProgress.isRunning) {
-        if (exportProgress.isRunning) {
-            dismissedResultKey = null
+    LaunchedEffect(isOwnedRunRunning) {
+        if (isOwnedRunRunning) {
             openFolderError = null
         }
     }
@@ -386,12 +438,8 @@ private fun ExportChaptersScreen(
         draftViewModel.loadChaptersIfNeeded(loadChaptersAction)
     }
 
-    LaunchedEffect(exportProgress.isRunning, exportProgress.isCompleted, exportProgress.errorMessage) {
-        draftViewModel.onExportStateObserved(
-            isRunning = exportProgress.isRunning,
-            isCompleted = exportProgress.isCompleted,
-            errorMessage = exportProgress.errorMessage
-        )
+    LaunchedEffect(exportProgress.runId, exportProgress.isRunning, exportProgress.isCompleted, exportProgress.isCancelled, exportProgress.errorMessage) {
+        draftViewModel.onExportStateObserved(exportProgress)
     }
 
     val openFolderLauncher = rememberLauncherForActivityResult(
@@ -441,19 +489,16 @@ private fun ExportChaptersScreen(
         }
     }
 
-    fun openSelectedBaseFolder() {
-        val uriString = selectedFolderUri
-        if (uriString.isBlank()) return
-        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: run {
-            openFolderError = "The selected folder address is invalid."
-            return
+    fun openOwnedOutputFolder() {
+        val result = ExportDestinationOpener.openFolder(
+            context = context,
+            folderUriString = ownedOutputTargetUri,
+            folderLabel = exportProgress.outputFolderName
+        )
+        openFolderError = when (result) {
+            is OpenDestinationResult.Opened -> null
+            is OpenDestinationResult.Failed -> result.message
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "vnd.android.document/directory")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val started = runCatching { context.startActivity(intent) }.isSuccess
-        openFolderError = if (started) null else "No file manager on this device could open that folder."
     }
 
     Scaffold(
@@ -496,7 +541,25 @@ private fun ExportChaptersScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    if (exportProgress.isRunning) {
+                    if (isOtherRunRunning) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .testTag("export_other_run_banner")
+                        ) {
+                            Text(
+                                text = "Another export is running: ${exportProgress.outputFolderName.ifBlank { "in progress" }}. View in Recent exports.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    if (isOwnedRunRunning) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -560,15 +623,7 @@ private fun ExportChaptersScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
-                        val terminalResultKey = when {
-                            exportProgress.isCompleted -> "done:${exportProgress.exportedFilesCount}:${exportProgress.outputFolderName}:${exportProgress.m4aCreatedName}"
-                            exportProgress.isCancelled -> "cancelled:${exportProgress.exportedFilesCount}:${exportProgress.currentChapterNumber}"
-                            exportProgress.errorMessage != null -> "error:${exportProgress.errorMessage}:${exportProgress.currentChapterNumber}:${exportProgress.exportedFilesCount}"
-                            else -> null
-                        }
-                        val showTerminalCard = terminalResultKey != null && terminalResultKey != dismissedResultKey
-
-                        if (showTerminalCard && exportProgress.isCompleted) {
+                        if (showOwnedTerminalCard && exportProgress.isCompleted) {
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer
@@ -587,11 +642,21 @@ private fun ExportChaptersScreen(
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = buildString {
-                                                append("Saved ${exportProgress.exportedFilesCount} file(s) to ${exportProgress.outputFolderName}")
-                                                exportProgress.m4aCreatedName?.let { append(" • $it") }
-                                            },
+                                            text = ownedTerminalLedger?.headline?.takeIf { it.isNotBlank() }
+                                                ?: "Saved $ownedSavedCount MP3 chapter(s) to ${exportProgress.outputFolderName}",
                                             style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    if (ownedTerminalLedger != null &&
+                                        (ownedTerminalLedger.skippedChapters.isNotEmpty() || ownedTerminalLedger.priorSucceededCount > 0)
+                                    ) {
+                                        Spacer(Modifier.height(6.dp))
+                                        ExportLedgerDetailsPanel(
+                                            ledger = ownedTerminalLedger,
+                                            isBusy = draft.isSubmitting || isOtherRunRunning,
+                                            onRetryMode = { mode -> retryCoordinator.requestRetry(ownedTerminalLedger, mode) },
+                                            showHeadline = false,
+                                            compactActions = true
                                         )
                                     }
                                     if (openFolderError != null) {
@@ -607,19 +672,27 @@ private fun ExportChaptersScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        if (selectedFolderUri.isNotBlank()) {
+                                        if (!ownedOutputTargetUri.isNullOrBlank()) {
                                             TextButton(
-                                                onClick = { openSelectedBaseFolder() },
+                                                onClick = { openOwnedOutputFolder() },
                                                 modifier = Modifier.testTag("export_open_selected_folder_button")
                                             ) {
                                                 Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("Open selected folder")
+                                                Text(if (isOwnedRootOnly) "Browse export location" else "Open output folder")
+                                            }
+                                        }
+                                        if (exportProgress.savedArtifactUris.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = { showSavedFilesDialog = true },
+                                                modifier = Modifier.testTag("export_saved_files_button")
+                                            ) {
+                                                Text("Saved files (${exportProgress.savedArtifactUris.size})")
                                             }
                                         }
                                         TextButton(
                                             onClick = {
-                                                dismissedResultKey = terminalResultKey
+                                                ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) }
                                                 openFolderError = null
                                                 draftViewModel.resetForCreateAnother(loadChaptersAction)
                                             },
@@ -630,7 +703,7 @@ private fun ExportChaptersScreen(
                                     }
                                 }
                             }
-                        } else if (showTerminalCard && exportProgress.isCancelled) {
+                        } else if (showOwnedTerminalCard && exportProgress.isCancelled) {
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceVariant
@@ -641,42 +714,51 @@ private fun ExportChaptersScreen(
                                     .testTag("export_cancelled_card")
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(
-                                        text = buildString {
-                                            append("Export cancelled")
-                                            if (exportProgress.exportedFilesCount > 0) {
-                                                append(" · ${exportProgress.exportedFilesCount} file(s) completed before cancellation")
-                                            }
-                                            append(". Cancelled exports cannot resume from the exact stopped chunk.")
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    if (ownedTerminalLedger != null) {
+                                        ExportLedgerDetailsPanel(
+                                            ledger = ownedTerminalLedger,
+                                            isBusy = draft.isSubmitting || isOtherRunRunning,
+                                            onRetryMode = { mode -> retryCoordinator.requestRetry(ownedTerminalLedger, mode) },
+                                            showHeadline = true,
+                                            compactActions = true
+                                        )
+                                    } else {
+                                        Text(
+                                            text = buildString {
+                                                append("Export cancelled")
+                                                if (ownedSavedCount > 0) {
+                                                    append(" · $ownedSavedCount file(s) completed before cancellation")
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Spacer(Modifier.height(4.dp))
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        if (draftViewModel.hasRetryableSubmission()) {
+                                        if (ownedTerminalLedger == null && isOwnedRun && draftViewModel.hasRetryableSubmission()) {
                                             TextButton(
                                                 onClick = {
                                                     draftViewModel.retryLastSubmittedExport { config ->
                                                         AudioExportService.startExport(context, config)
                                                     }
                                                 },
-                                                enabled = !draft.isSubmitting,
+                                                enabled = !draft.isSubmitting && !isOtherRunRunning,
                                                 modifier = Modifier.testTag("export_retry_from_start_button")
                                             ) {
                                                 Text("Retry from start")
                                             }
                                         }
-                                        TextButton(onClick = { dismissedResultKey = terminalResultKey }) {
+                                        TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
                                             Text("Dismiss")
                                         }
                                     }
                                 }
                             }
-                        } else if (showTerminalCard && exportProgress.errorMessage != null) {
+                        } else if (showOwnedTerminalCard && exportProgress.errorMessage != null) {
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer
@@ -687,32 +769,28 @@ private fun ExportChaptersScreen(
                                     .testTag("export_failed_card")
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(
-                                        text = exportProgress.errorMessage.orEmpty(),
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                    if (exportProgress.currentChapterNumber > 0 || exportProgress.exportedFilesCount > 0) {
+                                    if (ownedTerminalLedger != null) {
+                                        ExportLedgerDetailsPanel(
+                                            ledger = ownedTerminalLedger,
+                                            isBusy = draft.isSubmitting || isOtherRunRunning,
+                                            onRetryMode = { mode -> retryCoordinator.requestRetry(ownedTerminalLedger, mode) },
+                                            showHeadline = true,
+                                            compactActions = true
+                                        )
+                                    } else {
+                                        Text(
+                                            text = exportProgress.errorMessage.orEmpty(),
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    if (openFolderError != null) {
                                         Spacer(Modifier.height(4.dp))
-                                        val details = buildString {
-                                            if (exportProgress.currentChapterNumber > 0 && exportProgress.totalChapters > 0) {
-                                                append("Last chapter: ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters}")
-                                                if (exportProgress.currentChapterTitle.isNotBlank()) {
-                                                    append(" (${exportProgress.currentChapterTitle})")
-                                                }
-                                            }
-                                            if (exportProgress.exportedFilesCount > 0) {
-                                                if (isNotEmpty()) append(" · ")
-                                                append("${exportProgress.exportedFilesCount} file(s) completed before failure")
-                                            }
-                                        }
-                                        if (details.isNotBlank()) {
-                                            Text(
-                                                text = details,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onErrorContainer
-                                            )
-                                        }
+                                        Text(
+                                            text = openFolderError.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
                                     }
                                     if (draft.submitError != null) {
                                         Spacer(Modifier.height(4.dp))
@@ -727,20 +805,64 @@ private fun ExportChaptersScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        if (draftViewModel.hasRetryableSubmission()) {
+                                        if (!ownedOutputTargetUri.isNullOrBlank()) {
+                                            TextButton(
+                                                onClick = { openOwnedOutputFolder() },
+                                                modifier = Modifier.testTag("export_open_selected_folder_button")
+                                            ) {
+                                                Text(if (isOwnedRootOnly) "Browse export location" else "Open output folder")
+                                            }
+                                        }
+                                        if (exportProgress.savedArtifactUris.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = { showSavedFilesDialog = true },
+                                                modifier = Modifier.testTag("export_saved_files_button")
+                                            ) {
+                                                Text("Saved files (${exportProgress.savedArtifactUris.size})")
+                                            }
+                                        }
+                                        if (ownedTerminalLedger == null && isOwnedRun && draftViewModel.hasRetryableSubmission()) {
                                             TextButton(
                                                 onClick = {
                                                     draftViewModel.retryLastSubmittedExport { config ->
                                                         AudioExportService.startExport(context, config)
                                                     }
                                                 },
-                                                enabled = !draft.isSubmitting,
+                                                enabled = !draft.isSubmitting && !isOtherRunRunning,
                                                 modifier = Modifier.testTag("export_retry_from_start_button")
                                             ) {
                                                 Text("Retry from start")
                                             }
                                         }
-                                        TextButton(onClick = { dismissedResultKey = terminalResultKey }) {
+                                        TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
+                                            Text("Dismiss")
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (persistedRecoverableLedger != null) {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .testTag("export_persisted_incomplete_card")
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    ExportLedgerDetailsPanel(
+                                        ledger = persistedRecoverableLedger,
+                                        isBusy = draft.isSubmitting || isOtherRunRunning,
+                                        onRetryMode = { mode -> retryCoordinator.requestRetry(persistedRecoverableLedger, mode) },
+                                        showHeadline = true,
+                                        compactActions = true
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        TextButton(onClick = { draftViewModel.dismissTerminalRun(persistedRecoverableLedger.runId) }) {
                                             Text("Dismiss")
                                         }
                                     }
@@ -972,9 +1094,7 @@ private fun ExportChaptersScreen(
     }
 
     if (editingChapterPos in chapters.indices) {
-        // Shared with Build from audio files (S14 step 2): both rename the same field,
-        // so both use the same dialog. Wording, blank-title rule and Save/Cancel are
-        // unchanged from the inline copy this replaced.
+        // Shared chapter rename dialog used by the export wizard.
         ChapterTitleDialog(
             initialValue = editChapterInitialTitle,
             onDismiss = { editingChapterPos = -1 },
@@ -1085,7 +1205,6 @@ private fun ExportChaptersScreen(
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
                     ReviewRow("Format", reviewSnapshot.formatLabel)
-                    ReviewRow("Keep MP3s", reviewSnapshot.keepMp3Label)
                     ReviewRow("Read-along sync", reviewSnapshot.syncLabel)
                     ReviewRow("Base folder", reviewSnapshot.baseFolderLabel)
                     ReviewRow("Planned output", reviewSnapshot.plannedOutputLabel)
@@ -1208,19 +1327,282 @@ private fun ExportChaptersScreen(
                     Spacer(Modifier.height(12.dp))
                 }
 
+                if (isOtherRunRunning) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("review_other_run_banner")
+                    ) {
+                        Text(
+                            text = "Another export is running: ${exportProgress.outputFolderName.ifBlank { "in progress" }}. View in Recent exports.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                if (isOwnedRunRunning) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("review_running_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = exportProgress.currentChapterTitle.ifBlank { "Exporting MP3 chapters..." },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    if (exportProgress.isPaused) append("Paused · ")
+                                    append("Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { exportProgress.currentChapterProgressPercent / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { exportProgress.batchProgressPercent / 100f },
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        if (exportProgress.isPaused) AudioExportService.resumeExport(context)
+                                        else AudioExportService.pauseExport(context)
+                                    },
+                                    modifier = Modifier.testTag("review_pause_export_button")
+                                ) {
+                                    Text(if (exportProgress.isPaused) "Resume" else "Pause")
+                                }
+                                TextButton(
+                                    onClick = { AudioExportService.cancelExport(context) },
+                                    modifier = Modifier.testTag("review_cancel_export_button")
+                                ) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+                    }
+                } else if (showOwnedTerminalCard && exportProgress.isCompleted) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("review_completed_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = ownedTerminalLedger?.headline?.takeIf { it.isNotBlank() }
+                                    ?: "Saved $ownedSavedCount MP3 chapter(s) to ${exportProgress.outputFolderName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            if (ownedTerminalLedger != null &&
+                                (ownedTerminalLedger.skippedChapters.isNotEmpty() || ownedTerminalLedger.priorSucceededCount > 0)
+                            ) {
+                                Spacer(Modifier.height(6.dp))
+                                ExportLedgerDetailsPanel(
+                                    ledger = ownedTerminalLedger,
+                                    isBusy = draft.isSubmitting || isOtherRunRunning,
+                                    onRetryMode = { mode -> retryCoordinator.requestRetry(ownedTerminalLedger, mode) },
+                                    showHeadline = false
+                                )
+                            }
+                            if (openFolderError != null) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = openFolderError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (!ownedOutputTargetUri.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = { openOwnedOutputFolder() },
+                                        modifier = Modifier.testTag("review_open_output_folder_button")
+                                    ) {
+                                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (isOwnedRootOnly) "Browse export location" else "Open output folder")
+                                    }
+                                }
+                                if (exportProgress.savedArtifactUris.isNotEmpty()) {
+                                    TextButton(onClick = { showSavedFilesDialog = true }) {
+                                        Text("Saved files (${exportProgress.savedArtifactUris.size})")
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) }
+                                        openFolderError = null
+                                        draftViewModel.resetForCreateAnother(loadChaptersAction)
+                                    }
+                                ) {
+                                    Text("Create another")
+                                }
+                            }
+                        }
+                    }
+                } else if (showOwnedTerminalCard && (exportProgress.isCancelled || exportProgress.errorMessage != null)) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (exportProgress.isCancelled) {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("review_terminal_error_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            if (ownedTerminalLedger != null) {
+                                ExportLedgerDetailsPanel(
+                                    ledger = ownedTerminalLedger,
+                                    isBusy = draft.isSubmitting || isOtherRunRunning,
+                                    onRetryMode = { mode -> retryCoordinator.requestRetry(ownedTerminalLedger, mode) },
+                                    showHeadline = true
+                                )
+                            } else {
+                                Text(
+                                    text = if (exportProgress.isCancelled) {
+                                        buildString {
+                                            append("Export cancelled")
+                                            if (ownedSavedCount > 0) append(" · $ownedSavedCount file(s) saved before cancellation")
+                                        }
+                                    } else {
+                                        exportProgress.errorMessage.orEmpty()
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (exportProgress.isCancelled) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    }
+                                )
+                            }
+                            if (openFolderError != null) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = openFolderError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (!ownedOutputTargetUri.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = { openOwnedOutputFolder() },
+                                        modifier = Modifier.testTag("review_open_output_folder_button")
+                                    ) {
+                                        Text(if (isOwnedRootOnly) "Browse export location" else "Open output folder")
+                                    }
+                                }
+                                if (exportProgress.savedArtifactUris.isNotEmpty()) {
+                                    TextButton(onClick = { showSavedFilesDialog = true }) {
+                                        Text("Saved files (${exportProgress.savedArtifactUris.size})")
+                                    }
+                                }
+                                if (ownedTerminalLedger == null && isOwnedRun && draftViewModel.hasRetryableSubmission()) {
+                                    TextButton(
+                                        onClick = {
+                                            draftViewModel.retryLastSubmittedExport { config ->
+                                                AudioExportService.startExport(context, config)
+                                            }
+                                        },
+                                        enabled = !draft.isSubmitting && !isOtherRunRunning
+                                    ) {
+                                        Text("Retry from start")
+                                    }
+                                }
+                                TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
+                                    Text("Dismiss")
+                                }
+                            }
+                        }
+                    }
+                } else if (persistedRecoverableLedger != null) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("review_persisted_incomplete_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            ExportLedgerDetailsPanel(
+                                ledger = persistedRecoverableLedger,
+                                isBusy = draft.isSubmitting || isOtherRunRunning,
+                                onRetryMode = { mode -> retryCoordinator.requestRetry(persistedRecoverableLedger, mode) },
+                                showHeadline = true
+                            )
+                            TextButton(onClick = { draftViewModel.dismissTerminalRun(persistedRecoverableLedger.runId) }) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
+
                 Button(
                     onClick = { launchExportNow() },
-                    enabled = draft.canSubmit && reviewSnapshot != null,
+                    enabled = draft.canSubmit && reviewSnapshot != null && !isOwnedRunRunning && !isOtherRunRunning,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
                         .testTag("start_batch_export_button")
                 ) {
-                    Text(if (draft.isSubmitting) "Starting export..." else "Start export")
+                    Text(
+                        when {
+                            draft.isSubmitting -> "Starting export..."
+                            isOwnedRunRunning -> "Export in progress..."
+                            isOtherRunRunning -> "Another export is running"
+                            else -> "Start export"
+                        }
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = { draftViewModel.setStep(3) },
+                    enabled = !isOwnedRunRunning,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Back to edit")
@@ -1535,43 +1917,8 @@ private fun ExportChaptersScreen(
                 HorizontalDivider()
                 Spacer(Modifier.height(14.dp))
 
-                // Advanced M4B Audiobook Section
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            Icons.Default.LibraryMusic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "One M4B file with chapters",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = "Builds AAC .m4b with exact chapter timestamps ($selectedCount ch) & synced text highlight",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = combineM4b,
-                        onCheckedChange = { draftViewModel.setCombineM4b(it) },
-                        modifier = Modifier.testTag("toggle_combine_m4b")
-                    )
-                }
-
+                // MP3 chapter export options (M4B creation retired in F01).
                 if (fileKey.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1583,45 +1930,23 @@ private fun ExportChaptersScreen(
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
-                                text = "Stores sync_map.json in <Book Title>/ so MP3 folders & M4B highlight sentences",
+                                text = "Stores sync_map.json in <Book Title>/ so MP3 folders highlight sentences",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(checked = syncWithEpub, onCheckedChange = { draftViewModel.setSyncWithEpub(it) })
                     }
+                    Spacer(Modifier.height(12.dp))
                 }
 
-                if (combineM4b) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Also keep the MP3 files",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Switch(checked = keepMp3s, onCheckedChange = { draftViewModel.setKeepMp3s(it) })
-                    }
-                }
-
-                // F8a: details and cover are part of every export, not only M4B. The
-                // service already honours coverOverrideUri for MP3 (APIC frame), so this
-                // is a layout change only.
-                Spacer(Modifier.height(12.dp))
                 Text(
                     text = "Audiobook Details & Cover Art",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.secondary
                 )
                 Text(
-                    text = if (combineM4b) {
-                        "Written into the M4B and into each MP3's tags."
-                    } else {
-                        "Written into each MP3's tags."
-                    },
+                    text = "Written into each MP3's tags.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1781,6 +2106,54 @@ private fun ExportChaptersScreen(
 
                         }
         }
+    }
+
+    if (showSavedFilesDialog && exportProgress.savedArtifactUris.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showSavedFilesDialog = false },
+            title = { Text("Saved MP3 files (${exportProgress.savedArtifactUris.size})") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    exportProgress.savedArtifactUris.forEachIndexed { idx, uriStr ->
+                        val label = runCatching {
+                            DocumentFile.fromSingleUri(context, Uri.parse(uriStr))?.name
+                        }.getOrNull() ?: Uri.parse(uriStr).lastPathSegment?.substringAfterLast('/') ?: "Chapter ${idx + 1}.mp3"
+                        TextButton(
+                            onClick = {
+                                val res = ExportDestinationOpener.openSingleFile(
+                                    context = context,
+                                    fileUriString = uriStr,
+                                    mimeType = "audio/mpeg"
+                                )
+                                openFolderError = when (res) {
+                                    is OpenDestinationResult.Opened -> null
+                                    is OpenDestinationResult.Failed -> res.message
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSavedFilesDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

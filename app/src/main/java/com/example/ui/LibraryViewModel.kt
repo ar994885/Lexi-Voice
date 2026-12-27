@@ -304,10 +304,22 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             rules.size to rules.count { it.scope == PronunciationScope.BOOK }
         }
 
+    /** Reactive count of rules actually eligible to transform edited EPUB display text (F06). */
+    fun observeEligibleExportDisplayRuleCount(bookId: Long): Flow<Int> =
+        app.pronunciationRepository.observeRulesForBook(bookId).map { rules ->
+            com.example.data.repo.PronunciationRepository.countEligibleForEpubDisplayExport(rules, bookId)
+        }
+
     fun observePronunciationCounts(bookId:Long):Flow<Pair<Int,Int>> =
         app.pronunciationRepository.observeRulesForBook(bookId).map{rules->
             val spoken=rules.filter{it.kind!="TERM"&&it.applyToAudio}
             spoken.size to spoken.count{it.scope==PronunciationScope.BOOK}
+        }
+
+    /** Total stored TERM rules (enabled + disabled) belonging exclusively to [bookId]. */
+    fun observeEditedTermCount(bookId: Long): Flow<Int> =
+        app.pronunciationRepository.observeTermRulesForBook(bookId).map { rules ->
+            com.example.data.repo.PronunciationRepository.countBookEditedTerms(rules, bookId)
         }
 
     fun scanDeviceForEpubs() {
@@ -346,7 +358,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun importSingleEpub(uri: Uri, onImported: (Long) -> Unit) {
+    fun importSingleEpub(
+        uri: Uri,
+        onRejected: (String) -> Unit = {},
+        onImported: (Long) -> Unit
+    ) {
         runCatching {
             app.contentResolver.takePersistableUriPermission(
                 uri,
@@ -354,9 +370,16 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         viewModelScope.launch {
-            val book = libraryRepo.importSingleEpubUri(uri)
-            if (book != null && book.id > 0L) {
-                onImported(book.id)
+            when (val result = libraryRepo.importSingleEpubUriChecked(uri)) {
+                is com.example.data.repo.SingleImportResult.Imported -> {
+                    if (result.book.id > 0L) onImported(result.book.id)
+                }
+                is com.example.data.repo.SingleImportResult.Rejected -> {
+                    onRejected("Could not import EPUB: ${result.reason}")
+                }
+                is com.example.data.repo.SingleImportResult.Unavailable -> {
+                    onRejected("File unavailable: ${result.reason}")
+                }
             }
         }
     }

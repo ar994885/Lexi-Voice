@@ -48,6 +48,7 @@ data class EditedEpubDraftState(
     val epubCheckDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
     val downloadFailed: Boolean = false,
+    val downloadErrorMessage: String? = null,
     val destinationUriString: String? = null,
     val destinationName: String = "",
     val destinationError: String? = null
@@ -216,7 +217,14 @@ class EditedEpubDraftViewModel : ViewModel() {
     fun startOfficialDownload(context: Context, onComplete: (Boolean) -> Unit) {
         if (_state.value.epubCheckDownloading) return
         val appContext = context.applicationContext
-        _state.update { it.copy(epubCheckDownloading = true, downloadProgress = 0f, downloadFailed = false) }
+        _state.update {
+            it.copy(
+                epubCheckDownloading = true,
+                downloadProgress = 0f,
+                downloadFailed = false,
+                downloadErrorMessage = null
+            )
+        }
         viewModelScope.launch {
             val ok = EpubCheckRunner.download(appContext) { p ->
                 _state.update { it.copy(downloadProgress = p.coerceIn(0f, 1f)) }
@@ -224,7 +232,8 @@ class EditedEpubDraftViewModel : ViewModel() {
             _state.update {
                 it.copy(
                     epubCheckDownloading = false,
-                    downloadFailed = !ok
+                    downloadFailed = !ok,
+                    downloadErrorMessage = if (ok) null else EpubCheckRunner.lastDownloadError
                 )
             }
             onComplete(ok)

@@ -101,10 +101,10 @@
             android:foregroundServiceType="mediaPlayback" />
 
         <!--
-          Export and M4B compilation produce media rather than syncing data, so
-          they declare mediaPlayback instead of dataSync. dataSync carries a
-          six-hour-per-24h budget on Android 15, which a long novel compile can
-          exceed; mediaPlayback has no such cap.
+          Audio export produces media rather than syncing data, so it declares
+          mediaPlayback instead of dataSync. dataSync carries a six-hour-per-24h
+          budget on Android 15, which a long novel export can exceed; mediaPlayback
+          has no such cap.
         -->
         <service
             android:name=".export.AudioExportService"
@@ -113,11 +113,6 @@
 
         <service
             android:name=".audiobook.M4bPlaybackService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
-
-        <service
-            android:name=".export.M4bCompileService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 

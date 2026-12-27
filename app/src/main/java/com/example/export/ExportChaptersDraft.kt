@@ -131,7 +131,9 @@ data class ExportDraftState(
     val customCoverError: String? = null,
     val isCopyingCover: Boolean = false,
     val isSubmitting: Boolean = false,
-    val submitError: String? = null
+    val submitError: String? = null,
+    val ownedRunId: String? = null,
+    val dismissedRunId: String? = null
 ) {
     val selectedCount: Int
         get() = chapters.count { it.isSelected }
@@ -425,8 +427,8 @@ object ExportDraftReducer {
                 )
             },
             m4aMetadata = M4aMetadataConfig(
-                enabled = state.combineM4b,
-                keepMp3Files = state.keepMp3s,
+                enabled = false,
+                keepMp3Files = true,
                 syncWithEpub = state.syncWithEpub,
                 title = state.metaTitle,
                 author = state.metaAuthor,
@@ -442,7 +444,8 @@ object ExportDraftReducer {
             localeTag = voice.localeTag,
             speechRate = voice.speechRate,
             pitch = voice.pitch,
-            multiVoiceEnabled = voice.multiVoiceEnabled
+            multiVoiceEnabled = voice.multiVoiceEnabled,
+            sourceKey = key
         )
     }
 }
@@ -676,11 +679,13 @@ class ExportChaptersDraftViewModel : ViewModel() {
     }
 
     fun setCombineM4b(enabled: Boolean) {
-        _state.update { it.copy(combineM4b = enabled) }
+        // M4B creation is retired (F01); keep MP3-only regardless of legacy callers.
+        _state.update { it.copy(combineM4b = false, keepMp3s = true) }
     }
 
     fun setKeepMp3s(enabled: Boolean) {
-        _state.update { it.copy(keepMp3s = enabled) }
+        // M4B creation is retired (F01); MP3 output is always kept.
+        _state.update { it.copy(combineM4b = false, keepMp3s = true) }
     }
 
     fun setSyncWithEpub(enabled: Boolean) {
@@ -820,7 +825,7 @@ class ExportChaptersDraftViewModel : ViewModel() {
      */
     fun trySubmitExport(
         voice: ExportVoiceParams,
-        startExport: (ExportBatchConfig) -> Unit
+        startExport: (ExportBatchConfig) -> ExportReservationResult
     ): Boolean {
         val current = _state.value
         if (current.isSubmitting) return false
@@ -838,16 +843,49 @@ class ExportChaptersDraftViewModel : ViewModel() {
             submittedCoverPaths.add(submittedCover)
         }
         return try {
-            lastSubmittedConfig = config
-            startExport(config)
-            _state.update { it.copy(step = 1) }
-            // Safety release if the service doesn't flip ExportStateHolder.isRunning promptly.
-            submitUnlockJob?.cancel()
-            submitUnlockJob = viewModelScope.launch {
-                delay(SUBMIT_LOCK_TIMEOUT_MS)
-                _state.update { it.copy(isSubmitting = false) }
+            when (val result = startExport(config)) {
+                is ExportReservationResult.Accepted -> {
+                    val accepted = result.config
+                    lastSubmittedConfig = accepted
+                    // Stay on Step 4 so a rapid double-tap on Start export can never fall
+                    // through to a chapter row on Step 1 (F03).
+                    _state.update {
+                        it.copy(
+                            ownedRunId = accepted.runId,
+                            dismissedRunId = null,
+                            submitError = null
+                        )
+                    }
+                    // Safety release if the service doesn't flip ExportStateHolder.isRunning promptly.
+                    submitUnlockJob?.cancel()
+                    submitUnlockJob = viewModelScope.launch {
+                        delay(SUBMIT_LOCK_TIMEOUT_MS)
+                        _state.update { it.copy(isSubmitting = false) }
+                    }
+                    true
+                }
+                is ExportReservationResult.RejectedBusy -> {
+                    if (submittedCover != null) submittedCoverPaths.remove(submittedCover)
+                    val titleSuffix = result.activeTitle?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    _state.update {
+                        it.copy(
+                            isSubmitting = false,
+                            submitError = "Another export is already running$titleSuffix. Wait for it to finish or cancel it in Recent exports."
+                        )
+                    }
+                    false
+                }
+                is ExportReservationResult.RejectedInvalid -> {
+                    if (submittedCover != null) submittedCoverPaths.remove(submittedCover)
+                    _state.update {
+                        it.copy(
+                            isSubmitting = false,
+                            submitError = result.reason.ifBlank { "Could not start audiobook export." }
+                        )
+                    }
+                    false
+                }
             }
-            true
         } catch (t: Throwable) {
             if (submittedCover != null) submittedCoverPaths.remove(submittedCover)
             _state.update {
@@ -863,13 +901,15 @@ class ExportChaptersDraftViewModel : ViewModel() {
     fun hasRetryableSubmission(): Boolean = lastSubmittedConfig != null
 
     /**
-     * Reruns the last validated [ExportBatchConfig] from the start (never claims resume
-     * from a failed chapter). Guards against duplicate taps.
+     * Submits a prebuilt/evaluated targeted retry or full-restart [ExportBatchConfig]
+     * under the same atomic submission lock as [trySubmitExport].
      */
-    fun retryLastSubmittedExport(startExport: (ExportBatchConfig) -> Unit): Boolean {
+    fun submitRetryConfig(
+        config: ExportBatchConfig,
+        startExport: (ExportBatchConfig) -> ExportReservationResult
+    ): Boolean {
         val current = _state.value
         if (current.isSubmitting) return false
-        val config = lastSubmittedConfig ?: return false
         val overrideUri = config.m4aMetadata.coverOverrideUri
         if (!overrideUri.isNullOrBlank() && overrideUri.startsWith("file://")) {
             val path = Uri.parse(overrideUri).path
@@ -884,14 +924,49 @@ class ExportChaptersDraftViewModel : ViewModel() {
             }
         }
         _state.update { it.copy(isSubmitting = true, submitError = null) }
+        val normalizedConfig = config.copy(
+            runId = "",
+            m4aMetadata = config.m4aMetadata.normalizedMp3Only()
+        )
         return try {
-            startExport(config)
-            submitUnlockJob?.cancel()
-            submitUnlockJob = viewModelScope.launch {
-                delay(SUBMIT_LOCK_TIMEOUT_MS)
-                _state.update { it.copy(isSubmitting = false) }
+            when (val result = startExport(normalizedConfig)) {
+                is ExportReservationResult.Accepted -> {
+                    val accepted = result.config
+                    lastSubmittedConfig = accepted
+                    _state.update {
+                        it.copy(
+                            ownedRunId = accepted.runId,
+                            dismissedRunId = null,
+                            submitError = null
+                        )
+                    }
+                    submitUnlockJob?.cancel()
+                    submitUnlockJob = viewModelScope.launch {
+                        delay(SUBMIT_LOCK_TIMEOUT_MS)
+                        _state.update { it.copy(isSubmitting = false) }
+                    }
+                    true
+                }
+                is ExportReservationResult.RejectedBusy -> {
+                    val titleSuffix = result.activeTitle?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    _state.update {
+                        it.copy(
+                            isSubmitting = false,
+                            submitError = "Another export is already running$titleSuffix. Wait for it to finish or cancel it in Recent exports."
+                        )
+                    }
+                    false
+                }
+                is ExportReservationResult.RejectedInvalid -> {
+                    _state.update {
+                        it.copy(
+                            isSubmitting = false,
+                            submitError = result.reason.ifBlank { "Could not retry audiobook export." }
+                        )
+                    }
+                    false
+                }
             }
-            true
         } catch (t: Throwable) {
             _state.update {
                 it.copy(
@@ -903,7 +978,21 @@ class ExportChaptersDraftViewModel : ViewModel() {
         }
     }
 
-    /** Resets the wizard cleanly for a brand-new export while keeping already-submitted covers alive. */
+    /**
+     * Reruns the last validated [ExportBatchConfig] from the start as a brand-new run
+     * (never claims resume from a failed chapter). Guards against duplicate taps and busy state.
+     */
+    fun retryLastSubmittedExport(startExport: (ExportBatchConfig) -> ExportReservationResult): Boolean {
+        val config = lastSubmittedConfig ?: return false
+        return submitRetryConfig(config, startExport)
+    }
+
+    fun dismissTerminalRun(runId: String) {
+        if (runId.isBlank()) return
+        _state.update { it.copy(dismissedRunId = runId) }
+    }
+
+    /** Resets the wizard cleanly for a brand-new export while keeping already-submitted covers alive and leaving global runner state untouched. */
     fun resetForCreateAnother(loader: suspend () -> List<SelectableExportChapter>) {
         val current = _state.value
         val key = current.sourceKey ?: return
@@ -926,8 +1015,10 @@ class ExportChaptersDraftViewModel : ViewModel() {
         startLoad(key, loader)
     }
 
-    fun onExportStateObserved(isRunning: Boolean, isCompleted: Boolean, errorMessage: String?) {
-        if (isRunning || isCompleted || errorMessage != null) {
+    fun onExportStateObserved(state: ExportProgressState) {
+        val owned = _state.value.ownedRunId
+        val matchesOwned = owned != null && state.runId == owned
+        if (matchesOwned && (state.isRunning || state.isCompleted || state.isCancelled || state.errorMessage != null)) {
             submitUnlockJob?.cancel()
             if (_state.value.isSubmitting) {
                 _state.update { it.copy(isSubmitting = false) }

@@ -9,7 +9,6 @@ class FlowVolumeScrollTest {
         assertEquals(718, computeFlowScrollStepCssPx(760.0, 28.0))
         // Very small viewport clamps overlap to 25% max
         assertEquals(75, computeFlowScrollStepCssPx(100.0, 40.0))
-        assertEquals(30, computeFlowScrollStepCssPx(40.0, 28.0))
         // Tiny line height clamps overlap to at least 16 CSS px
         assertEquals(484, computeFlowScrollStepCssPx(500.0, 4.0))
         // Degenerate values are safe

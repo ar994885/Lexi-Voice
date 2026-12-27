@@ -438,10 +438,23 @@ fun ReaderTypographySheet(
                             readerSettings.bookTypographyEnabled, "reader_book_typography") { enabled ->
                             onUpdateSettings { it.copy(bookTypographyEnabled = enabled) }
                         }
-                        ReaderSwitchRow("EPUB default typography", "Use the original font, size, line-height and alignment; reader geometry and custom CSS still apply.",
-                            readerSettings.typography.publisherTypography && readerSettings.usePublisherStyling, "type_publisher_default") { enabled ->
-                            onUpdateSettings { it.copy(usePublisherStyling = if (enabled) true else it.usePublisherStyling,
-                                typography = it.typography.copy(publisherTypography = enabled)) }
+                        ReaderSwitchRow("EPUB default typography", "Use the original font, size, line-height and alignment as your base; reader geometry and custom CSS still apply.",
+                            readerSettings.typography.publisherTypography, "type_publisher_default") { enabled ->
+                            onUpdateSettings {
+                                it.copy(
+                                    typography = it.typography.copy(
+                                        publisherTypography = enabled,
+                                        originalOverrides = if (enabled) emptySet() else it.typography.originalOverrides
+                                    )
+                                )
+                            }
+                        }
+                        if (readerSettings.typography.publisherTypography && !readerSettings.usePublisherStyling) {
+                            Text(
+                                text = "Book formatting is currently off in Display & Theme; turn it on to use EPUB defaults.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         // Mode and page-turn live at the top of the panel the reader opens most often.
                         // Switching does not reload the chapter: both surfaces restore from the same
@@ -459,7 +472,13 @@ fun ReaderTypographySheet(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
-                                        onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp - 1f).coerceIn(12f, 36f), typography = it.typography.copy(publisherTypography = false, overrideTextSize = true)) }
+                                        onUpdateSettings {
+                                            it.copy(
+                                                fontSizeSp = (it.fontSizeSp - 1f).coerceIn(12f, 36f),
+                                                typography = it.typography.copy(overrideTextSize = true)
+                                                    .withExplicitOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+                                            )
+                                        }
                                     },
                                     modifier = Modifier.testTag("sheet_font_minus")
                                 ) {
@@ -471,7 +490,13 @@ fun ReaderTypographySheet(
                     )
                     IconButton(
                         onClick = {
-                            onUpdateSettings { it.copy(fontSizeSp = (it.fontSizeSp + 1f).coerceIn(12f, 36f), typography = it.typography.copy(publisherTypography = false, overrideTextSize = true)) }
+                            onUpdateSettings {
+                                it.copy(
+                                    fontSizeSp = (it.fontSizeSp + 1f).coerceIn(12f, 36f),
+                                    typography = it.typography.copy(overrideTextSize = true)
+                                        .withExplicitOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+                                )
+                            }
                         },
                         modifier = Modifier.testTag("sheet_font_plus")
                     ) {
@@ -481,7 +506,15 @@ fun ReaderTypographySheet(
             }
             ReaderSettledSlider(
                 value = readerSettings.fontSizeSp.coerceIn(12f, 36f),
-                onValueChange = { sz -> onUpdateSettings { it.copy(fontSizeSp = sz, typography = it.typography.copy(publisherTypography = false, overrideTextSize = true)) } },
+                onValueChange = { sz ->
+                    onUpdateSettings {
+                        it.copy(
+                            fontSizeSp = sz,
+                            typography = it.typography.copy(overrideTextSize = true)
+                                .withExplicitOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+                        )
+                    }
+                },
                 valueRange = 12f..36f,
                 modifier = Modifier.testTag("sheet_font_size_slider")
             )
@@ -510,7 +543,17 @@ fun ReaderTypographySheet(
                 ReaderFontFamily.entries.forEach { family ->
                     FilterChip(
                         selected = readerSettings.fontFamily == family,
-                        onClick = { onUpdateSettings { it.copy(fontFamily = family, typography = it.typography.copy(publisherTypography = false)) } },
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    fontFamily = family,
+                                    typography = it.typography.withOverrideState(
+                                        com.example.data.prefs.TypographyOverrideField.STORY_FONT,
+                                        family != ReaderFontFamily.ORIGINAL
+                                    )
+                                )
+                            }
+                        },
                         leadingIcon = if (readerSettings.fontFamily == family) {
                             { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                         } else null,
@@ -571,7 +614,14 @@ fun ReaderTypographySheet(
             }
             ReaderSettledSlider(
                 value = readerSettings.lineSpacing.coerceIn(1.0f, 2.2f),
-                onValueChange = { sp -> onUpdateSettings { it.copy(lineSpacing = sp, typography = it.typography.copy(publisherTypography = false)) } },
+                onValueChange = { sp ->
+                    onUpdateSettings {
+                        it.copy(
+                            lineSpacing = sp,
+                            typography = it.typography.withExplicitOverride(com.example.data.prefs.TypographyOverrideField.LINE_SPACING)
+                        )
+                    }
+                },
                 valueRange = 1.0f..2.2f
             )
 
@@ -585,7 +635,15 @@ fun ReaderTypographySheet(
             }
             ReaderSettledSlider(
                 value = readerSettings.paragraphSpacingEm.coerceIn(0f, 2.0f),
-                onValueChange = { ps -> onUpdateSettings { it.copy(paragraphSpacingEm = ps, typography = it.typography.copy(publisherTypography = false, overrideParagraphSpacing = true)) } },
+                onValueChange = { ps ->
+                    onUpdateSettings {
+                        it.copy(
+                            paragraphSpacingEm = ps,
+                            typography = it.typography.copy(overrideParagraphSpacing = true)
+                                .withExplicitOverride(com.example.data.prefs.TypographyOverrideField.PARAGRAPH_SPACING)
+                        )
+                    }
+                },
                 valueRange = 0.0f..2.0f
             )
 
@@ -616,7 +674,17 @@ fun ReaderTypographySheet(
                 ReaderTextAlign.entries.forEach { align ->
                     FilterChip(
                         selected = readerSettings.textAlign == align,
-                        onClick = { onUpdateSettings { it.copy(textAlign = align, typography = it.typography.copy(publisherTypography = false)) } },
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    textAlign = align,
+                                    typography = it.typography.withOverrideState(
+                                        com.example.data.prefs.TypographyOverrideField.TEXT_ALIGN,
+                                        align != ReaderTextAlign.PUBLISHER
+                                    )
+                                )
+                            }
+                        },
                         leadingIcon = {
                             val icon = when (align) {
                                 ReaderTextAlign.JUSTIFY -> Icons.Default.FormatAlignJustify
@@ -686,7 +754,7 @@ fun ReaderTypographySheet(
                     Switch(
                         checked = readerSettings.usePublisherStyling,
                         onCheckedChange = { checked ->
-                            onUpdateSettings { it.copy(usePublisherStyling = checked, typography = if (checked) it.typography else it.typography.copy(publisherTypography = false)) }
+                            onUpdateSettings { it.copy(usePublisherStyling = checked) }
                         },
                         modifier = Modifier.testTag("reader_publisher_styling_switch")
                     )

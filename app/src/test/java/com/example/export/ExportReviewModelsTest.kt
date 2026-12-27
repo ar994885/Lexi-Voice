@@ -85,15 +85,13 @@ class ExportReviewModelsTest {
 
     @Test
     fun sizeEstimator_matchesFixedBitrateDecimalMath() {
-        assertEquals(72.0, ExportSizeEstimator.estimateAudioPayloadMb(100, combineM4b = false, keepMp3s = true), 0.0001)
-        assertEquals(48.0, ExportSizeEstimator.estimateAudioPayloadMb(100, combineM4b = true, keepMp3s = false), 0.0001)
-        assertEquals(120.0, ExportSizeEstimator.estimateAudioPayloadMb(100, combineM4b = true, keepMp3s = true), 0.0001)
+        assertEquals(72.0, ExportSizeEstimator.estimateAudioPayloadMb(100), 0.0001)
         assertEquals("72 MB", ExportSizeEstimator.formatDecimalSize(72.0))
         assertEquals("1.08 GB", ExportSizeEstimator.formatDecimalSize(1080.0))
         assertEquals("0 MB", ExportSizeEstimator.formatDecimalSize(0.0))
-        assertEquals(0.0, ExportSizeEstimator.estimateAudioPayloadMb(-5, combineM4b = false, keepMp3s = false), 0.0001)
-        assertTrue(ExportSizeEstimator.formatPayloadNote(combineM4b = true, keepMp3s = true).contains("96 kbps"))
-        assertTrue(ExportSizeEstimator.formatPayloadNote(combineM4b = true, keepMp3s = true).contains("64 kbps"))
+        assertEquals(0.0, ExportSizeEstimator.estimateAudioPayloadMb(-5), 0.0001)
+        assertTrue(ExportSizeEstimator.formatPayloadNote().contains("96 kbps"))
+        assertFalse(ExportSizeEstimator.formatPayloadNote().contains("64 kbps"))
     }
 
     @Test
@@ -141,13 +139,13 @@ class ExportReviewModelsTest {
         assertEquals("2, 7–9, 50", snapshot.compactRangesLabel)
         assertEquals(1, snapshot.renamedCount)
         assertEquals(50, snapshot.estimatedMinutes)
-        assertEquals("MP3 chapters + chaptered M4B", snapshot.formatLabel)
+        assertEquals("MP3 chapters (96 kbps)", snapshot.formatLabel)
         assertEquals("Example TTS (off)", snapshot.engineLabel)
         assertEquals("1.25×", snapshot.speedLabel)
         assertEquals("0.90", snapshot.pitchLabel)
         assertTrue(snapshot.characterVoicesLabel.contains("saved scripts only"))
         assertTrue(snapshot.plannedOutputLabel.contains("Exports/Epic_ Volume 1/"))
-        assertTrue(snapshot.sizeEstimateLabel.contains("~60 MB"))
+        assertTrue(snapshot.sizeEstimateLabel.contains("~36 MB"))
         assertEquals(listOf(1, 6, 7, 8, 49), snapshot.config.chapters.map { it.index })
         assertEquals(listOf("ch7_a.xhtml", "ch7_b.xhtml"), snapshot.config.chapters[1].hrefs)
         assertEquals(2, snapshot.chapterItems[1].fragmentCount)

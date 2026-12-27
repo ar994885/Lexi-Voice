@@ -124,8 +124,11 @@ class ExportChaptersDraftTest {
         assertEquals("Narrator X", reloaded.metaNarrator)
         assertEquals("2027", reloaded.metaYear)
         assertEquals("Sci-Fi", reloaded.metaGenre)
-        assertTrue(reloaded.combineM4b)
-        assertFalse(reloaded.keepMp3s)
+        val built = ExportDraftReducer.buildBatchConfig(reloaded, defaultVoice())
+        assertNotNull(built)
+        assertFalse(built!!.m4aMetadata.enabled)
+        assertTrue(built.m4aMetadata.keepMp3Files)
+        assertEquals(key, built.sourceKey)
     }
 
     @Test
@@ -305,9 +308,10 @@ class ExportChaptersDraftTest {
         assertEquals("One", config.chapters[0].originalTitle)
         assertEquals(listOf("one.xhtml", "one_b.xhtml"), config.chapters[0].hrefs)
         assertEquals("Two", config.chapters[1].exportTitle)
-        assertTrue(config.m4aMetadata.enabled)
+        assertFalse(config.m4aMetadata.enabled)
         assertTrue(config.m4aMetadata.keepMp3Files)
         assertTrue(config.m4aMetadata.syncWithEpub)
+        assertEquals(key, config.sourceKey)
         assertEquals("Meta Title", config.m4aMetadata.title)
         assertEquals("Meta Author", config.m4aMetadata.author)
         assertEquals("Meta Series", config.m4aMetadata.album)
@@ -359,5 +363,91 @@ class ExportChaptersDraftTest {
         assertEquals("Finale Custom", config.chapters.last().exportTitle)
         assertFalse(reloaded.needsReconciliation)
         assertTrue("5,000-chapter draft flow took ${elapsedMs}ms", elapsedMs < 5_000)
+    }
+
+    @Test
+    fun trySubmitExport_staysOnStep4_rejectsBusyWithoutLosingSelection_andFiltersStaleCallbacks() {
+        val vm = ExportChaptersDraftViewModel()
+        val key = ExportDraftSourceKey.forEpub("book-f03", isDirectPath = true)
+        val tempCache = createTempDir(prefix = "export_draft_test_")
+        try {
+            vm.ensureInitialized(key, "Book F03", "Author", null, tempCache)
+            vm.setStep(4)
+            vm.setFolder("content://tree/out", "Out")
+            val loaded = (0 until 5).map { chapter(it) }
+            val stateAfterChapters = ExportDraftReducer.applyLoadedChapters(vm.state.value, loaded)
+            // Use public reducer path via reloadChapters? Actually test via ViewModel with synchronous loader helper:
+            assertEquals(4, stateAfterChapters.step)
+            assertEquals(5, stateAfterChapters.selectedCount)
+
+            // Verify atomic reservation enforces single-flight and MP3-only normalization.
+            ExportStateHolder.reset()
+            val cfgA = ExportDraftReducer.buildBatchConfig(stateAfterChapters, defaultVoice())!!
+            val resA = ExportStateHolder.tryReserveRun(cfgA)
+            assertTrue(resA is ExportReservationResult.Accepted)
+            val runA = (resA as ExportReservationResult.Accepted).config
+            assertTrue(runA.runId.isNotBlank())
+            assertFalse(runA.m4aMetadata.enabled)
+            assertTrue(runA.m4aMetadata.keepMp3Files)
+
+            val cfgB = cfgA.copy(sourceTitle = "Book B")
+            val resB = ExportStateHolder.tryReserveRun(cfgB)
+            assertTrue(resB is ExportReservationResult.RejectedBusy)
+            assertEquals(runA.runId, (resB as ExportReservationResult.RejectedBusy).activeRunId)
+
+            // Stale runId cannot overwrite active run state.
+            assertFalse(ExportStateHolder.updateForRun("stale-run") { it.copy(isCompleted = true) })
+            assertTrue(ExportStateHolder.updateForRun(runA.runId) { it.copy(runId = runA.runId, isRunning = true) })
+
+            ExportStateHolder.releaseReservation(runA.runId)
+            ExportStateHolder.updateForRun(runA.runId) { it.copy(isRunning = false, isCompleted = true) }
+
+            // Same source rerun gets a distinct runId.
+            val resA2 = ExportStateHolder.tryReserveRun(cfgA)
+            assertTrue(resA2 is ExportReservationResult.Accepted)
+            assertNotEquals(runA.runId, (resA2 as ExportReservationResult.Accepted).config.runId)
+            ExportStateHolder.reset()
+        } finally {
+            tempCache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun duplicateSameRunIdStart_andStaleCallbackAfterTerminal_areRejected() {
+        ExportStateHolder.reset()
+        val cfgA = ExportBatchConfig(
+            sourceTitle = "Book A",
+            bookFileKey = "/books/a.epub",
+            isDirectPath = true,
+            coverPath = null,
+            outputTreeUri = "content://tree/out",
+            outputFolderName = "Out",
+            chapters = listOf(ExportChapterRequest(0, "Ch 1", "Ch 1", "ch1.xhtml", wordCount = 100, estimatedMinutes = 1)),
+            m4aMetadata = M4aMetadataConfig()
+        )
+        val runA = (ExportStateHolder.tryReserveRun(cfgA) as ExportReservationResult.Accepted).config
+        // First START consumes the reservation config once.
+        val firstConsume = ExportStateHolder.consumeReservedConfig(runA.runId)
+        assertNotNull(firstConsume)
+        // Duplicate/replayed START carrying the exact same runId must be rejected.
+        assertNull(ExportStateHolder.consumeReservedConfig(runA.runId))
+        // Reservation stays held until finally calls releaseReservation.
+        assertEquals(runA.runId, ExportStateHolder.currentReservedRunId())
+        assertTrue(ExportStateHolder.tryReserveRun(cfgA) is ExportReservationResult.RejectedBusy)
+
+        assertTrue(ExportStateHolder.updateForRun(runA.runId) { it.copy(runId = runA.runId, isRunning = false, isCancelled = true) })
+        ExportStateHolder.releaseReservation(runA.runId)
+
+        // New run B starts and finishes cleanly.
+        val runB = (ExportStateHolder.tryReserveRun(cfgA.copy(sourceTitle = "Book B")) as ExportReservationResult.Accepted).config
+        assertNotNull(ExportStateHolder.consumeReservedConfig(runB.runId))
+        assertTrue(ExportStateHolder.updateForRun(runB.runId) { it.copy(runId = runB.runId, isRunning = false, isCompleted = true) })
+        ExportStateHolder.releaseReservation(runB.runId)
+
+        // Stale update from A must be rejected even though B is terminal and reservation is null.
+        assertFalse(ExportStateHolder.updateForRun(runA.runId) { it.copy(errorMessage = "stale overwrite") })
+        assertNull(ExportStateHolder.state.value.errorMessage)
+        assertEquals(runB.runId, ExportStateHolder.state.value.runId)
+        ExportStateHolder.reset()
     }
 }

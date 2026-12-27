@@ -22,9 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,7 +57,9 @@ import com.example.R
 import com.example.data.db.BookEntity
 import com.example.data.db.PronunciationRuleEntity
 import com.example.data.db.PronunciationScope
+import com.example.data.repo.PronunciationRepository
 import com.example.export.SessionExportHistory
+import com.example.ui.components.BookEditedTermsManagerSheet
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSectionHeader
@@ -89,20 +91,20 @@ internal fun countGlobalSpeechRules(rules: List<PronunciationRuleEntity>): Int =
 /**
  * S11 — Studio (landing).
  *
- * The three primary workflow tiles route into the audiobook creation wizard, edited EPUB
- * export, and M4B builder. Below them sit a global speech-only Pronunciation rules shortcut
- * and the session-only Recent exports strip.
+ * The two primary workflow tiles route into the MP3 audiobook creation wizard and edited EPUB
+ * export. Below them sit a global speech-only Pronunciation rules shortcut and the session-only
+ * Recent exports strip.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioScreen(
     books: List<BookEntity>,
     onOpenBook: (Long, String) -> Unit,
-    onBuildFromAudio: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenRecentExports: () -> Unit = {},
     onOpenPlayer: (Long) -> Unit = {},
-    onOpenPronunciationRules: () -> Unit = {}
+    onOpenPronunciationRules: () -> Unit = {},
+    onExportEditedBook: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as LexiVoiceApplication
@@ -112,10 +114,12 @@ fun StudioScreen(
     val allRules by app.pronunciationRepository.observeAllRules()
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val globalSpeechRuleCount = remember(allRules) { countGlobalSpeechRules(allRules) }
+    val editedTermCounts = remember(allRules) { PronunciationRepository.buildBookEditedTermCounts(allRules) }
     var pickerOpen by remember { mutableStateOf(false) }
-    // Which tile opened the picker. Carried into the Book screen so the two tiles stop
-    // doing the same thing.
+    // Which tile opened the picker. Carried into Book details for create/export-epub, or opens
+    // the shared Edited terms manager directly over Studio for "edited-terms".
     var pendingAction by remember { mutableStateOf("create") }
+    var managingEditedTermsBookId by rememberSaveable { mutableStateOf<Long?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     LexiScreenScaffold(title = stringResource(R.string.studio_title)) { innerPadding ->
@@ -151,15 +155,6 @@ fun StudioScreen(
                 )
             }
             item {
-                StudioTile(
-                    icon = Icons.Filled.Build,
-                    title = stringResource(R.string.studio_tile_build_title),
-                    body = stringResource(R.string.studio_tile_build_body),
-                    testTag = "studio_tile_build",
-                    onClick = onBuildFromAudio
-                )
-            }
-            item {
                 val rulesBody = when {
                     globalSpeechRuleCount == 1 -> "1 global speech-only rule for TTS & audio export"
                     globalSpeechRuleCount > 1 -> "$globalSpeechRuleCount global speech-only rules for TTS & audio export"
@@ -171,6 +166,18 @@ fun StudioScreen(
                     body = rulesBody,
                     testTag = "studio_pronunciation_rules_link",
                     onClick = onOpenPronunciationRules
+                )
+            }
+            item {
+                StudioTile(
+                    icon = Icons.Filled.EditNote,
+                    title = "Edited terms",
+                    body = "Review and manage book text corrections.",
+                    testTag = "studio_edited_terms_link",
+                    onClick = {
+                        pendingAction = "edited-terms"
+                        pickerOpen = true
+                    }
                 )
             }
             item {
@@ -188,7 +195,7 @@ fun StudioScreen(
                     }
                 )
                 Text(
-                    text = "This session",
+                    text = "Last 10 MP3 exports & this session",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.testTag("studio_recent_scope")
@@ -252,15 +259,22 @@ fun StudioScreen(
     }
 
     if (pickerOpen) {
+        val isEditedTermsPicker = pendingAction == "edited-terms"
         ModalBottomSheet(
             onDismissRequest = { pickerOpen = false },
             sheetState = sheetState
         ) {
             StudioBookPicker(
                 books = books,
+                showEditedTermsCounts = isEditedTermsPicker,
+                editedTermCounts = editedTermCounts,
                 onOpenBook = { bookId ->
                     pickerOpen = false
-                    onOpenBook(bookId, pendingAction)
+                    if (isEditedTermsPicker) {
+                        managingEditedTermsBookId = bookId
+                    } else {
+                        onOpenBook(bookId, pendingAction)
+                    }
                 },
                 onOpenLibrary = {
                     pickerOpen = false
@@ -268,6 +282,17 @@ fun StudioScreen(
                 }
             )
         }
+    }
+
+    managingEditedTermsBookId?.let { targetBookId ->
+        BookEditedTermsManagerSheet(
+            bookId = targetBookId,
+            onExportCopy = { id ->
+                managingEditedTermsBookId = null
+                onExportEditedBook(id)
+            },
+            onDismiss = { managingEditedTermsBookId = null }
+        )
     }
 }
 
@@ -317,6 +342,8 @@ private fun StudioTile(
 @Composable
 private fun StudioBookPicker(
     books: List<BookEntity>,
+    showEditedTermsCounts: Boolean = false,
+    editedTermCounts: Map<Long, Int> = emptyMap(),
     onOpenBook: (Long) -> Unit,
     onOpenLibrary: () -> Unit
 ) {
@@ -398,8 +425,15 @@ private fun StudioBookPicker(
             } else {
                 LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
                     items(items = filteredBooks, key = { it.id }) { book ->
-                        val meta = remember(book.author, book.chapterCount) {
-                            formatStudioBookMeta(book.author, book.chapterCount)
+                        val meta = remember(book.author, book.chapterCount, showEditedTermsCounts, editedTermCounts[book.id]) {
+                            if (showEditedTermsCounts) {
+                                val count = editedTermCounts[book.id] ?: 0
+                                listOf(book.author.trim(), "Edited terms ($count)")
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • ")
+                            } else {
+                                formatStudioBookMeta(book.author, book.chapterCount)
+                            }
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

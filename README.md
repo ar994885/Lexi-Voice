@@ -4,7 +4,7 @@
 # LexiVoice
 
 
-**Offline-first EPUB Reader, Text-to-Speech Player, and M4B Audiobook Studio for Android**
+**Offline-first EPUB Reader, Text-to-Speech Player, and Audiobook Studio for Android**
 
 
 [![Latest Release](https://img.shields.io/github/v/release/ar994885/Lexi-Voice?display_name=tag&style=for-the-badge&color=C96528&label=Latest%20Release)](https://github.com/ar994885/Lexi-Voice/releases/latest)
@@ -26,7 +26,7 @@
 **LexiVoice** turns your local EPUB collection into a distraction-free reading experience, a natural background Text-to-Speech (T2S) player, and a personal audiobook production studio—all running directly on your Android device with zero accounts, subscriptions, or cloud lock-in.
 
 
-Read comfortably with full publisher typography, listen hands-free with custom pronunciation rules and a floating overlay bubble, or batch-export entire books into ID3v2 cover-embedded **MP3** tracks and chaptered **M4B** audiobooks complete with interactive EPUB **Read-Along** synchronization.
+Read comfortably with full publisher typography, listen hands-free with custom pronunciation rules and a floating overlay bubble, or batch-export entire books into ID3v2 cover-embedded **MP3** chapter tracks complete with interactive EPUB **Read-Along** synchronization. Import and play existing M4B and other supported audiobook formats.
 
 
 ---
@@ -115,17 +115,15 @@ Read comfortably with full publisher typography, listen hands-free with custom p
 ---
 
 
-### 4. MP3 & M4B Audiobook Studio
+### 4. MP3 Audiobook Studio
 
 - **Batch Chapter Exporter**: Select individual chapters, **Select All**, **Deselect All**, or **Range Select** to synthesize spoken chapters into portable audio files inside organized per-book export folders.
 
 - **ID3v2 Cover-Art MP3 Tracks**: Encode chapter `.mp3` files complete with embedded book cover art and chapter metadata.
 
-- **Direct Chaptered `.m4b` Encoding**: Encode PCM/WAV audio directly to AAC `.m4b` audiobooks with embedded `chpl` chapter markers, `covr` artwork, and metadata tags.
-
 - **Incremental `sync_map.json`**: Automatically generates and updates sentence-level timing alignment maps as you export chapters progressively.
 
-- **Standalone M4B Builder**: Compile existing `.mp3`, `.wav`, or `.m4a` audio tracks into a single chaptered `.m4b` audiobook with custom cover selection and chapter ordering.
+- **Verified chapter exports and retry**: Validate MP3 output, record failed chapters, and retry only failures while preserving successful audio and matching timing maps.
 
 
 ---
@@ -133,7 +131,7 @@ Read comfortably with full publisher typography, listen hands-free with custom p
 
 ### 5. Integrated Audiobook Player & Read-Along
 
-- **Unified Audiobooks Tab**: Browse all generated and compiled `.m4b` audiobooks with linked book status and playback progress.
+- **Unified Audiobooks Tab**: Browse generated MP3 folders and imported M4B and other supported audiobooks with linked book status and playback progress.
 
 - **Thoughtful Listening Controls**: Powered by Media3 ExoPlayer with chapter sheet navigation, customizable skip-back and skip-forward intervals, and **1-second clamped resume rewind** so you never lose context after pausing.
 
@@ -168,13 +166,13 @@ LexiVoice operates completely offline and only requests permissions needed for t
 
 | :--- | :--- |
 
-| **Storage / All Files Access** | Scan local EPUB folders, import custom fonts/CSS, and save exported MP3/M4B audiobooks to your chosen folders. |
+| **Storage / All Files Access** | Scan local EPUB folders, import custom fonts/CSS, and save exported MP3 audiobooks to your chosen folders. |
 
 | **Notifications (`POST_NOTIFICATIONS`)** | Display playback controls and live progress while exporting chapters or playing audio in the background. |
 
 | **Display Over Other Apps** *(Optional)* | Required only if you enable the **Floating Overlay** mini-player bubble. |
 
-| **Ignore Battery Optimizations** *(Optional)* | Prevents Android from pausing long multi-chapter TTS-to-MP3/M4B batch exports when the screen is off. |
+| **Ignore Battery Optimizations** *(Optional)* | Prevents Android from pausing long multi-chapter TTS-to-MP3 batch exports when the screen is off. |
 
 
 ---
@@ -185,7 +183,7 @@ LexiVoice operates completely offline and only requests permissions needed for t
 
 - **Language & UI**: Kotlin, Jetpack Compose, Material Design 3, Navigation Compose
 
-- **Audio & Media**: AndroidX Media3 (ExoPlayer & MediaSession), `MediaCodec` / `MediaMuxer` (AAC & `.m4b` chapter muxing), Jump3r (MP3 encoding), Android `TextToSpeech`
+- **Audio & Media**: AndroidX Media3 (ExoPlayer & MediaSession), Jump3r (MP3 encoding), Android `TextToSpeech`
 
 - **EPUB & Persistence**: WebKit `WebViewAssetLoader`, Jsoup, Room + KSP, DataStore Preferences, WorkManager, Coil
 

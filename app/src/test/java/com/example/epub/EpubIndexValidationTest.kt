@@ -1,0 +1,141 @@
+package com.example.epub
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+class EpubIndexValidationTest {
+
+    private fun makeZip(entries: Map<String, String>): File {
+        val f = File.createTempFile("epub_idx_test", ".epub")
+        f.deleteOnExit()
+        ZipOutputStream(FileOutputStream(f)).use { zos ->
+            entries.forEach { (name, content) ->
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+        }
+        return f
+    }
+
+    @Test
+    fun validEpub3_andImperfectHtmlOnlyBook_indexAsValid() {
+        val valid = makeZip(
+            mapOf(
+                "mimetype" to "application/epub+zip",
+                "META-INF/container.xml" to """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
+                "content.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Real Book</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""",
+                "ch1.xhtml" to "<html><body><p>Once upon a time.</p></body></html>"
+            )
+        )
+        ZipFile(valid).use { zip ->
+            val res = EpubParser.indexZipForLibrary(zip, "real.epub")
+            assertTrue(res is EpubParser.EpubIndexResult.Valid)
+            assertEquals("Real Book", (res as EpubParser.EpubIndexResult.Valid).metadata.title)
+            assertEquals("Unknown Author", res.metadata.author)
+        }
+
+        val imperfect = makeZip(
+            mapOf("chapter1.html" to "<html><body><p>Recoverable chapter</p></body></html>")
+        )
+        ZipFile(imperfect).use { zip ->
+            val res = EpubParser.indexZipForLibrary(zip, "imperfect.epub")
+            assertTrue(res is EpubParser.EpubIndexResult.Valid)
+        }
+    }
+
+    @Test
+    fun emptyZip_andNonBookZip_indexAsInvalid() {
+        val emptyZip = makeZip(emptyMap())
+        ZipFile(emptyZip).use { zip ->
+            val res = EpubParser.indexZipForLibrary(zip, "empty.epub")
+            assertTrue(res is EpubParser.EpubIndexResult.Invalid)
+        }
+
+        val nonBook = makeZip(
+            mapOf("notes.txt" to "Not an EPUB at all", "META-INF/container.xml" to "<broken")
+        )
+        ZipFile(nonBook).use { zip ->
+            val res = EpubParser.indexZipForLibrary(zip, "fake.epub")
+            assertTrue(res is EpubParser.EpubIndexResult.Invalid)
+        }
+    }
+
+    @Test
+    fun libraryScanGuard_blocksPruningOnIncompleteTraversalOrErrors() {
+        val partial = com.example.data.repo.FolderTraversalResult(completed = false, unavailableCount = 1)
+        assertTrue(
+            !com.example.data.repo.LibraryScanGuard.shouldPruneMissing(
+                traversal = partial,
+                activeKeysCount = 0,
+                skippedInvalidCount = 0,
+                unavailableCount = 1
+            )
+        )
+        assertTrue(
+            !com.example.data.repo.LibraryScanGuard.shouldPruneMissing(
+                traversal = partial,
+                activeKeysCount = 3,
+                skippedInvalidCount = 0,
+                unavailableCount = 0
+            )
+        )
+
+        val completeWithInvalid = com.example.data.repo.FolderTraversalResult(completed = true, unavailableCount = 0)
+        assertTrue(
+            !com.example.data.repo.LibraryScanGuard.shouldPruneMissing(
+                traversal = completeWithInvalid,
+                activeKeysCount = 0,
+                skippedInvalidCount = 1,
+                unavailableCount = 0
+            )
+        )
+        assertTrue(
+            com.example.data.repo.LibraryScanGuard.shouldPruneMissing(
+                traversal = completeWithInvalid,
+                activeKeysCount = 0,
+                skippedInvalidCount = 0,
+                unavailableCount = 0
+            )
+        )
+        assertTrue(
+            com.example.data.repo.LibraryScanGuard.shouldPruneMissing(
+                traversal = completeWithInvalid,
+                activeKeysCount = 2,
+                skippedInvalidCount = 0,
+                unavailableCount = 0
+            )
+        )
+    }
+
+    @Test
+    fun libraryScanGuard_detectsSuspectFallbackRowsAndDirectTraversalWorks() {
+        val suspect = com.example.data.db.BookEntity(
+            fileKey = "/tmp/fake.epub",
+            folderKey = "/tmp",
+            isDirectPath = true,
+            title = "fake",
+            author = "Unknown Author",
+            chapterCount = 1,
+            coverPath = null,
+            language = ""
+        )
+        assertTrue(com.example.data.repo.LibraryScanGuard.isSuspectFallbackRow(suspect))
+        assertTrue(!com.example.data.repo.LibraryScanGuard.isSuspectFallbackRow(suspect.copy(chapterCount = 2)))
+        assertTrue(!com.example.data.repo.LibraryScanGuard.isSuspectFallbackRow(suspect.copy(author = "Real Author")))
+
+        val missingDir = File(System.getProperty("java.io.tmpdir"), "lexi_missing_${System.nanoTime()}")
+        val res = com.example.data.repo.LibraryScanGuard.traverseDirectTree(missingDir) {}
+        assertTrue(!res.completed)
+        assertTrue(res.unavailableCount > 0)
+    }
+}
