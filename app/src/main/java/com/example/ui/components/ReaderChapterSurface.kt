@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import android.content.Context
 import android.graphics.Color
-import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -78,6 +77,13 @@ internal class ReaderChapterSurface<T : WebView>(
             return null
         }
         buffers.stage(incoming)
+        // A real native candidate now owns the accepted JS chapter hold.
+        // The old renderer is display-only until visual readiness or failure.
+        active?.let { outgoing ->
+            runCatching {
+                outgoing.evaluateJavascript("window.LexiPaged && window.LexiPaged.confirmBoundarySurface();", null)
+            }
+        }
         incoming.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         incoming.settings.offscreenPreRaster = true
         // Attached and VISIBLE (not alpha zero/GONE) so the compositor can
@@ -91,10 +97,9 @@ internal class ReaderChapterSurface<T : WebView>(
         blocker.bringToFront()
         Log.d("LexiReaderRender", "preparing incoming chapter token=$request retainingPrevious=${active != null}")
         armWatchdog(request)
-        // Most chapter handoffs need no indicator; only signal a slow render.
-        postDelayed({
-            if (isCurrent(request) && active != null) status.visibility = View.VISIBLE
-        }, 650L)
+        // An existing page is the loading surface. Do not paint a transient
+        // message over it. The watchdog still shows an actionable retry if
+        // the candidate genuinely cannot become ready.
         return incoming to request
     }
 
@@ -115,6 +120,12 @@ internal class ReaderChapterSurface<T : WebView>(
     }
 
     private fun showRetry() {
+        // Roll back any provisional boundary preview on terminal failure.
+        active?.let { outgoing ->
+            runCatching {
+                outgoing.evaluateJavascript("window.LexiPaged && window.LexiPaged.cancelBoundarySurface();", null)
+            }
+        }
         status.text = "Chapter couldn't load. Tap to retry."
         status.visibility = View.VISIBLE
         blocker.setOnClickListener {
@@ -148,9 +159,10 @@ internal class ReaderChapterSurface<T : WebView>(
     fun present(request: Long, positionScript: String, canPresent: () -> Boolean, onPresented: () -> Unit) {
         if (!isCurrent(request) || !epoch.isAccepted(request)) return
         val incoming = pending ?: return
-        val deadline = SystemClock.uptimeMillis() + 1_000L
         var finished = false
-        var positioned = false
+        val beforePositionProbe = buildReaderPresentationProbe(includeVisibleImages = false)
+        val probeScript = buildReaderPresentationProbe(includeVisibleImages = true)
+        fun available(): Boolean = !finished && isCurrent(request) && canPresent()
         fun finish() {
             if (finished || !isCurrent(request) || !canPresent()) return
             if (paused) {
@@ -176,43 +188,60 @@ internal class ReaderChapterSurface<T : WebView>(
             Log.d("LexiReaderRender", "chapter visually presented token=$request")
             onPresented()
         }
+        // Readiness is not a timer. A late font or image can change the
+        // last-page geometry after a position command and before a compositor
+        // callback. Re-apply the same destination until the actual painted
+        // layout signature matches. The existing bounded watchdog handles
+        // terminal failures rather than exposing a provisional page.
         fun position() {
-            if (!isCurrent(request) || positioned) return
+            if (!available()) return
             if (paused) {
                 postDelayed({ position() }, 250L)
                 return
             }
-            positioned = true
-            incoming.evaluateJavascript(positionScript) {
-                if (!isCurrent(request) || finished) return@evaluateJavascript
-                incoming.postVisualStateCallback(request, object : WebView.VisualStateCallback() {
-                    override fun onComplete(requestId: Long) {
-                        if (requestId != request || !isCurrent(requestId) || finished) return
-                        incoming.postOnAnimation { incoming.postOnAnimation { finish() } }
+            fun retryWhenReady() {
+                if (available()) postDelayed({ position() }, 32L)
+            }
+            incoming.evaluateJavascript(beforePositionProbe) before@{ before ->
+                if (!available()) return@before
+                if (!isReaderPresentationReady(before) || paused) {
+                    retryWhenReady()
+                    return@before
+                }
+                incoming.evaluateJavascript(positionScript) positioned@{
+                    if (!available()) return@positioned
+                    incoming.evaluateJavascript(probeScript) snapshot@{ positioned ->
+                        if (!available()) return@snapshot
+                        if (!isReaderPresentationReady(positioned) || paused) {
+                            retryWhenReady()
+                            return@snapshot
+                        }
+                        incoming.postVisualStateCallback(request, object : WebView.VisualStateCallback() {
+                            override fun onComplete(requestId: Long) {
+                                if (requestId != request || !available()) return
+                                incoming.postOnAnimation {
+                                    incoming.postOnAnimation frame@{
+                                        if (!available()) return@frame
+                                        if (paused) {
+                                            retryWhenReady()
+                                            return@frame
+                                        }
+                                        incoming.evaluateJavascript(probeScript) verified@{ painted ->
+                                            if (!available()) return@verified
+                                            if (!paused && painted == positioned && isReaderPresentationReady(painted)) {
+                                                finish()
+                                            } else retryWhenReady()
+                                        }
+                                    }
+                                }
+                            }
+                        })
                     }
-                })
+                }
             }
         }
-        fun waitForFonts() {
-            if (!isCurrent(request) || positioned) return
-            if (paused) {
-                postDelayed({ waitForFonts() }, 250L)
-                return
-            }
-            if (SystemClock.uptimeMillis() >= deadline) {
-                position()
-                return
-            }
-            incoming.evaluateJavascript(
-                "(function(){ document.documentElement.getBoundingClientRect(); return (document.fonts && document.fonts.status === 'loading') ? 'loading' : 'ready'; })()"
-            ) { result ->
-                if (!isCurrent(request) || positioned) return@evaluateJavascript
-                if (result == "\"loading\"") postDelayed({ waitForFonts() }, 32L)
-                else position()
-            }
-        }
-        postDelayed({ position() }, 1_000L)
-        incoming.postOnAnimation { waitForFonts() }
+        incoming.postOnAnimation { position() }
+
     }
 
     fun resumeRendering() {
@@ -248,3 +277,52 @@ internal class ReaderChapterSurface<T : WebView>(
         buffers.releaseActive()?.let(destroyContent)
     }
 }
+
+
+// Android evaluateJavascript returns a JSON-encoded string. Never accept a
+// null/error, partially loaded image, or stale geometry as a ready frame.
+internal fun isReaderPresentationReady(value: String?): Boolean =
+    value?.startsWith("\"ready:") == true
+
+internal fun buildReaderPresentationProbe(includeVisibleImages: Boolean): String =
+    """
+        (function(){
+          var root = document.documentElement, body = document.body;
+          if (!root || !body || document.readyState !== 'complete' ||
+              root.clientWidth <= 0 || root.clientHeight <= 0) return 'waiting';
+          // Flush style/layout before checking fonts requested by the current
+          // theme, publisher typography or custom font injection.
+          root.getBoundingClientRect();
+          if (document.fonts && document.fonts.status === 'loading') return 'waiting';
+          var images = document.images || [];
+          for (var i=0; i<images.length; i++) {
+            var image = images[i];
+            if (image.complete) continue;
+            // Offscreen images with a known intrinsic ratio/dimension do not
+            // block navigation merely because their final pixels are decoding.
+            // Unknown eager dimensions can still change the requested last
+            // page. Lazy images outside the target viewport must not deadlock.
+            var known = (image.naturalWidth > 0 && image.naturalHeight > 0) ||
+                (image.getAttribute && /^[0-9]+$/.test(image.getAttribute('width') || '') &&
+                 /^[0-9]+$/.test(image.getAttribute('height') || '') &&
+                 +image.getAttribute('width') > 0 && +image.getAttribute('height') > 0);
+            var lazy = image.loading === 'lazy';
+            if (!lazy && !known) return 'waiting';
+            if (!$includeVisibleImages) continue;
+            var r = image.getBoundingClientRect();
+            if (r.right <= 0 || r.left >= root.clientWidth || r.bottom <= 0 ||
+                r.top >= root.clientHeight) continue;
+            // Only now is the intended viewport positioned; request a visible
+            // lazy asset eagerly so the covered incoming WebView can finish.
+            if (lazy) image.loading = 'eager';
+            return 'waiting';
+          }
+          var p = window.LexiPaged && window.LexiPaged.getState ? window.LexiPaged.getState() : null;
+          return 'ready:' + [
+            root.clientWidth, root.clientHeight,
+            p ? p.layoutRevision : root.scrollHeight, p ? p.page : body.scrollHeight,
+            p ? p.total : root.scrollWidth, p ? p.pageW : body.scrollWidth,
+            window.scrollX || 0, window.scrollY || 0
+          ].join(':');
+        })();
+    """.trimIndent()

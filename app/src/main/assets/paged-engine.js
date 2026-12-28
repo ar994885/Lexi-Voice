@@ -159,8 +159,17 @@
     measuredViewportW: 0,
     measuredViewportH: 0,
     liveFrame: null,
+    compatibility: {cloneSafe: false, reasons: [], corrections: 0, unresolved: false, bands: []},
+    compatibilityEdits: [],
+    compatibilityMedia: [],
+    pendingNeighbors: {},
+    sourceFrame: null,
+    layoutRevision: 0,
     holdingChapter: false,
     chapterHoldSequence: 0,
+    boundaryAcknowledged: false,
+    boundaryRestoreRatio: null,
+    boundarySurfacePending: false,
     neighbors: { next: null, prev: null },
     chapters: { hasPrev: null, hasNext: null },
     suppressClickUntil: 0,
@@ -341,6 +350,262 @@
     });
   }
 
+  // A clone is not the original publication document: IDs are removed,
+  // the body sits below the animation stage, and live media can restart.
+  // Classify once per document/layout generation, not inside drag frames.
+  // Unknown/inaccessible rules and excessive candidates fail to a live strip,
+  // never to guessed/synthetic pixels.
+  var COMPAT_NODE_LIMIT = 128;
+  var COMPAT_RULE_LIMIT = 1024;
+
+  function readerGeneratedSheet(node) {
+    var id = String(node && node.id || '');
+    return id === STYLE_ID || id.indexOf('lexi-') === 0;
+  }
+
+  function sheetKey(head, base) {
+    if (!head || !head.querySelectorAll) return null;
+    var nodes = head.querySelectorAll('style,link[rel~="stylesheet"]');
+    if (nodes.length > 32) return null;
+    var key = [], bytes = 0;
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (readerGeneratedSheet(n)) continue;
+      var attrs = ['media', 'type', 'title', 'rel', 'disabled'].map(function(a) { return n.getAttribute(a) || ''; });
+      if (String(n.tagName).toUpperCase() === 'LINK') {
+        try { attrs.push('link', new URL(n.getAttribute('href'), base).href); }
+        catch (e) { return null; }
+      } else {
+        var css = n.textContent || '';
+        attrs.push('style', css);
+        if (/url\s*\(|@import/i.test(css)) {
+          try { attrs.push(new URL('.', base).href); } catch (e) { return null; }
+        }
+      }
+      // A stylesheet too large to compare is not evidence of parity.
+      bytes += attrs.join('').length;
+      if (bytes > 256 * 1024) return null;
+      key.push(attrs);
+    }
+    return JSON.stringify(key);
+  }
+
+  function contextKey(doc) {
+    var de = doc && doc.documentElement;
+    var body = doc && doc.body;
+    if (!de || !body) return null;
+    return JSON.stringify([de.getAttribute('id') || '', de.getAttribute('class') || '',
+      de.getAttribute('dir') || '', de.getAttribute('lang') || '', de.getAttribute('xml:lang') || '',
+      de.getAttribute('style') || '', body.getAttribute('id') || '',
+      body.getAttribute('dir') || '', body.getAttribute('lang') || '', body.getAttribute('xml:lang') || '',
+      String(body.className || '').trim()]);
+  }
+
+  function captureSourceFrame() {
+    var b = document.body;
+    if (!b) return;
+    S.sourceFrame = {
+      style: b.getAttribute('style') || '',
+      context: contextKey(document),
+      sheets: sheetKey(document.head, document.baseURI || global.location.href)
+    };
+  }
+
+  function assessPublisherRules() {
+    var sheets = document.styleSheets || [];
+    var risks = {live: false, neighbor: false};
+    if (sheets.length > 64) return {live: true, neighbor: true};
+    var budget = COMPAT_RULE_LIMIT;
+    function affectsLive(selector) {
+      // Avoid discarding the normal animation on ordinary chapters whose
+      // shared publisher stylesheet defines unrelated special panels. A
+      // pseudo-element's subject can still exist even though the pseudo
+      // itself is not a selectable DOM node.
+      if (!selector || /:(?:hover|active|focus|checked|target|has)\b/i.test(selector)) return true;
+      try {
+        var subject = selector.replace(/::[\w-]+(?:\([^)]*\))?/g, '').trim();
+        return !subject || !!document.querySelector(subject);
+      } catch (e) { return true; }
+    }
+    function inspect(rules) {
+      if (!rules) return;
+      for (var j = 0; j < rules.length; j++) {
+        if (--budget < 0) { risks.live = risks.neighbor = true; return; }
+        var r = rules[j];
+        var selector = r.selectorText || '';
+        var risk = /(?:^|[^\\])#[\w-]+|(?:html|:root)\s*[>+~]|(?:^|[,\s])body\s*:(?:first|last|only|nth|has|not|is|where)/i.test(selector);
+        if (r.style) {
+          var animation = r.style.getPropertyValue('animation-name');
+          var position = r.style.getPropertyValue('position');
+          var writing = r.style.getPropertyValue('writing-mode');
+          risk = risk || (animation && animation !== 'none') || position === 'fixed' || position === 'sticky' ||
+            (writing && writing !== 'horizontal-tb') || r.style.getPropertyValue('direction') === 'rtl';
+          // The live geometry repair below handles an actually oversized
+          // min-width. A neighbor's geometry is unmeasured, so don't clone it
+          // when the publisher may impose such a minimum.
+          var min = r.style.getPropertyValue('min-width');
+          if (min && min !== '0px' && min !== '0' && min !== 'auto') risks.neighbor = true;
+        }
+        if (risk) {
+          risks.neighbor = true;
+          if (affectsLive(selector)) risks.live = true;
+        }
+        if (risks.live && risks.neighbor) return;
+        if (r.styleSheet) inspect(r.styleSheet.cssRules);
+        if (r.cssRules) inspect(r.cssRules);
+        if (risks.live && risks.neighbor) return;
+      }
+    }
+    try {
+      for (var i = 0; i < sheets.length; i++) {
+        if (readerGeneratedSheet(sheets[i].ownerNode) &&
+            String(sheets[i].ownerNode.id) !== 'lexi-user-css') continue;
+        inspect(sheets[i].cssRules);
+        if (risks.live && risks.neighbor) break;
+      }
+    } catch (e) { risks.live = risks.neighbor = true; }
+    return risks;
+  }
+
+  // Undo only the exact property we own; leave text, publisher markup, IDs,
+  // links and all unrelated inline declarations untouched. A later layout
+  // (including a wider viewport) re-evaluates, and Flow sees original styles.
+  function restoreCompatibilityEdits() {
+    var edits = S.compatibilityEdits;
+    S.compatibilityEdits = [];
+    edits.forEach(function(e) {
+      if (e.node.style.getPropertyValue('min-width') !== '0px' ||
+          e.node.style.getPropertyPriority('min-width') !== 'important') return;
+      if (e.value) e.node.style.setProperty('min-width', e.value, e.priority);
+      else e.node.style.removeProperty('min-width');
+    });
+  }
+
+  function wideFragment(node, width) {
+    var rects = sentenceRects(node);
+    for (var i = 0; i < rects.length; i++) {
+      if (rects[i].right - rects[i].left > width + 4 &&
+          rects[i].bottom > rects[i].top) return true;
+    }
+    return false;
+  }
+
+  // A fixed minimum width larger than the available column wins over
+  // max-width:100% in CSS. Correct only a measured, oversized fragment
+  // with that specific cause, then re-measure. Do not globally change
+  // flex/grid/table/RTL, resize text, or clip unresolved content.
+  function repairMeasuredMinWidths(root, geometry) {
+    if (!root || !root.querySelectorAll) return false;
+    var nodes = root.querySelectorAll('div,section,article,aside,figure,table,pre,img,video,svg,p,blockquote,ul,ol');
+    // Do not measure every paragraph in a giant chapter. Prefer an explicit
+    // inline minimum in that case; rule-based repairs are bounded separately.
+    if (nodes.length > COMPAT_NODE_LIMIT)
+      nodes = root.querySelectorAll('[style*="min-width"]');
+    if (nodes.length > COMPAT_NODE_LIMIT) return true;
+    var unresolved = false;
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var css = global.getComputedStyle(node);
+      if (!/^\d+(?:\.\d+)?px$/.test(css.minWidth || '')) continue;
+      var minWidth = parseFloat(css.minWidth);
+      if (!isFinite(minWidth) || minWidth <= geometry.layoutColumnWidth + 4 / geometry.condenseScale) continue;
+      if (!wideFragment(node, geometry.columnWidth)) continue;
+      var edit = {node: node, value: node.style.getPropertyValue('min-width'),
+        priority: node.style.getPropertyPriority('min-width')};
+      node.style.setProperty('min-width', '0px', 'important');
+      if (wideFragment(node, geometry.columnWidth) ||
+          (node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 4)) {
+        // No demonstrated repair; don't leave a speculative override behind.
+        if (edit.value) node.style.setProperty('min-width', edit.value, edit.priority);
+        else node.style.removeProperty('min-width');
+        unresolved = true;
+      } else {
+        S.compatibilityEdits.push(edit);
+      }
+    }
+    return unresolved;
+  }
+
+  function assessCompatibility(geometry) {
+    var reasons = [];
+    var body = document.body;
+    if (!body) return;
+    var rules = assessPublisherRules();
+    if (rules.live) reasons.push('publisher-rules');
+    // Non-horizontal/RTL body geometry cannot be assumed to follow our
+    // LTR column strip. Mark it unsupported for clone preview; do not
+    // silently change the native reader mode.
+    var bodyCss = global.getComputedStyle(body);
+    var unsupportedAxis = (bodyCss.writingMode && bodyCss.writingMode !== 'horizontal-tb') ||
+      bodyCss.direction === 'rtl';
+    if (unsupportedAxis) reasons.push('writing-axis');
+
+    var unresolved = !unsupportedAxis && repairMeasuredMinWidths(body, geometry);
+    if (S.compatibilityEdits.length) reasons.push('measured-width');
+    if (unresolved) reasons.push('unresolved-width');
+
+    // Preserve the live surface for moving, stateful, internally painted,
+    // intrinsic-size, or interactive objects. No copies of SVG fragment IDs.
+    var inlineRisk = body.querySelectorAll('[style*="animation"],[style*="position"],[style*="writing-mode"]');
+    if (inlineRisk.length) reasons.push('inline-motion');
+    // Never create duplicate active WebViews/media/control instances even
+    // when the stateful element happens to be off the current page.
+    if (body.querySelector('canvas,video,audio,iframe,object,embed,input,select,textarea,details,[contenteditable]'))
+      reasons.push('stateful-content');
+    var dynamic = body.querySelectorAll('marquee,canvas,video,audio,iframe,object,embed,svg,math,picture,img,input,select,textarea,details,[contenteditable]');
+    if (dynamic.length > COMPAT_NODE_LIMIT) reasons.push('complex-content');
+    S.compatibilityMedia = dynamic.length <= COMPAT_NODE_LIMIT ? Array.prototype.slice.call(dynamic) : [];
+    S.compatibility = {cloneSafe: reasons.length === 0, reasons: reasons,
+      corrections: S.compatibilityEdits.length, unresolved: unresolved || !!unsupportedAxis,
+      neighborSafe: !rules.neighbor, bands: []};
+    S.layoutRevision++;
+  }
+
+  function updateCompatibilityBands() {
+    var body = document.body;
+    var bodyLeft = body && body.getBoundingClientRect().left;
+    if (!isFinite(bodyLeft)) bodyLeft = -S.index * S.pageW;
+    S.compatibility.bands = S.compatibilityMedia.map(function(el) {
+      var r = el.getBoundingClientRect();
+      return r.right > r.left && r.bottom > r.top ? {left:r.left - bodyLeft, right:r.right - bodyLeft} : null;
+    }).filter(function(r) { return r !== null; });
+  }
+
+  function liveStripNeeded(target) {
+    if (target.targetKind !== 'same-chapter') return false;
+    var c = S.compatibility;
+    if (!c.cloneSafe) return true;
+    var a = Math.min(S.index, target.targetPageIndex) * S.pageW;
+    var b = (Math.max(S.index, target.targetPageIndex) + 1) * S.pageW;
+    return c.bands.some(function(r) { return r.left < b && r.right > a; });
+  }
+
+  function realBoundaryNeeded(target) {
+    if (target.targetKind === 'same-chapter') return false;
+    var kind = target.targetKind === 'prev-chapter' ? 'prev' : 'next';
+    var n = S.neighbors[kind];
+    // A missing preview must never reveal the current chapter again. The
+    // pending true document will be positioned behind the outgoing surface.
+    return !n || !n.cloneSafe || !S.compatibility.cloneSafe || !S.compatibility.neighborSafe ||
+      S.compatibility.bands.some(function(r) {
+        return r.left < (S.index + 1) * S.pageW && r.right > S.index * S.pageW;
+      }) || (kind === 'prev' && S.neighborLayoutDirty);
+  }
+
+  function neighborCloneSafe(html, baseUrl) {
+    // Need positively matching publisher styles/context, not just a copied
+    // body. No DOM/animations are mounted from this parse.
+    if (!S.sourceFrame || !global.DOMParser) return false;
+    try {
+      var parsed = new global.DOMParser().parseFromString(html, 'text/html');
+      if (!parsed.body || (parsed.body.getAttribute('style') || '') !== S.sourceFrame.style) return false;
+      if (parsed.body.querySelector('img,svg,picture,video,audio,canvas,object,iframe,embed,math,marquee,input,select,textarea,details,table,style,link[rel~="stylesheet"],[style*="animation"],[style*="position"],[style*="min-width"],[style*="writing-mode"]')) return false;
+      var key = sheetKey(parsed.head, baseUrl);
+      return key !== null && key === S.sourceFrame.sheets &&
+        contextKey(parsed) === S.sourceFrame.context;
+    } catch (e) { return false; }
+  }
+
   function applyModeStyles() {
     var parent = document.head || document.documentElement;
     var el = document.getElementById(STYLE_ID);
@@ -436,7 +701,10 @@
     if (el.textContent !== modeCss) el.textContent = modeCss;
     if (parent && (el.parentNode !== parent || parent.lastChild !== el)) parent.appendChild(el);
     if (S.enabled) applyColumnFrame(document.body, g, true);
-    else restoreColumnFrame();
+    else {
+      restoreCompatibilityEdits();
+      restoreColumnFrame();
+    }
   }
 
   /* ====================================================================== */
@@ -1115,7 +1383,7 @@
   }
 
   function renderTurn(turn) {
-    if (turn.realPrevious) return; // retain outgoing paint until the real chapter is ready
+    if (turn.realBoundary) return; // retain outgoing paint until the real chapter is ready
     if (turn.liveStrip) {
       // Legacy marquee has an internal browser animation, not a CSS animation;
       // cloning/revealing it restarts the banner. Slide the real paginated
@@ -1136,18 +1404,6 @@
   /* 9. TURN LIFECYCLE                                                      */
   /* ====================================================================== */
 
-  function hasNativeMarqueeOnTurn(target) {
-    if (target.targetKind !== 'same-chapter' || !document.body) return false;
-    var nodes = document.body.querySelectorAll('marquee');
-    var delta = (target.targetPageIndex - S.index) * S.pageW;
-    var left = Math.min(0, delta), right = Math.max(S.pageW, delta + S.pageW);
-    for (var i=0; i<nodes.length; i++) {
-      var rect = nodes[i].getBoundingClientRect();
-      if (rect.right > left && rect.left < right && rect.bottom > 0 && rect.top < viewportH()) return true;
-    }
-    return false;
-  }
-
   function startTurn(direction, target, fingerYRatio) {
     if (CFG.pageAnimation === 'NONE') {
       commitTurn({
@@ -1157,11 +1413,26 @@
       });
       return;
     }
-    var liveStrip = hasNativeMarqueeOnTurn(target);
-    var realPrevious = target.targetKind === 'prev-chapter' &&
-      (!S.neighbors.prev || S.neighbors.prev.needsRealPrevious || S.neighborLayoutDirty);
-    if (liveStrip || realPrevious) hideStage();
-    else if (!S.stage || S.stageStale) buildStage();
+    var liveStrip = liveStripNeeded(target);
+    var realBoundary = realBoundaryNeeded(target);
+    if (!liveStrip && !realBoundary) {
+      try {
+        if (!S.stage || S.stageStale) buildStage();
+        if (target.targetKind !== 'same-chapter' &&
+            !ensureNeighborClone(target.targetKind === 'prev-chapter' ? 'prev' : 'next')) {
+          realBoundary = true;
+        }
+        if (!S.stage) {
+          if (target.targetKind === 'same-chapter') liveStrip = true;
+          else realBoundary = true;
+        }
+      } catch (e) {
+        destroyStage();
+        if (target.targetKind === 'same-chapter') liveStrip = true;
+        else realBoundary = true;
+      }
+    }
+    if (liveStrip || realBoundary) hideStage();
     S.turn = {
       direction: direction,
       progress: 0.02,
@@ -1169,15 +1440,22 @@
       targetKind: target.targetKind,
       targetPageIndex: target.targetPageIndex,
       liveStrip: liveStrip,
-      realPrevious: realPrevious,
+      realBoundary: realBoundary,
       animating: false
     };
-    if (!liveStrip && !realPrevious && S.stage) S.stage.classList.add('lexi-on');
+    if (!liveStrip && !realBoundary && S.stage) S.stage.classList.add('lexi-on');
     renderTurn(S.turn);
   }
 
   // Re-measure real document geometry only once a drag/animation settles.
   function flushPendingLayout() {
+    if (!S.turn && !S.holdingChapter) {
+      var pending = S.pendingNeighbors;
+      S.pendingNeighbors = {};
+      Object.keys(pending).forEach(function(kind) {
+        setNeighbor(kind, pending[kind].html, pending[kind].baseUrl);
+      });
+    }
     if (S.pendingLayoutRefresh && S.enabled && !S.turn && !S.holdingChapter) {
       API.recalc();
       return true;
@@ -1190,6 +1468,7 @@
     var page = turn.targetPageIndex;
     // Only a committed turn supersedes the restored location. A cancelled
     // drag must leave that intent intact for late font/image measurements.
+    var priorRatio = S.restoreRatio;
     S.restoreRatio = null;
     // Only real user turn commits reach this function; layout measurements
     // and speech/page restores do not create tactile feedback.
@@ -1199,17 +1478,21 @@
       S.turn = null;
       S.holdingChapter = true;
       var holdSequence = ++S.chapterHoldSequence;
-      // Keep the revealed neighbor chapter page visible while Kotlin loads the new chapter,
-      // with a safety timer to hide the stage if chapter navigation is declined.
+      S.boundaryAcknowledged = false;
+      S.boundaryRestoreRatio = priorRatio;
+      S.boundarySurfacePending = false;
+      // Unanswered/declined requests must unlock promptly. Once native has
+      // explicitly accepted, retain the revealed page until a real pending
+      // surface takes ownership or the accepted request times out.
       setTimeout(function () {
-        if (holdSequence !== S.chapterHoldSequence) return;
-        S.holdingChapter = false;
-        if (!S.turn) {
-          hideStage();
-          flushPendingLayout();
-        }
+        if (holdSequence === S.chapterHoldSequence && !S.boundaryAcknowledged)
+          releaseBoundaryHold(holdSequence);
       }, 1500);
-      callBridge('onPageBoundaryReached', kind === 'next-chapter' ? 1 : -1);
+      var dir = kind === 'next-chapter' ? 1 : -1;
+      var b = bridge();
+      if (b && typeof b.onChapterBoundaryRequested === 'function') {
+        callBridge('onChapterBoundaryRequested', dir, holdSequence);
+      } else callBridge('onPageBoundaryReached', dir);
       return;
     }
 
@@ -1221,6 +1504,21 @@
     // against the live nodes or the lit word is left on a page that no longer exists.
     if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
     if (!flushPendingLayout()) notifyPageState();
+  }
+
+  function releaseBoundaryHold(sequence) {
+    if (!S.holdingChapter || sequence !== S.chapterHoldSequence) return false;
+    S.holdingChapter = false;
+    S.boundaryAcknowledged = false;
+    if (S.boundaryRestoreRatio != null) S.restoreRatio = S.boundaryRestoreRatio;
+    S.boundaryRestoreRatio = null;
+    S.boundarySurfacePending = false;
+    ++S.chapterHoldSequence;
+    if (!S.turn) {
+      hideStage();
+      flushPendingLayout();
+    }
+    return true;
   }
 
   function hideStage() {
@@ -1237,7 +1535,7 @@
       S.raf = null;
     }
 
-    if (CFG.pageAnimation === 'NONE' || turn.realPrevious) {
+    if (CFG.pageAnimation === 'NONE' || turn.realBoundary) {
       if (commit) commitTurn(turn);
       else {
         hideStage();
@@ -1277,20 +1575,13 @@
       }
     }
 
+    turn.animating = true;
     S.raf = global.requestAnimationFrame(step);
   }
 
   function flip(delta, fingerYRatio) {
-    if (!S.enabled || S.holdingChapter) return false;
+    if (!S.enabled || S.holdingChapter || (S.turn && !S.turn.animating)) return false;
     var dir = delta >= 0 ? 'next' : 'prev';
-    var target = canTurn(dir);
-    if (!target.allowed) {
-      if (dir === 'next' && S.chapters.hasNext === false) {
-        callBridge('onPageBoundaryReached', 1);
-      }
-      return false;
-    }
-
     if (S.turn && S.turn.animating) {
       if (S.raf) {
         global.cancelAnimationFrame(S.raf);
@@ -1299,6 +1590,13 @@
       commitTurn(S.turn);
       S.turn = null;
       if (S.holdingChapter) return false;
+    }
+    var target = canTurn(dir);
+    if (!target.allowed) {
+      if (dir === 'next' && S.chapters.hasNext === false) {
+        callBridge('onPageBoundaryReached', 1);
+      }
+      return false;
     }
 
     userPageNavigation();
@@ -1567,27 +1865,39 @@
   }
 
   function setNeighbor(kind, html, baseUrl) {
+    if (S.turn || S.holdingChapter) {
+      S.pendingNeighbors[kind] = {html: html, baseUrl: baseUrl};
+      return;
+    }
+    var existing = S.neighbors[kind];
+    if (existing && existing.html === html && existing.baseUrl === baseUrl) return;
     if (!html) {
       S.neighbors[kind] = null;
       S.stageStale = true;
       return;
     }
-    var holder = document.createElement('div');
-    holder.innerHTML = extractBodyInnerHtml(html);
-    var scripts = holder.querySelectorAll('script,noscript,template,#lexi-turn-stage');
-    for (var i = 0; i < scripts.length; i++) {
-      if (scripts[i].parentNode) scripts[i].parentNode.removeChild(scripts[i]);
-    }
-    rebaseAssets(holder, baseUrl);
-    markNumericLinks(holder);
-    stripIds(holder);
-    var cleanBodyHtml = holder.innerHTML;
+    // No preview is built for an ambiguous publication document. A real
+    // pending chapter is loaded natively only after a committed turn.
+    var cloneSafe = neighborCloneSafe(html, baseUrl);
+    var cleanBodyHtml = '';
     var bodyClass = extractBodyClass(html);
+    if (cloneSafe) {
+      var holder = document.createElement('div');
+      holder.innerHTML = extractBodyInnerHtml(html);
+      var scripts = holder.querySelectorAll('script,noscript,template,#lexi-turn-stage');
+      for (var i = 0; i < scripts.length; i++) {
+        if (scripts[i].parentNode) scripts[i].parentNode.removeChild(scripts[i]);
+      }
+      rebaseAssets(holder, baseUrl);
+      markNumericLinks(holder);
+      stripIds(holder);
+      cleanBodyHtml = holder.innerHTML;
+      cloneSafe = !!String(cleanBodyHtml || '').trim();
+    }
 
-    // Measure neighbor chapter with identical multi-column body rules so peeling
-    // backward into prevChapter lands on its true last page.
+    // Probe only a preview whose publication styles/context can match.
     var pages = 1;
-    if (kind === 'prev') {
+    if (kind === 'prev' && cloneSafe) {
       try {
         var probe = document.createElement('body');
         probe.className = cloneClassName(bodyClass);
@@ -1603,16 +1913,13 @@
         pages = Math.max(1, Math.ceil((probe.scrollWidth * condenseScale() - 2) / Math.max(1, S.pageW)));
         document.documentElement.removeChild(probe);
         S.neighborLayoutDirty=false;
-      } catch (e) {}
+      } catch (e) { cloneSafe = false; } finally {
+        if (probe && probe.parentNode) probe.parentNode.removeChild(probe);
+      }
     }
 
     S.neighbors[kind] = { html: html, bodyHtml: cleanBodyHtml, bodyClass: bodyClass, baseUrl: baseUrl, pages: pages,
-      // The synchronous probe did not wait for these intrinsic sizes. An
-      // image-rich previous chapter can briefly show page 1 instead of its
-      // actual last page. Keep the outgoing live surface until Android's
-      // double-buffer has positioned/presented the real previous chapter.
-      needsRealPrevious: /<(?:img|svg|picture|video|object|iframe|math|marquee)\b/i.test(cleanBodyHtml) ||
-        /<(?:img|svg|picture|video|object|iframe|math|marquee)\b/i.test(html)
+      cloneSafe: cloneSafe
     };
     if (S.clones) {
       if (kind === 'next' && S.clones.neighborNext) {
@@ -1752,7 +2059,10 @@
         }
         S.turn = null;
         S.pendingLayoutRefresh = false;
+        S.pendingNeighbors = {};
+        S.compatibilityMedia = [];
         S.holdingChapter = false;
+        S.boundaryRestoreRatio = null;
         ++S.chapterHoldSequence;
         destroyStage();
         if (document.body) document.body.style.transform = '';
@@ -1793,6 +2103,7 @@
       if (typeof jumpToPage === 'number') {
         S.styleAnchor = null;
         S.holdingChapter = false;
+        S.boundaryRestoreRatio = null;
         ++S.chapterHoldSequence;
         S.restoreRatio = jumpToPage === -1 ? 1 : null;
       }
@@ -1815,6 +2126,8 @@
       }
       S.measuredViewportW = nextViewportW;
       S.measuredViewportH = nextViewportH;
+      var hadCompatibilityEdits = S.compatibilityEdits.length > 0;
+      restoreCompatibilityEdits();
       applyModeStyles();
       if (global.lexiApplyTypographyAids && document.body && global.__lexiTypographyConfig) {
         global.lexiApplyTypographyAids(document.body, global.__lexiTypographyConfig);
@@ -1822,12 +2135,16 @@
       markNumericLinks(document.body);
       var prevPageW = S.pageW;
       S.pageW = pageStep();
+      assessCompatibility(layoutGeometry(nextViewportW, nextViewportH, CFG));
+      if ((hadCompatibilityEdits || S.compatibility.corrections) && !S.styleAnchor && typeof jumpToPage !== 'number' && S.restoreRatio == null) {
+        S.styleAnchor = S.viewportAnchor;
+      }
       var total = measureTotal();
       S.total = total;
 
       // Previous reveal must use the same typography, even when width is unchanged.
       // One probe per explicit geometry change, never on paint-only changes or every turn.
-      if ((prevPageW !== S.pageW || S.neighborLayoutDirty) && S.neighbors.prev && S.neighbors.prev.bodyHtml) {
+      if ((prevPageW !== S.pageW || S.neighborLayoutDirty) && S.neighbors.prev && S.neighbors.prev.cloneSafe && S.neighbors.prev.bodyHtml) {
         try {
           var probe = document.createElement('body');
           probe.className = cloneClassName(S.neighbors.prev.bodyClass);
@@ -1843,7 +2160,9 @@
           S.neighbors.prev.pages = Math.max(1, Math.ceil((probe.scrollWidth * condenseScale() - 2) / Math.max(1, S.pageW)));
           document.documentElement.removeChild(probe);
           S.neighborLayoutDirty=false;
-        } catch (e) {}
+        } catch (e) { S.neighbors.prev.cloneSafe = false; } finally {
+          if (probe && probe.parentNode) probe.parentNode.removeChild(probe);
+        }
       } else if(!S.neighbors.prev) S.neighborLayoutDirty=false;
 
       var target;
@@ -1893,6 +2212,8 @@
 
       global.__lexiPagedMode = true;
       jumpTo(S.index, false);
+      updateCompatibilityBands();
+      flushPendingLayout();
       notifyPageState();
       return API;
     },
@@ -1954,6 +2275,9 @@
     getState: function () {
       return {
         enabled: S.enabled,
+        layoutRevision: S.layoutRevision,
+        compatibility: { cloneSafe: S.compatibility.cloneSafe, corrections: S.compatibility.corrections,
+          unresolved: S.compatibility.unresolved, reasons: S.compatibility.reasons.slice() },
         page: S.index,
         total: S.total,
         ratio: API.getRatio(),
@@ -1970,6 +2294,31 @@
         targetKind: S.turn ? S.turn.targetKind : null,
         targetPageIndex: S.turn ? S.turn.targetPageIndex : null
       };
+    },
+
+    acknowledgeBoundary: function (sequence, accepted) {
+      if (!S.holdingChapter || sequence !== S.chapterHoldSequence) return false;
+      if (!accepted) return releaseBoundaryHold(sequence);
+      if (S.boundaryAcknowledged) return true;
+      S.boundaryAcknowledged = true;
+      setTimeout(function () {
+        if (sequence === S.chapterHoldSequence && !S.boundarySurfacePending)
+          releaseBoundaryHold(sequence);
+      }, 8000);
+      return true;
+    },
+
+    // Native's existing two-WebView handoff owns display after a candidate is
+    // actually allocated. Its watchdog, not a JS timer, manages terminal errors.
+    confirmBoundarySurface: function () {
+      if (S.holdingChapter) {
+        S.boundaryAcknowledged = true;
+        S.boundarySurfacePending = true;
+      }
+    },
+
+    cancelBoundarySurface: function () {
+      releaseBoundaryHold(S.chapterHoldSequence);
     },
 
     setChapters: function (opts) {
@@ -2216,6 +2565,7 @@
   global.LexiPaged = API;
 
   function boot() {
+    captureSourceFrame();
     installGlobals();
 
     try {
@@ -2254,7 +2604,10 @@
         // hidden neighbor-measurement probes too. Neither changed the live
         // chapter geometry. In particular, creating clones must not cancel
         // the animation that created them.
-        if (S.enabled && document.body && document.body.contains(t)) API.recalc();
+        if (S.enabled && document.body && document.body.contains(t)) {
+          if (!S.turn && !S.holdingChapter && S.restoreRatio == null) S.styleAnchor = S.viewportAnchor;
+          API.recalc();
+        }
       }
     }, true);
 
@@ -2262,7 +2615,11 @@
     try {
       if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
         document.fonts.ready.then(function () {
-          if (S.enabled) {S.neighborLayoutDirty=true;API.recalc();}
+          if (S.enabled) {
+            S.neighborLayoutDirty = true;
+            if (!S.turn && !S.holdingChapter && S.restoreRatio == null) S.styleAnchor = S.viewportAnchor;
+            API.recalc();
+          }
         });
       }
     } catch (e) {}

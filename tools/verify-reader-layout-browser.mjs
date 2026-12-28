@@ -61,6 +61,42 @@ window.addEventListener('load',()=>setTimeout(()=>{
     assert.equal(result.width,width);assert.ok(result.ok,JSON.stringify(result));
     console.log('OK',JSON.stringify(result));
   }
+  // Measured compatibility repair against actual layout, not a fake DOM.
+  // A fixed minimum larger than the column must yield to the available width
+  // while preserving the precise authored declaration for Flow.
+  const compatibilityFile=path.join(tmp,'compat-minwidth.html');
+  const compatibilityTest=`
+window.addEventListener('load',()=>setTimeout(()=>{
+  const api=window.LexiPaged;
+  api.configure({marginPx:20,pageAnimation:'CURL_SHADOW'});
+  api.recalc(0);
+  const wide=document.getElementById('wide');
+  const width=wide.getBoundingClientRect().width;
+  const state=api.getState();
+  const actualFixed=wide.style.getPropertyValue('min-width')==='0px' &&
+    wide.style.getPropertyPriority('min-width')==='important' &&
+    width<=window.innerWidth-40+4 && state.compatibility.corrections===1;
+  api.flip(1);
+  const realStrip=!document.getElementById('lexi-turn-stage');
+  api.recalc(0);
+  api.setEnabled(false);
+  const restored=wide.style.getPropertyValue('min-width')==='960px' &&
+    wide.style.getPropertyPriority('min-width')==='important';
+  const out=document.createElement('pre');out.id='lexi-compat-result';
+  out.textContent=JSON.stringify({width,state,actualFixed,realStrip,restored,ok:actualFixed&&realStrip&&restored});
+  document.documentElement.appendChild(out);
+},200));`;
+  fs.writeFileSync(compatibilityFile,'<!doctype html><html><head><meta charset="utf-8"><style>body{font:20px/1.5 serif}</style></head><body><div id="wide" style="min-width:960px!important;max-width:100%!important;border:1px solid #333"><p>Original synthetic fixed-minimum panel.</p></div>'+prose+'<script>'+engine+'</script><script>'+compatibilityTest+'</script></body></html>');
+  const compatibilityOptions=['--headless','--disable-gpu','--disable-background-networking','--disable-dev-shm-usage','--window-size=801,600','--virtual-time-budget=3000','--dump-dom','--user-data-dir='+path.join(tmp,'profile-compatibility')];
+  if(process.env.CHROME_TEST_NO_SANDBOX==='1')compatibilityOptions.push('--no-sandbox');
+  const compatible=spawnSync(binary,[...compatibilityOptions,'file://'+compatibilityFile],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});
+  assert.equal(compatible.status,0,compatible.error?.message||compatible.stderr?.slice(-500));
+  const compatibilityMatch=compatible.stdout.match(/<pre id="lexi-compat-result">([^<]+)<\/pre>/);
+  assert.ok(compatibilityMatch,'Missing rendered compatibility result');
+  const compatibilityResult=JSON.parse(compatibilityMatch[1].replaceAll('&quot;','"').replaceAll('&amp;','&'));
+  assert.ok(compatibilityResult.ok,JSON.stringify(compatibilityResult));
+  console.log('OK measured compatibility',JSON.stringify(compatibilityResult));
+
   // Real CSSOM mapping: including nested rules, explicit inline style and restoration.
   const fontScript=fs.readFileSync(path.join(root,'app/src/main/assets/reader-publisher-fonts.js'),'utf8');
   const fontFile=path.join(tmp,'publisher-fonts.html');

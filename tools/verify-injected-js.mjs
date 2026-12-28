@@ -222,17 +222,40 @@ function checkPagedTurnLifecycle(engine) {
     const positions = [];
     let manualEvents = 0;
     let committedTurns = 0;
-    const boundaryTurns = [];
-    const liveLinks = [], liveMarquees = [];
+    const boundaryTurns = [], boundarySequences = [];
+    const liveLinks = [], liveMedia = [], wideBlocks = [];
+    let mediaQueries = 0;
     const liveSentences = [];
+    const mediaSelector = 'marquee,canvas,video,audio,iframe,object,embed,svg,math,picture,img,input,select,textarea,details,[contenteditable]';
     function selectSentences(selector) {
       if (selector === 'a[href]') return liveLinks;
-      if (selector === 'marquee') return liveMarquees;
+      if (selector === mediaSelector) { mediaQueries++; return liveMedia; }
+      if (selector.startsWith('div,section,article')) return wideBlocks;
       const id = selector.match(/data-idx="(\d+)"/);
       if (id) return liveSentences.filter(node => node.getAttribute('data-idx') === id[1]);
       if (selector === '.lexi-s[data-idx]') return liveSentences;
       return [];
     }
+    // Minimal DOMParser for these explicit synthetic fixture tags. Real
+    // parser/layout behavior is tested separately by the browser harness.
+    sandbox.DOMParser = class {
+      parseFromString(html) {
+        function elementFromTag(tag) {
+          const attrs = new Map();
+          const opening = html.match(new RegExp('<'+tag+'\\b[^>]*>','i'))?.[0] || '';
+          for (const m of opening.matchAll(/([\w:-]+)="([^"]*)"/g)) attrs.set(m[1],m[2]);
+          return {className:attrs.get('class') || '',getAttribute:k=>attrs.get(k) || null};
+        }
+        const body = elementFromTag('body');
+        body.innerHTML = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1] || '';
+        body.querySelector = () => /<(?:img|svg|picture|video|audio|canvas|object|iframe|embed|math|marquee|input|select|textarea|details|table)\b|style="[^"]*(?:animation|position|min-width|writing-mode)/i.test(body.innerHTML) ? {} : null;
+        const styles = [...html.matchAll(/<style>([\s\S]*?)<\/style>/gi)].map(m=>({tagName:'STYLE',getAttribute:()=>null,textContent:m[1]}));
+        return {body, documentElement:elementFromTag('html'),head:{querySelectorAll:()=>styles}};
+      }
+    };
+    doc.body.getBoundingClientRect = () => ({left:-sandbox.LexiPaged?.getState()?.page*400||0,right:400,top:0,bottom:800});
+    sandbox.getComputedStyle = node => ({columnWidth:'360px',columnGap:'40px',backgroundColor:'rgb(0,0,0)',
+      minWidth:node.compatMinWidth || '0px', writingMode:node.writingMode || 'horizontal-tb', direction:node.direction || 'ltr'});
     doc.body.querySelectorAll = selectSentences;
     doc.querySelectorAll = selectSentences;
     doc.head.querySelector = selector => selector === 'meta[name="lexi-chapter-load"]'
@@ -241,13 +264,14 @@ function checkPagedTurnLifecycle(engine) {
       onPagedPositionChanged(page,total,ratio,visible,token) { positions.push({page,total,ratio,visible,token}); },
       onPageStateChanged(page,total) { positions.push({page,total,ratio:total <= 1 ? 0 : page/(total-1),token:null}); },
       onPageBoundaryReached(direction) { boundaryTurns.push(direction); },
+      onChapterBoundaryRequested(direction,sequence) { boundaryTurns.push(direction); boundarySequences.push(sequence); },
       onUserPageNavigation() { manualEvents++; },
       onPageTurnCommitted() { committedTurns++; }
     };
     vm.runInContext(engine,vm.createContext(sandbox));
     // Let the engine's initial deferred measure finish.
     while (timers.length) timers.shift()();
-    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns,
+    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns, boundarySequences,
       addLink(text) {
         const attrs = new Map([['href','chapter.xhtml']]);
         const link = {textContent:text, getAttribute:k=>attrs.get(k) ?? null,
@@ -255,11 +279,28 @@ function checkPagedTurnLifecycle(engine) {
         liveLinks.push(link);
         return link;
       },
+      get mediaQueries() { return mediaQueries; },
       addMarquee(page) {
-        liveMarquees.push({getBoundingClientRect:()=> {
+        liveMedia.push({getBoundingClientRect:()=> {
           const x=page*400 - sandbox.LexiPaged.getState().page*400 + 20;
           return {left:x,right:x+200,top:100,bottom:140};
         }});
+      },
+      addWideBlock(repairable = true) {
+        const el=enhance(create());
+        el.compatMinWidth='620px';
+        el.style.setProperty('min-width','620px','important');
+        el.getClientRects = () => {
+          const width = repairable && el.style.getPropertyValue('min-width') === '0px' ? 360 : 620;
+          return [{left:20,right:20+width,top:10,bottom:30}];
+        };
+        wideBlocks.push(el);
+        return el;
+      },
+      addRule(selector, props = {}, matches = true) {
+        const previous = doc.querySelector;
+        doc.querySelector = q => q===selector && matches ? {} : previous(q);
+        doc.styleSheets = [{ownerNode:{id:'publisher'},cssRules:[{selectorText:selector,style:{getPropertyValue:k=>props[k] || ''}}]}];
       },
       get manualEvents() { return manualEvents; }, get committedTurns() { return committedTurns; },
       addSentence(idx, columns) {
@@ -390,8 +431,8 @@ function checkPagedTurnLifecycle(engine) {
       pass('animated copies preserve publisher body classes and identical locked frame');
     else fail('animated publisher body/frame mismatch');
     f.finish();
-    f.api.setNeighbor('prev','<html><body class="toc"><p>fixture</p></body></html>','https://example.invalid/');
-    const probe=f.created.find(el=>el.tagName==='BODY' && el.className==='lexi-clone toc');
+    f.api.setNeighbor('prev','<html><body class="titlepage publisher-theme"><p>fixture</p></body></html>','https://example.invalid/');
+    const probe=f.created.filter(el=>el.tagName==='BODY' && el.className==='lexi-clone titlepage publisher-theme').at(-1);
     if(probe && matches(probe))pass('neighbor probe preserves its own body class and page frame');
     else fail('neighbor probe frame/class mismatch');
     f.api.setEnabled(false);
@@ -424,6 +465,8 @@ function checkPagedTurnLifecycle(engine) {
   {
     const f = fixture();
     f.addMarquee(1);
+    f.api.recalc(0);
+    const queries = f.mediaQueries;
     f.api.configure({pageAnimation:'CURL_SHADOW',speedMs:300});
     f.api.flip(1);
     const intermediate = f.doc.body.style.getPropertyValue('transform');
@@ -431,7 +474,7 @@ function checkPagedTurnLifecycle(engine) {
       pass('adjacent native marquee turn moves live strip instead of restarting cloned banner');
     else fail('native marquee still cloned or not translated');
     f.finish();
-    if (f.api.getState().page===1 && f.committedTurns===1 && f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
+    if (f.mediaQueries === queries && f.api.getState().page===1 && f.committedTurns===1 && f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
       pass('live-strip marquee turn commits exact page once');
     else fail('live marquee turn failed to commit');
     f.pointer('pointerdown',300,400,0);
@@ -459,6 +502,106 @@ function checkPagedTurnLifecycle(engine) {
     if (plain.doc.getElementById('lexi-turn-stage'))pass('ordinary backward chapter turn retains selected animation');
     else fail('plain previous chapter unnecessarily lost animation');
     plain.finish();
+  }
+
+  {
+    const f = fixture();
+    f.addRule('#publisher-panel', {position:'fixed'});
+    f.api.recalc(0);
+    f.api.flip(1);
+    if (!f.doc.getElementById('lexi-turn-stage') && f.api.getState().compatibility.reasons.includes('publisher-rules'))
+      pass('publisher IDs/fixed rules trigger cached real-strip fallback before showing copies');
+    else fail('publisher rule risk still creates a clone');
+    f.finish();
+    if (f.api.getState().page===1 && f.committedTurns===1)
+      pass('fallback preserves exact page and one commit');
+    else fail('fallback moved to wrong page');
+    const plain=fixture();
+    plain.addRule('#absent-panel', {position:'fixed'}, false);
+    plain.api.recalc(0);plain.api.flip(1);
+    if(plain.doc.getElementById('lexi-turn-stage')&&plain.api.getState().compatibility.cloneSafe)
+      pass('shared CSS for an absent special panel does not disable ordinary chapter animation');
+    else fail('unrelated publisher CSS unnecessarily disabled normal animation');
+    plain.finish();
+
+  }
+  {
+    // Both missing next previews and different publisher heads are ambiguous.
+    for (const [direction,neighbor] of [[1,null],[-1,'<html><head><style>p{font-size:29px}</style></head><body><p>Different head</p></body></html>'],
+      [1,'<html><body><img src="late.png"><p>Image on next</p></body></html>']]) {
+      const f=fixture();
+      f.api.setChapters({hasPrev:true,hasNext:true});
+      if (direction===1) f.api.goToPage(f.api.getState().total-1,false);
+      if (neighbor) f.api.setNeighbor(direction===1?'next':'prev',neighbor,'https://example.invalid/');
+      const page=f.api.getState().page, transform=f.doc.body.style.getPropertyValue('transform');
+      f.api.flip(direction);
+      const blocked = !f.api.flip(direction);
+      const stayed = !f.doc.getElementById('lexi-turn-stage') && f.api.getState().page===page &&
+        transform===f.doc.body.style.getPropertyValue('transform') && f.boundaryTurns.join(',')===String(direction);
+      f.finish(); // no actual native chapter was accepted: watchdog unlocks JS
+      const unlocked = f.api.flip(direction);
+      if (blocked && stayed && unlocked && f.api.getState().page===page)
+        pass('ambiguous boundary holds outgoing page, emits once, and unlocks on declined handoff');
+      else fail('ambiguous boundary exposed wrong content or failed timeout recovery');
+    }
+  }
+  {
+    const f=fixture();
+    f.api.setChapters({hasPrev:true,hasNext:true});
+    f.api.flip(-1);
+    const stale=f.boundarySequences.at(-1);
+    const declined=f.api.acknowledgeBoundary(stale,false);
+    const unlocked=f.api.flip(-1);
+    const current=f.boundarySequences.at(-1);
+    const ignored=!f.api.acknowledgeBoundary(stale,true);
+    const acknowledged=f.api.acknowledgeBoundary(current,true);
+    f.api.confirmBoundarySurface();
+    f.finish();
+    const held=!f.api.flip(-1);
+    f.api.cancelBoundarySurface();
+    const retry=f.api.flip(-1);
+    if(declined&&unlocked&&ignored&&acknowledged&&held&&retry&&f.api.getState().page===0)
+      pass('native boundary acknowledgement fences stale generation, declines immediately, and preserves paint until candidate success/failure');
+    else fail('native acknowledgement or hold rollback contract');
+  }
+  {
+    const f=fixture();
+    const block=f.addWideBlock();
+    f.api.recalc(0);
+    const fixed=f.api.getState().compatibility;
+    f.api.setEnabled(false);
+    if (fixed.corrections===1 && !fixed.cloneSafe && !fixed.unresolved &&
+        block.style.getPropertyValue('min-width')==='620px' && block.style.getPropertyPriority('min-width')==='important')
+      pass('measured minimum-width correction is scoped and restores exact publisher declaration in Flow');
+    else fail('measured correction or restoration mismatch');
+    const bad=fixture();
+    const stubborn=bad.addWideBlock(false);
+    bad.api.recalc(0);
+    if (bad.api.getState().compatibility.unresolved && bad.api.getState().compatibility.corrections===0 &&
+        stubborn.style.getPropertyValue('min-width')==='620px' && bad.api.isEnabled())
+      pass('unsuccessful measured correction rolls back without disabling native Paged mode');
+    else fail('unverified correction retained or Paged preference silently changed');
+  }
+  {
+    const f=fixture();
+    f.api.flip(1);
+    f.api.flip(1);
+    f.finish();
+    if(f.api.getState().page===2 && f.committedTurns===2)pass('rapid adjacent flips recalculate from newly committed page');
+    else fail('rapid flips reuse obsolete target');
+  }
+  {
+    const f=fixture();
+    f.api.setChapters({hasPrev:true,hasNext:true});
+    f.api.goToPage(f.api.getState().total-1,false);
+    f.api.setNeighbor('next','<html><body><p>Plain next</p></body></html>','https://example.invalid/');
+    f.api.flip(1);
+    const stage=f.doc.getElementById('lexi-turn-stage');
+    f.api.setNeighbor('next','<html><body><img src="new.png"></body></html>','https://example.invalid/');
+    if(stage && f.doc.getElementById('lexi-turn-stage')===stage)
+      pass('new neighbor payload does not detach currently visible turn surfaces');
+    else fail('active neighbor turn surface removed before settle');
+    f.finish();
   }
 
   {
@@ -907,6 +1050,36 @@ function checkChapterLoadProtocol() {
     else fail('document probe: ' + ready + ', marker=' + marker, String(actual));
   }
   const surface = read('app/src/main/java/com/example/ui/components/ReaderChapterSurface.kt');
+  const presentationProbe = surface.match(/internal fun buildReaderPresentationProbe\([^)]*\): String =\s*"""([\s\S]*?)"""\.trimIndent/)?.[1];
+  if (!presentationProbe) fail('presentation readiness probe exists');
+  else {
+    const root={clientWidth:390,clientHeight:700,scrollWidth:390,scrollHeight:700,getBoundingClientRect(){return {};}};
+    const body={scrollWidth:1170,scrollHeight:700};
+    const page={page:2,total:3,layoutRevision:4};
+    const doc={documentElement:root,body,readyState:'complete',fonts:{status:'loaded'},images:[]};
+    const w={scrollX:0,scrollY:0,LexiPaged:{getState:()=>page}};
+    const run=(visible=true)=>vm.runInNewContext(presentationProbe.replaceAll('$includeVisibleImages',String(visible)),{document:doc,window:w});
+    const initial=run();
+    doc.fonts.status='loading';
+    const fontsWait=run()==='waiting';
+    doc.fonts.status='loaded';
+    doc.images=[{complete:false,loading:'eager'}];
+    const imagesWait=run()==='waiting';
+    doc.images=[{complete:false,loading:'eager',naturalWidth:800,naturalHeight:600,getBoundingClientRect:()=>({left:800,right:900,top:0,bottom:100})}];
+    const knownOffscreen=run()===initial && run(false)===initial;
+    doc.images=[{complete:false,loading:'lazy',getBoundingClientRect:()=>({left:800,right:900,top:0,bottom:100})}];
+    const offscreen=run()===initial;
+    doc.images=[{complete:false,loading:'lazy',getBoundingClientRect:()=>({left:10,right:110,top:0,bottom:100})}];
+    const visibleWait=run()==='waiting' && doc.images[0].loading==='eager';
+    doc.images=[{complete:true}];page.layoutRevision++;
+    const reflow=run();
+    if(initial.startsWith('ready:')&&fontsWait&&imagesWait&&knownOffscreen&&offscreen&&visibleWait&&reflow.startsWith('ready:')&&reflow!==initial)
+      pass('geometry probe awaits relevant resources, not offscreen lazy images, and detects late layout changes');
+    else fail('presentation readiness probe accepts provisional layout or blocks unrelated images');
+    if(surface.includes('painted == positioned')&&surface.includes('isReaderPresentationReady(painted)')&&!surface.includes('650L')&&!surface.includes('1_000L'))
+      pass('native handoff requires matching geometry after visual-state callback without timer-forced reveal');
+    else fail('native handoff still has timer-forced reveal or no post-paint validation');
+  }
   for (const file of ['EpubWebView.kt', 'PagedReader.kt']) {
     const reader = read('app/src/main/java/com/example/ui/components/' + file);
     const update = reader.slice(reader.indexOf('update = { surface ->'), reader.indexOf('onRelease = { surface ->'));
@@ -924,6 +1097,16 @@ function checkChapterLoadProtocol() {
       pass(file + ': token checked, positions before presentation, no entry fade');
     else fail(file + ': token checked, positions before presentation, no entry fade');
   }
+  const pagedBoundarySource=read('app/src/main/java/com/example/ui/components/PagedReader.kt');
+  const readerBoundarySource=read('app/src/main/java/com/example/ui/screens/ReaderScreen.kt');
+  if(pagedBoundarySource.includes('fun onChapterBoundaryRequested(direction: Int, sequence: Int)')&&
+     pagedBoundarySource.includes('acknowledgeBoundary($sequence,$accepted)')&&
+     pagedBoundarySource.includes('onPrevChapterRequested: () -> Boolean')&&
+     pagedBoundarySource.includes('onNextChapterRequested: () -> Boolean')&&
+     readerBoundarySource.includes('if (!isTargetMode || uiState.currentChapterIndex <= 0) return@request false')&&
+     surface.includes('confirmBoundarySurface()')&&surface.includes('cancelBoundarySurface()'))
+    pass('native chapter acceptance/decline and surface ownership both acknowledge the exact JS request');
+  else fail('native chapter acknowledgement path incomplete');
   if (surface.includes('epoch.accept(request, result)') &&
       surface.includes('postVisualStateCallback(request') &&
       surface.includes('if (finished || !isCurrent(request) || !canPresent()) return'))

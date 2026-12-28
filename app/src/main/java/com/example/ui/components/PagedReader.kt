@@ -245,7 +245,7 @@ private class PagedJsBridge(
     private val onTextSelectedCallback: (TextSelectionRectInfo) -> Unit,
     private val onPagedPositionChangedCallback: (PagedPageState, Long) -> Unit,
     private val onUserPageNavigationCallback: () -> Unit,
-    private val onPageBoundaryReachedCallback: (Int) -> Unit,
+    private val onPageBoundaryReachedCallback: (Int, Int?) -> Unit,
     private val onCenterTappedCallback: () -> Unit,
     private val onPagedSurfaceTappedCallback: () -> Unit,
     private val onPageTurnCommittedCallback: () -> Unit,
@@ -346,7 +346,13 @@ private class PagedJsBridge(
     @JavascriptInterface
     fun onPageBoundaryReached(direction: Int) {
         if (!isAliveProvider()) return
-        onPageBoundaryReachedCallback(direction)
+        onPageBoundaryReachedCallback(direction, null)
+    }
+
+    @JavascriptInterface
+    fun onChapterBoundaryRequested(direction: Int, sequence: Int) {
+        if (!isAliveProvider()) return
+        onPageBoundaryReachedCallback(direction, sequence)
     }
 
     @JavascriptInterface
@@ -419,8 +425,8 @@ fun PagedReader(
     anchoredTerms: List<PronunciationRuleEntity> = emptyList(),
     enableSentenceTap: Boolean = false,
     onSentenceTapped: (Int) -> Unit = {},
-    onPrevChapterRequested: () -> Unit,
-    onNextChapterRequested: () -> Unit,
+    onPrevChapterRequested: () -> Boolean,
+    onNextChapterRequested: () -> Boolean,
     onEndOfBookReached: () -> Unit = {},
     onTextSelectedWithSentence: (String, Int) -> Unit = { _, _ -> },
     onTextSelectedWithRect: (TextSelectionRectInfo) -> Unit = {},
@@ -919,17 +925,17 @@ fun PagedReader(
                                     onUserPageNavigationCallback = {
                                         post { if (isDisplayed(this@apply)) latestOnUserPageNavigation() }
                                     },
-                                    onPageBoundaryReachedCallback = { dir ->
+                                    onPageBoundaryReachedCallback = { dir, sequence ->
                                         post {
-                                            if (!isDisplayed(this@apply)) return@post
-                                            if (dir < 0 && latestHasPrevChapter) {
-                                                latestOnPrevChapter()
-                                            } else if (dir > 0) {
-                                                if (latestHasNextChapter) {
-                                                    latestOnNextChapter()
-                                                } else {
-                                                    latestOnEndOfBook()
-                                                }
+                                            val accepted = if (!isDisplayed(this@apply)) false
+                                            else if (dir < 0 && latestHasPrevChapter) latestOnPrevChapter()
+                                            else if (dir > 0 && latestHasNextChapter) latestOnNextChapter()
+                                            else {
+                                                if (dir > 0) latestOnEndOfBook()
+                                                false
+                                            }
+                                            if (sequence != null && !isDestroyedOrDead) {
+                                                evaluateJavascript("window.LexiPaged && window.LexiPaged.acknowledgeBoundary($sequence,$accepted);", null)
                                             }
                                         }
                                     },

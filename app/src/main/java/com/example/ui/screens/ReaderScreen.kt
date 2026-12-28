@@ -1210,17 +1210,18 @@ fun ReaderScreen(
                                 enableSentenceTap = false,
                                 onSentenceTapped = { _ -> },
                                 onPrevChapterRequested = request@{
-                                    if (!isTargetMode) return@request
-                                    if (uiState.currentChapterIndex > 0) {
-                                        viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
-                                    }
+                                    if (!isTargetMode || uiState.currentChapterIndex <= 0) return@request false
+                                    viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
+                                    true
                                 },
                                 onNextChapterRequested = request@{
-                                    if (!isTargetMode) return@request
+                                    if (!isTargetMode) return@request false
                                     if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
                                         viewModel.selectChapter(uiState.currentChapterIndex + 1)
-                                    } else if (!book.isFinished) {
-                                        showFinishBookDialog = true
+                                        true
+                                    } else {
+                                        if (!book.isFinished) showFinishBookDialog = true
+                                        false
                                     }
                                 },
                                 onEndOfBookReached = request@{
