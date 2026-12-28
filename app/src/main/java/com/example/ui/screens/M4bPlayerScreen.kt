@@ -592,9 +592,9 @@ fun M4bPlayerScreen(
         },
         bottomBar = {
             Surface(
-                tonalElevation = 6.dp,
-                shadowElevation = 10.dp,
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
@@ -604,6 +604,7 @@ fun M4bPlayerScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = chromeSpace(5,10))
                 ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Slider(
                         value = displayChPosMs.toFloat().coerceIn(0f, chDurMs.toFloat()),
                         onValueChange = { newVal ->
@@ -651,37 +652,23 @@ fun M4bPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
-                            onClick = { showSpeedDialog = true },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("m4b_speed_button")
-                        ) {
-                            Text(
-                                text = String.format(Locale.US, "%.2fx", playerState.playbackSpeed),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
                         IconButton(
                             onClick = {
                                 M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_PREV_CHAPTER)
                             },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("m4b_prev_chapter_button")
                         ) {
                             Icon(Icons.Default.SkipPrevious, contentDescription = "Previous Chapter")
                         }
                         Surface(
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .widthIn(min = 46.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .widthIn(min = 48.dp)
+                                .clip(MaterialTheme.shapes.small)
                                 .combinedClickable(
                                     onClick = {
                                         lastMatchedGlobalIndex = -1
@@ -707,7 +694,7 @@ fun M4bPlayerScreen(
                                 M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
                             },
                             modifier = Modifier
-                                .size(54.dp)
+                                .size(62.dp)
                                 .testTag("m4b_play_pause_button")
                         ) {
                             Icon(
@@ -717,11 +704,11 @@ fun M4bPlayerScreen(
                         }
                         Surface(
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = MaterialTheme.shapes.small,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .widthIn(min = 46.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .widthIn(min = 48.dp)
+                                .clip(MaterialTheme.shapes.small)
                                 .combinedClickable(
                                     onClick = {
                                         M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_SKIP_BY) {
@@ -746,15 +733,50 @@ fun M4bPlayerScreen(
                                 M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_NEXT_CHAPTER)
                             },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("m4b_next_chapter_button")
                         ) {
                             Icon(Icons.Default.SkipNext, contentDescription = "Next Chapter")
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { showSpeedDialog = true },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("m4b_speed_button")
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%.2fx", playerState.playbackSpeed),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        val bookId = linkedBookId
+                        if (bookId != null) {
+                            TextButton(
+                                onClick = { onOpenBookDetails(bookId) },
+                                modifier = Modifier.weight(1f, fill = false).testTag("m4b_book_details_button")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.MenuBook,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Book details")
+                            }
+                        }
                         IconButton(
                             onClick = { showSleepDialog = true },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("m4b_sleep_timer_button")
                         ) {
                             Icon(
@@ -766,26 +788,6 @@ fun M4bPlayerScreen(
                                     MaterialTheme.colorScheme.onSurface
                                 }
                             )
-                        }
-                    }
-                    val bookId = linkedBookId
-                    if (bookId != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            TextButton(
-                                onClick = { onOpenBookDetails(bookId) },
-                                modifier = Modifier.testTag("m4b_book_details_button")
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.MenuBook,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Book details")
-                            }
                         }
                     }
                 }
@@ -871,26 +873,21 @@ fun M4bPlayerScreen(
                     val chapterTitle = currentChMeta?.title
                     if (!chapterTitle.isNullOrBlank()) {
                         Spacer(Modifier.height(10.dp))
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = CircleShape
-                        ) {
-                            Text(
-                                text = chapterTitle,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                        }
+                        Text(
+                            text = chapterTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     if (subtitleFallbackText.isNotBlank() || subtitleSentences.isNotEmpty()) {
                         Spacer(Modifier.height(chromeSpace(8,16)))
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("m4b_live_subtitle_box")
@@ -1312,8 +1309,8 @@ private fun DynamicAudiobookCover(
             else -> maxW to rawH
         }
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            shadowElevation = 6.dp,
+            shape = MaterialTheme.shapes.extraSmall,
+            shadowElevation = 0.dp,
             color = MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier
                 .width(boxW)

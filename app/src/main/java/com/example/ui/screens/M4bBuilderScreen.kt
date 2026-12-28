@@ -456,7 +456,7 @@ fun M4bBuilderScreen(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainer
                                 ),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.medium,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("continue_row_${audiobook.id}")
@@ -524,7 +524,7 @@ fun M4bBuilderScreen(
                         mp3FolderBooks.forEach { book ->
                             Card(
                                 onClick = { applySeed(seedFromAudiobookEntity(book), targetStep = 2) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.medium,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("builder_folder_card_${book.id}")
@@ -776,7 +776,7 @@ private fun M4bCompileStatusCard(
                 else -> MaterialTheme.colorScheme.primaryContainer
             }
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("m4b_compile_status_card")

@@ -2,47 +2,47 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Light Palette - Warm Editorial Literary Studio
-val AmberPrimaryLight = Color(0xFFC96528)
-val AmberOnPrimaryLight = Color(0xFFFFFFFF)
-val AmberContainerLight = Color(0xFFFFDCC7)
-val AmberOnContainerLight = Color(0xFF3E1800)
+// Paper, ink and oxidised copper. Book covers provide the rest of the colour.
+// The reader palettes below are independent of the app chrome.
+val AccentPrimaryLight = Color(0xFF994626)
+val AccentOnPrimaryLight = Color(0xFFFFFFFF)
+val AccentContainerLight = Color(0xFFF6DED1)
+val AccentOnContainerLight = Color(0xFF592714)
 
-val TealSecondaryLight = Color(0xFF2A6F68)
-val TealOnSecondaryLight = Color(0xFFFFFFFF)
-val TealContainerLight = Color(0xFFB4EBE4)
-val TealOnContainerLight = Color(0xFF00201D)
+val NeutralSecondaryLight = Color(0xFF625C54)
+val NeutralOnSecondaryLight = Color(0xFFFFFFFF)
+val NeutralContainerLight = Color(0xFFE8E3DB)
+val NeutralOnContainerLight = Color(0xFF37322C)
 
-val GoldTertiaryLight = Color(0xFF8C6214)
-val GoldContainerLight = Color(0xFFFFDFAA)
+val WarmTertiaryLight = Color(0xFF675B44)
+val WarmContainerLight = Color(0xFFF0E5CF)
 
-val BackgroundLight = Color(0xFFFAF6F0)
-val SurfaceLight = Color(0xFFFFFDF9)
-val SurfaceVariantLight = Color(0xFFEDE6DA)
-val OnBackgroundLight = Color(0xFF171A21)
-val OnSurfaceVariantLight = Color(0xFF565C66)
-val OutlineLight = Color(0xFFD6CEC2)
+val BackgroundLight = Color(0xFFF8F6F1)
+val SurfaceLight = Color(0xFFF8F6F1)
+val SurfaceVariantLight = Color(0xFFE8E4DD)
+val OnBackgroundLight = Color(0xFF24221F)
+val OnSurfaceVariantLight = Color(0xFF625E57)
+val OutlineLight = Color(0xFF81796F)
 
-// Dark Palette - Midnight Studio
-val AmberPrimaryDark = Color(0xFFF2A164)
-val AmberOnPrimaryDark = Color(0xFF4C2000)
-val AmberContainerDark = Color(0xFF6E330B)
-val AmberOnContainerDark = Color(0xFFFFDCC7)
+val BackgroundDark = Color(0xFF191816)
+val SurfaceDark = Color(0xFF191816)
+val SurfaceVariantDark = Color(0xFF302D29)
+val OnBackgroundDark = Color(0xFFF1EDE5)
+val OnSurfaceVariantDark = Color(0xFFB8B1A6)
+val OutlineDark = Color(0xFF9A9084)
 
-val TealSecondaryDark = Color(0xFF69C5BA)
-val TealOnSecondaryDark = Color(0xFF003732)
-val TealContainerDark = Color(0xFF0D504A)
-val TealOnContainerDark = Color(0xFFB4EBE4)
+val AccentPrimaryDark = Color(0xFFF0AB8A)
+val AccentOnPrimaryDark = Color(0xFF43200F)
+val AccentContainerDark = Color(0xFF512E20)
+val AccentOnContainerDark = Color(0xFFFFDCCB)
 
-val GoldTertiaryDark = Color(0xFFE9B872)
-val GoldContainerDark = Color(0xFF5D4107)
+val NeutralSecondaryDark = Color(0xFFD0C7B9)
+val NeutralOnSecondaryDark = Color(0xFF332E28)
+val NeutralContainerDark = Color(0xFF38342E)
+val NeutralOnContainerDark = Color(0xFFEDE5D7)
 
-val BackgroundDark = Color(0xFF10141B)
-val SurfaceDark = Color(0xFF171C26)
-val SurfaceVariantDark = Color(0xFF222936)
-val OnBackgroundDark = Color(0xFFF0ECE3)
-val OnSurfaceVariantDark = Color(0xFFA7AFB9)
-val OutlineDark = Color(0xFF313A4A)
+val WarmTertiaryDark = Color(0xFFD6C49F)
+val WarmContainerDark = Color(0xFF483F2E)
 
 // Reader Themes
 enum class ReaderThemeMode(

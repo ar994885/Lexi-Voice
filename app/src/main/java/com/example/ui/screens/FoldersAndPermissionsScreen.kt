@@ -216,7 +216,7 @@ fun FoldersAndPermissionsScreen(
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainer
                         ),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -360,6 +360,7 @@ private fun AddFolderCard(
 ) {
     LexiCard(
         onClick = onClick,
+        flat = true,
         modifier = Modifier.testTag(testTag)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -404,7 +405,7 @@ private fun FolderRow(
     val isEmpty = group.bookCount == 0 && audiobookCount == 0
 
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(
             containerColor = if (isEmpty) {
                 MaterialTheme.colorScheme.surfaceContainer

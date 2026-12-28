@@ -34,7 +34,7 @@ internal fun ReaderBookProfileCard(
     onOrganization:(String,String,String)->Unit
 ) {
     var editing by remember(profile.bookId) { mutableStateOf(false) }
-    LexiCard {
+    LexiCard(flat = true) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
             Text("Reading details",style=MaterialTheme.typography.titleMedium)
             FilterChip(selected=profile.favorite,onClick={onFavorite(!profile.favorite)},

@@ -73,7 +73,8 @@ fun ReaderSettingsHubSheet(
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(bottom = 8.dp)
             )
-            ReaderSettingsPanel.values().forEach { panel ->
+            ReaderSettingsPanel.entries.forEachIndexed { index, panel ->
+                if (index != 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -90,7 +91,7 @@ fun ReaderSettingsHubSheet(
                             ReaderSettingsPanel.MISCELLANEOUS -> Icons.Default.Settings
                         },
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {

@@ -232,7 +232,7 @@ fun CharacterCastSheet(
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -454,7 +454,7 @@ fun CharacterCastSheet(
                 items(candidates, key = { "candidate_${it.canonicalName}" }) { candidate ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = MaterialTheme.shapes.medium,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("cast_candidate_${candidate.canonicalName}")
@@ -634,7 +634,7 @@ private fun VoicePoolAndPovCard(
     var povMenuExpanded by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -822,7 +822,7 @@ private fun CharacterCastRow(
     val voiceDisplay = character.localVoiceName.ifBlank { "Auto" }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()

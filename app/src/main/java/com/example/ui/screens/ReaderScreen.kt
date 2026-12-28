@@ -1560,8 +1560,8 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Surface(
-                color = effectiveChromeBg.copy(alpha = 0.96f),
-                shadowElevation = 4.dp,
+                color = effectiveChromeBg,
+                shadowElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 TopAppBar(

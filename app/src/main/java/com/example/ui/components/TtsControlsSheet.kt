@@ -140,8 +140,8 @@ private fun TtsValueChip(
     onLongClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = MaterialTheme.shapes.extraSmall,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.testTag(testTag)
     ) {
@@ -167,9 +167,10 @@ fun TtsDockedBar(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        tonalElevation = 6.dp,
-        shadowElevation = 10.dp,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         color = MaterialTheme.colorScheme.surface,
         modifier = modifier.fillMaxWidth()
     ) {
@@ -1172,7 +1173,7 @@ fun InAppFloatingTtsPopup(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFFD97736))
+                                .background(com.example.ui.theme.AccentPrimaryLight)
                                 .clickable {
                                     FloatingOverlayController.togglePlayPause(context)
                                 }

@@ -120,7 +120,7 @@ fun PasteAndSpeakScreen(
         topBar = {
             TopAppBar(
                 modifier = Modifier.statusBarsPadding(),
-                title = { Text("Quick Listen") },
+                title = { Text("Quick Listen", style = MaterialTheme.typography.headlineSmall) },
                 actions = {
                     IconButton(
                         onClick = {
@@ -266,9 +266,7 @@ fun PasteAndSpeakScreen(
                         text = it
                         scope.launch { prefsRepo.saveScratchpad(title, it) }
                     },
-                    placeholder = {
-                        Text("Paste articles, notes, or copied text here to listen aloud or export to audio file...")
-                    },
+                    placeholder = { Text("Paste or type text…") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)

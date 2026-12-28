@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import com.example.data.prefs.AppUiDensity
-import com.example.ui.theme.LocalAppUiDensity
 import com.example.ui.theme.chromeSpace
 import com.example.ui.theme.chromeAppBarHeight
 
@@ -38,13 +36,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -52,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
@@ -59,18 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
-/**
- * The design system, section 6.4 of the UX redesign plan.
- *
- * Phase 1 starts with the scaffold, the card and the two button styles; the rest of the
- * list (LexiSettingRow, LexiChip, LexiEmptyState, LexiProgressRow, LexiStepHeader,
- * LexiConfirmDialog, LexiBookRow, LexiBookCard) is added by the phase that first needs
- * it, and it is added here rather than locally in a screen.
- *
- * Colour rule (6.1): only theme tokens, never a literal colour. Cards use
- * surfaceContainer with a 1 dp outlineVariant border and no elevation (6.3).
- */
-
+// Shared app chrome. Use surface hierarchy and whitespace before enclosing a group in a card.
 /**
  * One screen: an app bar with an optional back arrow and optional actions, and a content
  * slot that receives the padding the bar occupies.
@@ -130,18 +119,20 @@ fun LexiScreenScaffold(
 }
 
 /**
- * The one card in the app: flat, surfaceContainer, 16 dp radius, 16 dp inner padding,
- * a 1 dp outlineVariant border and no shadow (6.3).
+ * A grouped surface for controls or a task summary. Flat rows leave repeated
+ * items on the page instead of enclosing each in a separate panel.
  */
 @Composable
 fun LexiCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    flat: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
             .then(
                 if (onClick != null) {
                     Modifier.clickable(onClick = onClick)
@@ -149,18 +140,26 @@ fun LexiCard(
                     Modifier
                 }
             ),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
+            containerColor = if (flat) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = if (flat) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Column(modifier = Modifier.padding(chromeSpace(10,16)), content = content)
+        Column(
+            modifier = Modifier.padding(
+                horizontal = if (flat) 0.dp else chromeSpace(12,16),
+                vertical = chromeSpace(10,14)
+            ),
+            content = content
+        )
+        if (flat) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
-/** 48 dp high, 12 dp corners, primary fill, optional leading icon. */
+/** At least 48 dp high, primary fill, optional leading icon. */
 @Composable
 fun LexiPrimaryButton(
     text: String,
@@ -175,14 +174,14 @@ fun LexiPrimaryButton(
         // button rather than be clipped to 48 dp.
         modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
         contentPadding = PaddingValues(horizontal = 16.dp)
     ) {
         ButtonLabel(text = text, icon = icon)
     }
 }
 
-/** 48 dp high, 12 dp corners, outlined. Used where an action must not compete. */
+/** At least 48 dp high, outlined. Used where an action must not compete. */
 @Composable
 fun LexiSecondaryButton(
     text: String,
@@ -197,7 +196,7 @@ fun LexiSecondaryButton(
         // button rather than be clipped to 48 dp.
         modifier = modifier.heightIn(min = 48.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
         contentPadding = PaddingValues(horizontal = 16.dp)
     ) {
         ButtonLabel(text = text, icon = icon)
@@ -289,7 +288,12 @@ fun LexiChip(
                 )
             }
         },
-        shape = RoundedCornerShape(8.dp),
+        shape = MaterialTheme.shapes.small,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+        ),
         modifier = modifier
     )
 }
@@ -317,12 +321,12 @@ fun LexiEmptyState(
             imageVector = icon,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier.size(36.dp)
         )
         Spacer(Modifier.height(16.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
@@ -413,13 +417,15 @@ fun LexiBookCard(
     compact: Boolean = false
 ) {
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.small,
+        colors = CardDefaults.cardColors(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.small)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Column {
@@ -427,16 +433,13 @@ fun LexiBookCard(
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(0.72f)
+                    .clip(MaterialTheme.shapes.small)
             )
-            Column(modifier = Modifier.padding(if (compact) chromeSpace(6,8) else chromeSpace(8,12))) {
+            Column(modifier = Modifier.padding(start = 1.dp, end = 1.dp, top = 7.dp, bottom = 6.dp)) {
                 Text(
                     text = title,
-                    style = if (compact) {
-                        MaterialTheme.typography.labelMedium
-                    } else {
-                        if (LocalAppUiDensity.current == AppUiDensity.COMPACT) MaterialTheme.typography.bodyMedium
-                        else MaterialTheme.typography.bodyLarge
-                    },
+                    style = if (compact) MaterialTheme.typography.labelMedium
+                        else MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = if (compact) 1 else 2,
                     overflow = TextOverflow.Ellipsis
@@ -462,7 +465,7 @@ fun LexiBookCard(
     }
 }
 
-/** The list form of the same card (8.1, 64/72 dp rows). */
+/** Open list row with a cover, metadata and a divider. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LexiBookRow(
@@ -476,32 +479,34 @@ fun LexiBookRow(
     modifier: Modifier = Modifier
 ) {
     Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.small,
+        colors = CardDefaults.cardColors(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.small)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(chromeSpace(8,12)),
+                .padding(vertical = chromeSpace(8,12)),
             verticalAlignment = Alignment.CenterVertically
         ) {
             cover(
                 Modifier
                     .width(chromeSpace(44,56))
                     .height(chromeSpace(62,80))
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
             )
-            Spacer(Modifier.width(chromeSpace(8,12)))
+            Spacer(Modifier.width(chromeSpace(12,16)))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -522,6 +527,10 @@ fun LexiBookRow(
                 )
             }
         }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = chromeSpace(56,72)),
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
     }
 }
 
@@ -533,17 +542,11 @@ private fun BookProgressLine(
     compact: Boolean
 ) {
     if (isFinished) {
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-        ) {
-            Text(
-                text = "Finished",
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-            )
-        }
+        Text(
+            text = "Finished",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
         return
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -551,8 +554,9 @@ private fun BookProgressLine(
             progress = { progressPercent.coerceIn(0f, 1f) },
             modifier = Modifier
                 .weight(1f)
-                .height(4.dp)
-                .clip(RoundedCornerShape(2.dp))
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp)),
+            trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
         Spacer(Modifier.width(8.dp))
         Text(
@@ -608,7 +612,7 @@ fun LexiSettingRow(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 color = titleColor,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             if (explanation != null) {
@@ -616,7 +620,7 @@ fun LexiSettingRow(
                     text = explanation,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -669,13 +673,13 @@ fun LexiStepHeader(
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Step $step of $totalSteps",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
+                text = "Step $step of $totalSteps",
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

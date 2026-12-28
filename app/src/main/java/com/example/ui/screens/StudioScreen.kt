@@ -21,7 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,11 +85,11 @@ fun StudioScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
             contentPadding = PaddingValues(start = chromeSpace(10,16), end = chromeSpace(10,16), top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(chromeSpace(6,12))
+            verticalArrangement = Arrangement.spacedBy(chromeSpace(3,8))
         ) {
             item {
                 StudioTile(
-                    icon = Icons.Filled.AutoAwesome,
+                    icon = Icons.Filled.Headphones,
                     title = stringResource(R.string.studio_tile_create_title),
                     body = stringResource(R.string.studio_tile_create_body),
                     testTag = "studio_tile_create",
@@ -191,7 +191,8 @@ private fun StudioTile(
 ) {
     LexiCard(
         modifier = Modifier.testTag(testTag),
-        onClick = onClick
+        onClick = onClick,
+        flat = true
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -204,7 +205,7 @@ private fun StudioTile(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(4.dp))

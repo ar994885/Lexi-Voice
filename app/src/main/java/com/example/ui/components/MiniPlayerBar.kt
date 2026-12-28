@@ -76,7 +76,7 @@ fun MiniPlayerBar(
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = 3.dp,
+        shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("mini_player")
@@ -128,12 +128,13 @@ fun MiniPlayerBar(
                     IconButton(
                         onClick = { FloatingOverlayController.togglePlayPause(context) },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("mini_player_play_pause")
                     ) {
                         Icon(
                             imageVector = if (overlay.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (overlay.isPlaying) "Pause" else "Play"
+                            contentDescription = if (overlay.isPlaying) "Pause" else "Play",
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     IconButton(
@@ -145,7 +146,7 @@ fun MiniPlayerBar(
                             }
                         },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("mini_player_close")
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Stop and close the player")

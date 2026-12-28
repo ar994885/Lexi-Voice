@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -65,11 +64,9 @@ import com.example.data.db.BookEntity
 import com.example.data.db.ShelfEntity
 import com.example.audiobook.VolumeProgressRules
 import com.example.ui.LibraryViewModel
-import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiEmptyState
 import com.example.ui.components.LexiPrimaryButton
 import com.example.ui.components.LexiScreenScaffold
-import com.example.ui.components.LexiSecondaryButton
 import com.example.ui.components.LexiSettingRow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -367,9 +364,9 @@ private fun BookContent(
                 title = book.title,
                 isFinished = book.isFinished,
                 modifier = Modifier
-                    .width(chromeSpace(79,96))
-                    .height(chromeSpace(118,144))
-                    .clip(RoundedCornerShape(12.dp))
+                    .width(chromeSpace(92,112))
+                    .height(chromeSpace(138,168))
+                    .clip(MaterialTheme.shapes.extraSmall)
             )
             Spacer(Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -405,103 +402,80 @@ private fun BookContent(
 
         Spacer(Modifier.height(chromeSpace(8,16)))
 
-        // 2. Progress card
-        LexiCard {
+        // One primary reading action. Secondary production and listening actions stay
+        // in a full-width list, so long labels do not compete for thirds of a phone.
+        Column(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = stringResource(R.string.book_progress, percent, chapter, book.chapterCount),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
                 progress = { book.progressPercent.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                modifier = Modifier.fillMaxWidth().height(4.dp),
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
-            Spacer(Modifier.height(12.dp))
-            LexiPrimaryButton(
-                text = "Continue reading",
-                onClick = { onOpenReader(book.id) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("book_continue_reading")
-            )
-            if (linkedAudiobook != null) {
-                Spacer(Modifier.height(8.dp))
-                LexiSettingRow(
-                    title = "Audiobook: ${formatBookDuration(linkedAudiobook.durationMs)} · ${audiobookPercent(linkedAudiobook)}% listened",
-                    explanation = "Open the player where you left off",
-                    icon = Icons.Filled.Headphones,
-                    showChevron = true,
-                    onClick = { onOpenAudiobook(linkedAudiobook.id) },
-                    modifier = Modifier
-                        .padding(horizontal = 0.dp)
-                        .testTag("book_audiobook_card")
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.fillMaxWidth().testTag("book_primary_read")) {
+                LexiPrimaryButton(
+                    text = if (percent == 0) stringResource(R.string.book_read) else "Continue reading",
+                    onClick = { onOpenReader(book.id) },
+                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                    modifier = Modifier.fillMaxWidth().testTag("book_continue_reading")
                 )
             }
         }
 
         Spacer(Modifier.height(chromeSpace(8,16)))
 
-        // 3. Primary actions: Read, Listen or Create audiobook, Export
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LexiPrimaryButton(
-                text = stringResource(R.string.book_read),
-                onClick = { onOpenReader(book.id) },
-                icon = Icons.AutoMirrored.Filled.MenuBook,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("book_primary_read")
-            )
-            if (linkedAudiobook != null) {
-                LexiSecondaryButton(
-                    text = stringResource(R.string.book_listen),
+        if (linkedAudiobook != null) {
+            Box(modifier = Modifier.testTag("book_audiobook_card")) {
+                LexiSettingRow(
+                    title = stringResource(R.string.book_listen),
+                    explanation = "${formatBookDuration(linkedAudiobook.durationMs)} · ${audiobookPercent(linkedAudiobook)}% listened",
+                    icon = Icons.Filled.Headphones,
+                    showChevron = true,
                     onClick = { onOpenAudiobook(linkedAudiobook.id) },
-                    icon = Icons.Filled.Headphones,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("book_primary_listen")
-                )
-            } else {
-                LexiSecondaryButton(
-                    text = stringResource(R.string.book_create_audiobook),
-                    onClick = { onCreateAudiobook(book) },
-                    icon = Icons.Filled.Headphones,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("book_primary_create")
+                    modifier = Modifier.testTag("book_primary_listen")
                 )
             }
-            Box(modifier = Modifier.weight(1f)) {
-                LexiSecondaryButton(
-                    text = stringResource(R.string.book_export),
-                    onClick = { onExportMenuOpenChange(true) },
-                    icon = Icons.Filled.FileDownload,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("book_primary_export")
+        } else {
+            LexiSettingRow(
+                title = stringResource(R.string.book_create_audiobook),
+                icon = Icons.Filled.Headphones,
+                showChevron = true,
+                onClick = { onCreateAudiobook(book) },
+                modifier = Modifier.testTag("book_primary_create")
+            )
+        }
+        HorizontalDivider()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            LexiSettingRow(
+                title = stringResource(R.string.book_export),
+                icon = Icons.Filled.FileDownload,
+                showChevron = true,
+                onClick = { onExportMenuOpenChange(true) },
+                modifier = Modifier.testTag("book_primary_export")
+            )
+            DropdownMenu(
+                expanded = exportMenuOpen,
+                onDismissRequest = { onExportMenuOpenChange(false) }
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.book_create_audiobook)) },
+                    onClick = {
+                        onExportMenuOpenChange(false)
+                        onCreateAudiobook(book)
+                    }
                 )
-                DropdownMenu(
-                    expanded = exportMenuOpen,
-                    onDismissRequest = { onExportMenuOpenChange(false) }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.book_create_audiobook)) },
-                        onClick = {
-                            onExportMenuOpenChange(false)
-                            onCreateAudiobook(book)
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.book_export_edited)) },
-                        onClick = {
-                            onExportMenuOpenChange(false)
-                            onExportEditedBook(book)
-                        }
-                    )
-                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.book_export_edited)) },
+                    onClick = {
+                        onExportMenuOpenChange(false)
+                        onExportEditedBook(book)
+                    }
+                )
             }
         }
 

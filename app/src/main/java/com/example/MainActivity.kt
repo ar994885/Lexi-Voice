@@ -7,7 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.Color
@@ -41,12 +42,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -175,8 +176,8 @@ private val BAR_ITEMS = listOf(
     BarDestination(
         route = Routes.STUDIO,
         labelRes = R.string.tab_studio,
-        selectedIcon = Icons.Filled.AutoAwesome,
-        unselectedIcon = Icons.Outlined.AutoAwesome,
+        selectedIcon = Icons.Filled.GraphicEq,
+        unselectedIcon = Icons.Outlined.GraphicEq,
         testTag = "tab_studio"
     ),
     BarDestination(
@@ -877,38 +878,43 @@ private fun LexiBottomBar(
     // Material3 bar is preserved for Comfortable and large system text.
     if (LocalAppUiDensity.current == AppUiDensity.COMPACT && LocalDensity.current.fontScale <= 1.3f) {
         Surface(color = MaterialTheme.colorScheme.surface) {
-            Row(
-                Modifier.fillMaxWidth().windowInsetsPadding(NavigationBarDefaults.windowInsets)
-                    .selectableGroup(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BAR_ITEMS.forEach { item ->
-                    val selected = selectedTab == item.route
-                    Column(
-                        Modifier.weight(1f).heightIn(min = 56.dp)
-                            .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(item.route) })
-                            .testTag(item.testTag).padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            Modifier.background(
-                                if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                                RoundedCornerShape(50)
-                            ).padding(horizontal = 14.dp, vertical = 2.dp),
-                            contentAlignment = Alignment.Center
+            Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    Modifier.fillMaxWidth().windowInsetsPadding(NavigationBarDefaults.windowInsets)
+                        .selectableGroup(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BAR_ITEMS.forEach { item ->
+                        val selected = selectedTab == item.route
+                        Column(
+                            Modifier.weight(1f).heightIn(min = 56.dp)
+                                .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(item.route) })
+                                .testTag(item.testTag).padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
+                            Box(
+                                Modifier.width(22.dp).height(2.dp).background(
+                                    if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                )
+                            )
+                            Spacer(Modifier.height(5.dp))
                             Icon(
                                 if (selected) item.selectedIcon else item.unselectedIcon,
                                 contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                                tint = if (selected) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(22.dp)
                             )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                stringResource(item.labelRes),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text(stringResource(item.labelRes), style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -944,6 +950,11 @@ private fun LexiBottomBar(
                         overflow = TextOverflow.Ellipsis
                     )
                 },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                ),
                 modifier = Modifier.testTag(item.testTag)
             )
         }

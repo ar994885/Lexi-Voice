@@ -444,6 +444,8 @@ fun LibraryScreen(
                 text = { Text(stringResource(R.string.library_add_books)) },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = MaterialTheme.shapes.medium,
+                elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
                 modifier = Modifier.testTag("add_folder_fab")
             )
         }
@@ -600,12 +602,22 @@ fun LibraryScreen(
             }
 
             if (books.isNotEmpty()) {
-                Text(
-                    text = stringResource(R.string.library_your_books),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.library_your_books),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = stringResource(R.string.library_book_count, books.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             Box(modifier = Modifier.weight(1f)) {
@@ -627,9 +639,9 @@ fun LibraryScreen(
                 } else if (isGridView) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(gridColumns.coerceIn(2, 5)),
-                        contentPadding = PaddingValues(start = chromeSpace(8,14), end = chromeSpace(8,14), top = 4.dp, bottom = 96.dp),
-                        horizontalArrangement = Arrangement.spacedBy(chromeSpace(6,10)),
-                        verticalArrangement = Arrangement.spacedBy(chromeSpace(6,12)),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(chromeSpace(10,14)),
+                        verticalArrangement = Arrangement.spacedBy(chromeSpace(12,18)),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(books, key = { it.id }) { book ->
@@ -657,8 +669,8 @@ fun LibraryScreen(
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(start = chromeSpace(8,16), end = chromeSpace(8,16), top = 4.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(chromeSpace(6,10)),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(books, key = { it.id }) { book ->
@@ -1392,48 +1404,51 @@ private fun ContinueReadingSection(
             modifier = Modifier.padding(bottom = chromeSpace(6,12))
         ) {
             items(recentBooks, key = { "recent_${it.id}" }) { book ->
-                Column(
+                Row(
                     modifier = Modifier
-                        .width(chromeSpace(78,104))
-                        .clip(RoundedCornerShape(12.dp))
+                        .width(chromeSpace(214,248))
+                        .clip(MaterialTheme.shapes.small)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .combinedClickable(
                             onClick = { onOpenBook(book.id) },
                             onLongClick = { onLongPressBook(book) }
                         )
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     BookCoverImage(
                         coverPath = book.coverPath,
                         title = book.title,
                         isFinished = book.isFinished,
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .width(chromeSpace(54,64))
                             .aspectRatio(0.72f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(MaterialTheme.shapes.extraSmall)
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = book.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { book.progressPercent.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "${(book.progressPercent * 100f).roundToInt()}% · Ch ${book.currentChapterIndex + 1}/${book.chapterCount}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = book.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "${(book.progressPercent * 100f).roundToInt()}% · Ch ${book.currentChapterIndex + 1}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { book.progressPercent.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -1642,19 +1657,16 @@ private fun EmptyLibrary(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.img_empty_library),
-            contentDescription = "Empty library illustration",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth(0.7f)
-                .aspectRatio(4f / 3f)
-                .clip(RoundedCornerShape(20.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(36.dp)
         )
         Spacer(Modifier.height(16.dp))
         Text(
             text = stringResource(R.string.library_empty_title),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
@@ -1670,7 +1682,7 @@ private fun EmptyLibrary(
             onClick = onAddBooks,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("empty_add_folder_button")
         ) {
             Icon(Icons.Default.Add, contentDescription = null)
@@ -1682,7 +1694,7 @@ private fun EmptyLibrary(
             onClick = onOpenFolders,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
         ) {
             Icon(Icons.Default.Folder, contentDescription = null)
             Spacer(Modifier.width(8.dp))
@@ -1735,7 +1747,7 @@ fun BookCoverImage(
         }
         if (isFinished) {
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = MaterialTheme.shapes.extraSmall,
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)

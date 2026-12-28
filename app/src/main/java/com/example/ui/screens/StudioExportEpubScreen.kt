@@ -314,7 +314,7 @@ fun StudioExportEpubScreen(
                                 modifier = Modifier
                                     .width(64.dp)
                                     .height(96.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(MaterialTheme.shapes.extraSmall)
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {

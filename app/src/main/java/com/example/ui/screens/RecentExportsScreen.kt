@@ -220,7 +220,7 @@ fun ExportRecordCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    LexiCard(modifier = modifier) {
+    LexiCard(modifier = modifier, flat = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 imageVector = when (record.kind) {

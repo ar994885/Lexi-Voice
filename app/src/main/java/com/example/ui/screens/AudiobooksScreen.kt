@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -417,7 +418,8 @@ fun AudiobooksScreen(
                         Spacer(Modifier.height(4.dp))
                         LexiCard(
                             modifier = Modifier.testTag("listen_quick_listen_row"),
-                            onClick = onOpenQuickListen
+                            onClick = onOpenQuickListen,
+                            flat = true
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
@@ -490,7 +492,7 @@ private fun ContinueListeningCard(
                 modifier = Modifier
                     .width(chromeSpace(44,56))
                     .height(chromeSpace(61,78))
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
             )
             Spacer(Modifier.width(chromeSpace(8,12)))
             Column(modifier = Modifier.weight(1f)) {
@@ -562,7 +564,8 @@ private fun AudiobookRow(
 
     LexiCard(
         modifier = Modifier.testTag("audiobook_card_${audiobook.id}"),
-        onClick = onClick
+        onClick = onClick,
+        flat = true
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             BookCoverImage(
@@ -571,7 +574,7 @@ private fun AudiobookRow(
                 modifier = Modifier
                     .width(chromeSpace(44,56))
                     .height(chromeSpace(61,78))
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
             )
             Spacer(Modifier.width(chromeSpace(8,12)))
             Column(modifier = Modifier.weight(1f)) {
@@ -607,50 +610,34 @@ private fun AudiobookRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(6.dp))
+                if (audiobook.isFinished || hasSync || !audiobook.sourceEpubKey.isNullOrBlank() || onCompileToM4b != null) {
+                    Spacer(Modifier.height(6.dp))
+                }
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (audiobook.isFinished) {
-                        AssistChip(
-                            onClick = onClick,
-                            label = { Text("Finished") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
+                        Text(
+                            text = "Finished",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.testTag("audiobook_finished_${audiobook.id}")
                         )
                     }
                     if (hasSync) {
-                        AssistChip(
-                            onClick = onClick,
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.AutoStories,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            label = { Text("Read-along", style = MaterialTheme.typography.labelSmall) },
+                        Text(
+                            text = "Read-along",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("audiobook_read_along_badge_${audiobook.id}")
                         )
                     }
                     if (!audiobook.sourceEpubKey.isNullOrBlank()) {
-                        AssistChip(
-                            onClick = onClick,
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            label = { Text("Generated", style = MaterialTheme.typography.labelSmall) }
+                        Text(
+                            text = "Generated",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (onCompileToM4b != null) {
@@ -803,7 +790,7 @@ private fun ListenEmptyState(
                 imageVector = Icons.Default.Headphones,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(64.dp)
+                modifier = Modifier.size(36.dp)
             )
             Spacer(Modifier.height(14.dp))
             Text(
@@ -819,19 +806,21 @@ private fun ListenEmptyState(
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onCreateFromBook,
-                    modifier = Modifier
-                        .height(48.dp)
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("listen_empty_create")
                 ) {
                     Text("Create one from a book")
                 }
                 OutlinedButton(
                     onClick = onScan,
-                    modifier = Modifier
-                        .height(48.dp)
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .testTag("listen_empty_scan")
                 ) {
                     Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))

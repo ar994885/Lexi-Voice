@@ -178,9 +178,10 @@ fun ReaderAppearanceBottomBar(
     val horizontalPadding = bottomToolbarPadding(maxWidth.value,middleCount,edgeCount,fontScale,
         density == AppUiDensity.COMPACT)
     Surface(
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
-        shape = RoundedCornerShape(28.dp),
+        tonalElevation = 0.dp,
+        shadowElevation = 2.dp,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, effectiveText.copy(alpha = 0.18f)),
         color = effectiveChromeBg,
         contentColor = effectiveText,
         modifier = Modifier
@@ -1105,11 +1106,11 @@ fun TextSelectionActionBar(
     var showMoreMenu by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = 10.dp,
-        tonalElevation = 6.dp,
+        shadowElevation = 2.dp,
+        tonalElevation = 0.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = modifier
             .widthIn(max = 360.dp)

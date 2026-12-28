@@ -453,8 +453,9 @@ private fun ExportChaptersScreen(
         },
         bottomBar = {
             Surface(
-                tonalElevation = 4.dp,
-                shadowElevation = 8.dp,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier.navigationBarsPadding()
             ) {
                 Column(
@@ -602,7 +603,8 @@ private fun ExportChaptersScreen(
         ) {
             // Selection Toolbar Controls: Select All, Deselect All, Shift / Range Select
             Surface(
-                tonalElevation = 2.dp,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -1404,13 +1406,13 @@ private fun StepHeaderBar(
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Step $step of 4",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
+                text = "Step $step of 4",
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
