@@ -107,6 +107,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
 import com.example.data.prefs.AppThemeMode
+import com.example.data.prefs.AppColorTheme
+import com.example.ui.components.AppColorThemeSelector
 import com.example.data.prefs.FloatingAppearanceMode
 import com.example.data.prefs.FloatingOverlaySettings
 import com.example.data.prefs.ReaderSettings
@@ -196,6 +198,10 @@ fun SettingsScreen(
     )
     val appThemeMode by prefsRepo.appThemeMode.collectAsStateWithLifecycle(
         initialValue = AppThemeMode.SYSTEM
+    )
+
+    val appColorTheme by prefsRepo.appColorTheme.collectAsStateWithLifecycle(
+        initialValue = AppColorTheme.CLASSIC_ORANGE
     )
 
     val appUiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(initialValue = AppUiDensity.COMPACT)
@@ -352,6 +358,7 @@ fun SettingsScreen(
             hasRow(SettingsRowId.TTS_NOTIFICATION_COVER)
         val show_appearance = hasRow(SettingsRowId.UI_DENSITY) ||
             hasRow(SettingsRowId.APP_THEME) ||
+            hasRow(SettingsRowId.APP_COLOR_THEME) ||
             hasRow(SettingsRowId.FLOATING_PLAYER)
         val show_library = hasRow(SettingsRowId.SHOW_LIBRARY_FOLDERS) ||
             hasRow(SettingsRowId.BOOK_FOLDERS)
@@ -793,7 +800,7 @@ fun SettingsScreen(
                 )
             }
 
-            if (hasRow(SettingsRowId.UI_DENSITY) || hasRow(SettingsRowId.APP_THEME)) {
+            if (hasRow(SettingsRowId.UI_DENSITY) || hasRow(SettingsRowId.APP_THEME) || hasRow(SettingsRowId.APP_COLOR_THEME)) {
                 item {
                     Card(
                         shape = MaterialTheme.shapes.medium,
@@ -825,12 +832,13 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            if (hasRow(SettingsRowId.UI_DENSITY) && hasRow(SettingsRowId.APP_THEME)) {
+                            if (hasRow(SettingsRowId.UI_DENSITY) &&
+                                (hasRow(SettingsRowId.APP_THEME) || hasRow(SettingsRowId.APP_COLOR_THEME))) {
                                 HorizontalDivider()
                             }
                             if (hasRow(SettingsRowId.APP_THEME)) {
                                 Column {
-                                    Text("Theme", style = MaterialTheme.typography.titleSmall)
+                                    Text("Appearance mode", style = MaterialTheme.typography.titleSmall)
                                     Text(
                                         text = "System follows the phone's dark mode. Light and dark " +
                                             "override it for LexiVoice only; a book's own reading theme " +
@@ -839,7 +847,7 @@ fun SettingsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     AppThemeMode.entries.forEach { mode ->
                                         FilterChip(
                                             selected = appThemeMode == mode,
@@ -857,6 +865,18 @@ fun SettingsScreen(
                                     text = appThemeMode.description,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (hasRow(SettingsRowId.APP_THEME) && hasRow(SettingsRowId.APP_COLOR_THEME)) {
+                                HorizontalDivider()
+                            }
+                            if (hasRow(SettingsRowId.APP_COLOR_THEME)) {
+                                AppColorThemeSelector(
+                                    selected = appColorTheme,
+                                    appearanceMode = appThemeMode,
+                                    onSelect = { theme ->
+                                        scope.launch { prefsRepo.setAppColorTheme(theme) }
+                                    }
                                 )
                             }
                         }

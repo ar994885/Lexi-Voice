@@ -168,6 +168,7 @@ class PreferencesRepository(private val context: Context) {
 
         val LIBRARY_GRID_VIEW = booleanPreferencesKey("library_grid_view")
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val APP_COLOR_THEME = stringPreferencesKey("app_color_theme")
         val APP_UI_DENSITY = stringPreferencesKey("app_ui_density")
         val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
         val SAVED_EXPORT_FOLDERS = stringPreferencesKey("saved_export_folders_json")
@@ -405,6 +406,14 @@ class PreferencesRepository(private val context: Context) {
 
     val appThemeMode: Flow<AppThemeMode> = context.dataStore.data.map {
         AppThemeMode.fromStored(it[Keys.APP_THEME_MODE])
+    }
+
+    val appColorTheme: Flow<AppColorTheme> = context.dataStore.data.map {
+        AppColorTheme.fromStored(it[Keys.APP_COLOR_THEME])
+    }.distinctUntilChanged()
+
+    suspend fun setAppColorTheme(theme: AppColorTheme) {
+        context.dataStore.edit { it[Keys.APP_COLOR_THEME] = theme.name }
     }
 
     val appUiDensity: Flow<AppUiDensity> = context.dataStore.data.map {

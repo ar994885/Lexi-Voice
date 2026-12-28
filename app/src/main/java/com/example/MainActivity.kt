@@ -58,6 +58,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -108,6 +110,7 @@ import com.example.ui.screens.SpeakingTextProcessScreen
 import com.example.ui.screens.StudioExportEpubScreen
 import com.example.ui.screens.StudioScreen
 import com.example.data.prefs.AppThemeMode
+import com.example.data.prefs.AppColorTheme
 import com.example.ui.theme.LexiVoiceTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -262,15 +265,20 @@ class MainActivity : ComponentActivity() {
             val themeMode by prefsRepo.appThemeMode.collectAsStateWithLifecycle(
                 initialValue = AppThemeMode.SYSTEM
             )
-            val darkTheme = when (themeMode) {
-                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
-                AppThemeMode.LIGHT -> false
-                AppThemeMode.DARK -> true
-            }
+            val darkTheme = themeMode.isDark(isSystemInDarkTheme())
+            val appColorTheme by prefsRepo.appColorTheme.collectAsStateWithLifecycle(
+                initialValue = AppColorTheme.CLASSIC_ORANGE
+            )
             val uiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(
                 initialValue = AppUiDensity.COMPACT
             )
-            LexiVoiceTheme(darkTheme = darkTheme, uiDensity = uiDensity) {
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
+            }
+            LexiVoiceTheme(darkTheme = darkTheme, appColorTheme = appColorTheme, uiDensity = uiDensity) {
                 LexiVoiceAppRoot(
                     deepLinkFlow = deepLinkFlow,
                     onConsumeDeepLink = { deepLinkFlow.value = null },

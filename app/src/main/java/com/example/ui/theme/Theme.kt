@@ -2,11 +2,13 @@ package com.example.ui.theme
 
 import androidx.compose.runtime.CompositionLocalProvider
 import com.example.data.prefs.AppUiDensity
+import com.example.data.prefs.AppColorTheme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -93,21 +95,28 @@ val LexiShapes = Shapes(
     extraLarge = RoundedCornerShape(16.dp)
 )
 
+/** Shared resolver for the app root, export wizard and palette previews. */
+@Composable
+internal fun resolveAppColorScheme(theme: AppColorTheme, darkTheme: Boolean): ColorScheme =
+    when (theme.effectiveTheme(Build.VERSION.SDK_INT)) {
+        AppColorTheme.CLASSIC_ORANGE -> if (darkTheme) DarkColorScheme else LightColorScheme
+        AppColorTheme.MATERIAL_YOU -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val context = LocalContext.current
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        } else {
+            // Keep an explicit API guard for Android lint as well as the pure policy.
+            if (darkTheme) DarkColorScheme else LightColorScheme
+        }
+    }
+
 @Composable
 fun LexiVoiceTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false,
+    appColorTheme: AppColorTheme = AppColorTheme.CLASSIC_ORANGE,
     uiDensity: AppUiDensity = AppUiDensity.COMPACT,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
+    val colorScheme = resolveAppColorScheme(appColorTheme, darkTheme)
 
     CompositionLocalProvider(LocalAppUiDensity provides uiDensity) {
         MaterialTheme(

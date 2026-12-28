@@ -1169,7 +1169,7 @@ fun InAppFloatingTtsPopup(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(com.example.ui.theme.AccentPrimaryLight)
+                                .background(MaterialTheme.colorScheme.primary)
                                 .clickable {
                                     FloatingOverlayController.togglePlayPause(context)
                                 }
@@ -1178,7 +1178,7 @@ fun InAppFloatingTtsPopup(
                             Icon(
                                 imageVector = if (overlayState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = if (overlayState.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
+                                tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }

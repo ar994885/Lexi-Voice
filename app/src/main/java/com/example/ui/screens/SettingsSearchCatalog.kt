@@ -24,6 +24,7 @@ enum class SettingsRowId {
     TTS_NOTIFICATION_COVER,
     UI_DENSITY,
     APP_THEME,
+    APP_COLOR_THEME,
     FLOATING_PLAYER,
     SHOW_LIBRARY_FOLDERS,
     BOOK_FOLDERS,
@@ -131,9 +132,16 @@ val SETTINGS_SEARCH_CATALOG: List<SettingsRowDescriptor> = listOf(
     SettingsRowDescriptor(
         id = SettingsRowId.APP_THEME,
         group = SettingsGroupId.APPEARANCE,
-        title = "Theme",
-        description = "System, light, and dark theme for LexiVoice only",
-        aliases = listOf("dark", "light", "system", "dark mode", "color", "colour", "app theme")
+        title = "Appearance mode",
+        description = "System, light, and dark appearance for LexiVoice only",
+        aliases = listOf("dark", "light", "system", "dark mode", "theme", "app theme")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.APP_COLOR_THEME,
+        group = SettingsGroupId.APPEARANCE,
+        title = "App theme",
+        description = "Select Classic Orange or Material You wallpaper colours independently of light or dark appearance",
+        aliases = listOf("theme", "app theme", "palette", "color", "colour", "classic", "orange", "material you", "wallpaper", "dynamic colors", "monet")
     ),
     SettingsRowDescriptor(
         id = SettingsRowId.FLOATING_PLAYER,

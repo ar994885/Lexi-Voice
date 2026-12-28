@@ -2,6 +2,7 @@ package com.example.export
 
 import com.example.data.prefs.AppUiDensity
 import com.example.data.prefs.AppThemeMode
+import com.example.data.prefs.AppColorTheme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ColumnScope
@@ -169,18 +170,17 @@ class ExportChaptersActivity : ComponentActivity() {
             val prefs = (application as LexiVoiceApplication).preferencesRepository
             val uiDensity by prefs.appUiDensity.collectAsStateWithLifecycle(initialValue = AppUiDensity.COMPACT)
             val themeMode by prefs.appThemeMode.collectAsStateWithLifecycle(initialValue = AppThemeMode.SYSTEM)
-            val darkTheme = when (themeMode) {
-                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
-                AppThemeMode.LIGHT -> false
-                AppThemeMode.DARK -> true
-            }
+            val darkTheme = themeMode.isDark(isSystemInDarkTheme())
+            val appColorTheme by prefs.appColorTheme.collectAsStateWithLifecycle(
+                initialValue = AppColorTheme.CLASSIC_ORANGE
+            )
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !darkTheme
                     isAppearanceLightNavigationBars = !darkTheme
                 }
             }
-            LexiVoiceTheme(darkTheme = darkTheme, uiDensity = uiDensity) {
+            LexiVoiceTheme(darkTheme = darkTheme, appColorTheme = appColorTheme, uiDensity = uiDensity) {
                 // This is a separate Activity, so nothing mounted in the main NavHost can
                 // draw here — which used to make this the one screen with no way to pause
                 // playback (Phase 11A, bug 3). It hosts the same popup component, reading
