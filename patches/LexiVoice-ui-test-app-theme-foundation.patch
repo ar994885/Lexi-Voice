@@ -1,0 +1,558 @@
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index 2affe232886f4209fd179066f7c1bec8b6fbd1c0..66dc7bb741ab336f477ca727873e8c5da02b4edd 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -58,6 +58,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.SideEffect
++import androidx.core.view.WindowCompat
+ import androidx.compose.foundation.isSystemInDarkTheme
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableLongStateOf
+@@ -108,6 +110,7 @@ import com.example.ui.screens.SpeakingTextProcessScreen
+ import com.example.ui.screens.StudioExportEpubScreen
+ import com.example.ui.screens.StudioScreen
+ import com.example.data.prefs.AppThemeMode
++import com.example.data.prefs.AppColorTheme
+ import com.example.ui.theme.LexiVoiceTheme
+ import kotlinx.coroutines.flow.MutableStateFlow
+ 
+@@ -262,15 +265,20 @@ class MainActivity : ComponentActivity() {
+             val themeMode by prefsRepo.appThemeMode.collectAsStateWithLifecycle(
+                 initialValue = AppThemeMode.SYSTEM
+             )
+-            val darkTheme = when (themeMode) {
+-                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+-                AppThemeMode.LIGHT -> false
+-                AppThemeMode.DARK -> true
+-            }
++            val darkTheme = themeMode.isDark(isSystemInDarkTheme())
++            val appColorTheme by prefsRepo.appColorTheme.collectAsStateWithLifecycle(
++                initialValue = AppColorTheme.CLASSIC_ORANGE
++            )
+             val uiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(
+                 initialValue = AppUiDensity.COMPACT
+             )
+-            LexiVoiceTheme(darkTheme = darkTheme, uiDensity = uiDensity) {
++            SideEffect {
++                WindowCompat.getInsetsController(window, window.decorView).apply {
++                    isAppearanceLightStatusBars = !darkTheme
++                    isAppearanceLightNavigationBars = !darkTheme
++                }
++            }
++            LexiVoiceTheme(darkTheme = darkTheme, appColorTheme = appColorTheme, uiDensity = uiDensity) {
+                 LexiVoiceAppRoot(
+                     deepLinkFlow = deepLinkFlow,
+                     onConsumeDeepLink = { deepLinkFlow.value = null },
+diff --git a/app/src/main/java/com/example/data/prefs/AppColorTheme.kt b/app/src/main/java/com/example/data/prefs/AppColorTheme.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..803a8f0b0a6d226b1c2cc18eb6a4cf193542cfc0
+--- /dev/null
++++ b/app/src/main/java/com/example/data/prefs/AppColorTheme.kt
+@@ -0,0 +1,26 @@
++package com.example.data.prefs
++
++/**
++ * App-wide colour identity, independent of AppThemeMode (System/Light/Dark)
++ * and of the EPUB reader's own ReaderThemeMode.
++ *
++ * Store the stable enum name; unknown future or missing values fall back to
++ * Classic Orange. Material You is usable on Android 12 (API 31) and newer.
++ */
++enum class AppColorTheme(val label: String, val description: String) {
++    CLASSIC_ORANGE("Classic Orange", "LexiVoice’s signature orange, teal and gold."),
++    MATERIAL_YOU("Material You", "Adopts the colours chosen by Android, including wallpaper-based palettes.");
++
++    fun isAvailable(sdkInt: Int): Boolean = when (this) {
++        CLASSIC_ORANGE -> true
++        MATERIAL_YOU -> sdkInt >= 31
++    }
++
++    fun effectiveTheme(sdkInt: Int): AppColorTheme =
++        if (isAvailable(sdkInt)) this else CLASSIC_ORANGE
++
++    companion object {
++        fun fromStored(raw: String?): AppColorTheme =
++            entries.firstOrNull { it.name == raw } ?: CLASSIC_ORANGE
++    }
++}
+diff --git a/app/src/main/java/com/example/data/prefs/AppThemeMode.kt b/app/src/main/java/com/example/data/prefs/AppThemeMode.kt
+index 35026bd2a8f313c364a24fe949c743b5ddbd59d6..66743eba896e60d62c6723161d2b18cb0d829ff7 100644
+--- a/app/src/main/java/com/example/data/prefs/AppThemeMode.kt
++++ b/app/src/main/java/com/example/data/prefs/AppThemeMode.kt
+@@ -1,7 +1,7 @@
+ package com.example.data.prefs
+ 
+ /**
+- * Which colour scheme the app chrome uses.
++ * Light/dark appearance of the app chrome, independent of AppColorTheme.
+  *
+  * SYSTEM is the default and is what the app always did: it follows the phone's own dark
+  * setting. LIGHT and DARK are here for people who want the app to differ from the rest of
+@@ -13,6 +13,12 @@ enum class AppThemeMode(val label: String, val description: String) {
+     LIGHT("Light", "Always light"),
+     DARK("Dark", "Always dark");
+ 
++    fun isDark(systemIsDark: Boolean): Boolean = when (this) {
++        SYSTEM -> systemIsDark
++        LIGHT -> false
++        DARK -> true
++    }
++
+     companion object {
+         /** Unknown or missing values fall back to SYSTEM, so an old install keeps its look. */
+         fun fromStored(raw: String?): AppThemeMode =
+diff --git a/app/src/main/java/com/example/data/prefs/PreferencesRepository.kt b/app/src/main/java/com/example/data/prefs/PreferencesRepository.kt
+index 1a7dc33dbe1054d260a887b501d439c8e7016164..1f3f2562e1af26324578790a50374227af52e9ad 100644
+--- a/app/src/main/java/com/example/data/prefs/PreferencesRepository.kt
++++ b/app/src/main/java/com/example/data/prefs/PreferencesRepository.kt
+@@ -168,6 +168,7 @@ class PreferencesRepository(private val context: Context) {
+ 
+         val LIBRARY_GRID_VIEW = booleanPreferencesKey("library_grid_view")
+         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
++        val APP_COLOR_THEME = stringPreferencesKey("app_color_theme")
+         val APP_UI_DENSITY = stringPreferencesKey("app_ui_density")
+         val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
+         val SAVED_EXPORT_FOLDERS = stringPreferencesKey("saved_export_folders_json")
+@@ -407,6 +408,14 @@ class PreferencesRepository(private val context: Context) {
+         AppThemeMode.fromStored(it[Keys.APP_THEME_MODE])
+     }
+ 
++    val appColorTheme: Flow<AppColorTheme> = context.dataStore.data.map {
++        AppColorTheme.fromStored(it[Keys.APP_COLOR_THEME])
++    }.distinctUntilChanged()
++
++    suspend fun setAppColorTheme(theme: AppColorTheme) {
++        context.dataStore.edit { it[Keys.APP_COLOR_THEME] = theme.name }
++    }
++
+     val appUiDensity: Flow<AppUiDensity> = context.dataStore.data.map {
+         AppUiDensity.fromStored(it[Keys.APP_UI_DENSITY])
+     }.distinctUntilChanged()
+diff --git a/app/src/main/java/com/example/export/ExportChaptersActivity.kt b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+index 60ed5db92a9f0c20ff52ac7537c7515dfe92795f..469f7adea31ca4cd305bfac9d7baf4a84c130161 100644
+--- a/app/src/main/java/com/example/export/ExportChaptersActivity.kt
++++ b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+@@ -2,6 +2,7 @@ package com.example.export
+ 
+ import com.example.data.prefs.AppUiDensity
+ import com.example.data.prefs.AppThemeMode
++import com.example.data.prefs.AppColorTheme
+ import androidx.compose.foundation.isSystemInDarkTheme
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.ColumnScope
+@@ -169,18 +170,17 @@ class ExportChaptersActivity : ComponentActivity() {
+             val prefs = (application as LexiVoiceApplication).preferencesRepository
+             val uiDensity by prefs.appUiDensity.collectAsStateWithLifecycle(initialValue = AppUiDensity.COMPACT)
+             val themeMode by prefs.appThemeMode.collectAsStateWithLifecycle(initialValue = AppThemeMode.SYSTEM)
+-            val darkTheme = when (themeMode) {
+-                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+-                AppThemeMode.LIGHT -> false
+-                AppThemeMode.DARK -> true
+-            }
++            val darkTheme = themeMode.isDark(isSystemInDarkTheme())
++            val appColorTheme by prefs.appColorTheme.collectAsStateWithLifecycle(
++                initialValue = AppColorTheme.CLASSIC_ORANGE
++            )
+             SideEffect {
+                 WindowCompat.getInsetsController(window, window.decorView).apply {
+                     isAppearanceLightStatusBars = !darkTheme
+                     isAppearanceLightNavigationBars = !darkTheme
+                 }
+             }
+-            LexiVoiceTheme(darkTheme = darkTheme, uiDensity = uiDensity) {
++            LexiVoiceTheme(darkTheme = darkTheme, appColorTheme = appColorTheme, uiDensity = uiDensity) {
+                 // This is a separate Activity, so nothing mounted in the main NavHost can
+                 // draw here — which used to make this the one screen with no way to pause
+                 // playback (Phase 11A, bug 3). It hosts the same popup component, reading
+diff --git a/app/src/main/java/com/example/ui/components/AppColorThemeSelector.kt b/app/src/main/java/com/example/ui/components/AppColorThemeSelector.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6c1d5602cce5ce8dc4fc6afadd818c27aaa16fa
+--- /dev/null
++++ b/app/src/main/java/com/example/ui/components/AppColorThemeSelector.kt
+@@ -0,0 +1,74 @@
++package com.example.ui.components
++
++import android.os.Build
++import androidx.compose.foundation.background
++import androidx.compose.foundation.isSystemInDarkTheme
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
++import androidx.compose.foundation.layout.FlowRow
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.FilterChip
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.unit.dp
++import com.example.data.prefs.AppColorTheme
++import com.example.data.prefs.AppThemeMode
++import com.example.ui.theme.resolveAppColorScheme
++
++/** Independent app identity picker. Book colours are never edited here. */
++@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
++@Composable
++internal fun AppColorThemeSelector(
++    selected: AppColorTheme,
++    appearanceMode: AppThemeMode,
++    onSelect: (AppColorTheme) -> Unit,
++) {
++    val sdkInt = Build.VERSION.SDK_INT
++    val darkTheme = appearanceMode.isDark(isSystemInDarkTheme())
++    val dynamicAvailable = AppColorTheme.MATERIAL_YOU.isAvailable(sdkInt)
++    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
++        Text("App theme", style = MaterialTheme.typography.titleSmall)
++        Text(
++            "Choose LexiVoice’s colours. Each theme follows your selected appearance mode. Book themes stay separate.",
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant
++        )
++        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            AppColorTheme.entries.forEach { theme ->
++                val preview = resolveAppColorScheme(theme, darkTheme)
++                FilterChip(
++                    selected = selected == theme,
++                    enabled = theme.isAvailable(sdkInt),
++                    onClick = { onSelect(theme) },
++                    label = { Text(theme.label) },
++                    leadingIcon = {
++                        Box(Modifier.size(14.dp).clip(CircleShape).background(preview.primary))
++                    },
++                    modifier = Modifier.testTag("settings_app_color_theme_${theme.name.lowercase()}")
++                )
++            }
++        }
++        Text(
++            if (!dynamicAvailable && selected == AppColorTheme.MATERIAL_YOU)
++                "Material You requires Android 12 or newer. Classic Orange is active on this device."
++            else selected.description,
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant
++        )
++        if (!dynamicAvailable && selected != AppColorTheme.MATERIAL_YOU) {
++            Text(
++                "Material You is available on Android 12 and newer.",
++                style = MaterialTheme.typography.labelSmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant
++            )
++        }
++    }
++}
+diff --git a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+index eea587a070cf8c7a6e879c7948f11a87a412debc..f2973cf2adbf63f7192051393768e02302a0383e 100644
+--- a/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
++++ b/app/src/main/java/com/example/ui/components/TtsControlsSheet.kt
+@@ -1169,7 +1169,7 @@ fun InAppFloatingTtsPopup(
+                             modifier = Modifier
+                                 .size(36.dp)
+                                 .clip(CircleShape)
+-                                .background(com.example.ui.theme.AccentPrimaryLight)
++                                .background(MaterialTheme.colorScheme.primary)
+                                 .clickable {
+                                     FloatingOverlayController.togglePlayPause(context)
+                                 }
+@@ -1178,7 +1178,7 @@ fun InAppFloatingTtsPopup(
+                             Icon(
+                                 imageVector = if (overlayState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                 contentDescription = if (overlayState.isPlaying) "Pause" else "Play",
+-                                tint = Color.White,
++                                tint = MaterialTheme.colorScheme.onPrimary,
+                                 modifier = Modifier.size(22.dp)
+                             )
+                         }
+diff --git a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+index 761f04730376524d932452ee62bd87c2d4e968b0..732fab9d6650dfc00156b79263fe96289b8f8980 100644
+--- a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+@@ -107,6 +107,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import com.example.LexiVoiceApplication
+ import com.example.data.prefs.AppThemeMode
++import com.example.data.prefs.AppColorTheme
++import com.example.ui.components.AppColorThemeSelector
+ import com.example.data.prefs.FloatingAppearanceMode
+ import com.example.data.prefs.FloatingOverlaySettings
+ import com.example.data.prefs.ReaderSettings
+@@ -198,6 +200,10 @@ fun SettingsScreen(
+         initialValue = AppThemeMode.SYSTEM
+     )
+ 
++    val appColorTheme by prefsRepo.appColorTheme.collectAsStateWithLifecycle(
++        initialValue = AppColorTheme.CLASSIC_ORANGE
++    )
++
+     val appUiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(initialValue = AppUiDensity.COMPACT)
+     val showBookCoverInTtsNotification by prefsRepo.showBookCoverInTtsNotification.collectAsStateWithLifecycle(initialValue = true)
+ 
+@@ -352,6 +358,7 @@ fun SettingsScreen(
+             hasRow(SettingsRowId.TTS_NOTIFICATION_COVER)
+         val show_appearance = hasRow(SettingsRowId.UI_DENSITY) ||
+             hasRow(SettingsRowId.APP_THEME) ||
++            hasRow(SettingsRowId.APP_COLOR_THEME) ||
+             hasRow(SettingsRowId.FLOATING_PLAYER)
+         val show_library = hasRow(SettingsRowId.SHOW_LIBRARY_FOLDERS) ||
+             hasRow(SettingsRowId.BOOK_FOLDERS)
+@@ -793,7 +800,7 @@ fun SettingsScreen(
+                 )
+             }
+ 
+-            if (hasRow(SettingsRowId.UI_DENSITY) || hasRow(SettingsRowId.APP_THEME)) {
++            if (hasRow(SettingsRowId.UI_DENSITY) || hasRow(SettingsRowId.APP_THEME) || hasRow(SettingsRowId.APP_COLOR_THEME)) {
+                 item {
+                     Card(
+                         shape = MaterialTheme.shapes.medium,
+@@ -825,12 +832,13 @@ fun SettingsScreen(
+                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                 }
+                             }
+-                            if (hasRow(SettingsRowId.UI_DENSITY) && hasRow(SettingsRowId.APP_THEME)) {
++                            if (hasRow(SettingsRowId.UI_DENSITY) &&
++                                (hasRow(SettingsRowId.APP_THEME) || hasRow(SettingsRowId.APP_COLOR_THEME))) {
+                                 HorizontalDivider()
+                             }
+                             if (hasRow(SettingsRowId.APP_THEME)) {
+                                 Column {
+-                                    Text("Theme", style = MaterialTheme.typography.titleSmall)
++                                    Text("Appearance mode", style = MaterialTheme.typography.titleSmall)
+                                     Text(
+                                         text = "System follows the phone's dark mode. Light and dark " +
+                                             "override it for LexiVoice only; a book's own reading theme " +
+@@ -839,7 +847,7 @@ fun SettingsScreen(
+                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                     )
+                                 }
+-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                     AppThemeMode.entries.forEach { mode ->
+                                         FilterChip(
+                                             selected = appThemeMode == mode,
+@@ -859,6 +867,18 @@ fun SettingsScreen(
+                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                 )
+                             }
++                            if (hasRow(SettingsRowId.APP_THEME) && hasRow(SettingsRowId.APP_COLOR_THEME)) {
++                                HorizontalDivider()
++                            }
++                            if (hasRow(SettingsRowId.APP_COLOR_THEME)) {
++                                AppColorThemeSelector(
++                                    selected = appColorTheme,
++                                    appearanceMode = appThemeMode,
++                                    onSelect = { theme ->
++                                        scope.launch { prefsRepo.setAppColorTheme(theme) }
++                                    }
++                                )
++                            }
+                         }
+                     }
+                 }
+diff --git a/app/src/main/java/com/example/ui/screens/SettingsSearchCatalog.kt b/app/src/main/java/com/example/ui/screens/SettingsSearchCatalog.kt
+index 9ac4068f5bd5f69d6a7889530f4467ac4c920628..28701e20134b000ac58d47798fc93b073349bbb7 100644
+--- a/app/src/main/java/com/example/ui/screens/SettingsSearchCatalog.kt
++++ b/app/src/main/java/com/example/ui/screens/SettingsSearchCatalog.kt
+@@ -24,6 +24,7 @@ enum class SettingsRowId {
+     TTS_NOTIFICATION_COVER,
+     UI_DENSITY,
+     APP_THEME,
++    APP_COLOR_THEME,
+     FLOATING_PLAYER,
+     SHOW_LIBRARY_FOLDERS,
+     BOOK_FOLDERS,
+@@ -131,9 +132,16 @@ val SETTINGS_SEARCH_CATALOG: List<SettingsRowDescriptor> = listOf(
+     SettingsRowDescriptor(
+         id = SettingsRowId.APP_THEME,
+         group = SettingsGroupId.APPEARANCE,
+-        title = "Theme",
+-        description = "System, light, and dark theme for LexiVoice only",
+-        aliases = listOf("dark", "light", "system", "dark mode", "color", "colour", "app theme")
++        title = "Appearance mode",
++        description = "System, light, and dark appearance for LexiVoice only",
++        aliases = listOf("dark", "light", "system", "dark mode", "theme", "app theme")
++    ),
++    SettingsRowDescriptor(
++        id = SettingsRowId.APP_COLOR_THEME,
++        group = SettingsGroupId.APPEARANCE,
++        title = "App theme",
++        description = "Select Classic Orange or Material You wallpaper colours independently of light or dark appearance",
++        aliases = listOf("theme", "app theme", "palette", "color", "colour", "classic", "orange", "material you", "wallpaper", "dynamic colors", "monet")
+     ),
+     SettingsRowDescriptor(
+         id = SettingsRowId.FLOATING_PLAYER,
+diff --git a/app/src/main/java/com/example/ui/theme/Theme.kt b/app/src/main/java/com/example/ui/theme/Theme.kt
+index 0aa1764a8ad6b6414776e68176a871e05ce9e1f1..cbb134778eb62415bdcf53653c24d8395bea2dd7 100644
+--- a/app/src/main/java/com/example/ui/theme/Theme.kt
++++ b/app/src/main/java/com/example/ui/theme/Theme.kt
+@@ -2,11 +2,13 @@ package com.example.ui.theme
+ 
+ import androidx.compose.runtime.CompositionLocalProvider
+ import com.example.data.prefs.AppUiDensity
++import com.example.data.prefs.AppColorTheme
+ 
+ import android.os.Build
+ import androidx.compose.foundation.isSystemInDarkTheme
+ import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.ColorScheme
+ import androidx.compose.material3.Shapes
+ import androidx.compose.material3.darkColorScheme
+ import androidx.compose.material3.dynamicDarkColorScheme
+@@ -93,21 +95,28 @@ val LexiShapes = Shapes(
+     extraLarge = RoundedCornerShape(16.dp)
+ )
+ 
++/** Shared resolver for the app root, export wizard and palette previews. */
++@Composable
++internal fun resolveAppColorScheme(theme: AppColorTheme, darkTheme: Boolean): ColorScheme =
++    when (theme.effectiveTheme(Build.VERSION.SDK_INT)) {
++        AppColorTheme.CLASSIC_ORANGE -> if (darkTheme) DarkColorScheme else LightColorScheme
++        AppColorTheme.MATERIAL_YOU -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            val context = LocalContext.current
++            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
++        } else {
++            // Keep an explicit API guard for Android lint as well as the pure policy.
++            if (darkTheme) DarkColorScheme else LightColorScheme
++        }
++    }
++
+ @Composable
+ fun LexiVoiceTheme(
+     darkTheme: Boolean = isSystemInDarkTheme(),
+-    dynamicColor: Boolean = false,
++    appColorTheme: AppColorTheme = AppColorTheme.CLASSIC_ORANGE,
+     uiDensity: AppUiDensity = AppUiDensity.COMPACT,
+     content: @Composable () -> Unit
+ ) {
+-    val colorScheme = when {
+-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+-            val context = LocalContext.current
+-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+-        }
+-        darkTheme -> DarkColorScheme
+-        else -> LightColorScheme
+-    }
++    val colorScheme = resolveAppColorScheme(appColorTheme, darkTheme)
+ 
+     CompositionLocalProvider(LocalAppUiDensity provides uiDensity) {
+         MaterialTheme(
+diff --git a/app/src/test/java/com/example/data/prefs/AppColorThemePersistenceTest.kt b/app/src/test/java/com/example/data/prefs/AppColorThemePersistenceTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b2791c8e43fa0208567b78a271e25495bb5edad
+--- /dev/null
++++ b/app/src/test/java/com/example/data/prefs/AppColorThemePersistenceTest.kt
+@@ -0,0 +1,44 @@
++package com.example.data.prefs
++
++import android.content.Context
++import androidx.test.core.app.ApplicationProvider
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.runBlocking
++import org.junit.Assert.assertEquals
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++
++@RunWith(RobolectricTestRunner::class)
++class AppColorThemePersistenceTest {
++    @Test fun appearanceAndPalettePersistSeparatelyWithoutChangingReaderSettings() = runBlocking {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val repository = PreferencesRepository(context)
++        val originalPalette = repository.appColorTheme.first()
++        val originalMode = repository.appThemeMode.first()
++        val readerSettings = repository.readerSettings.first()
++        val toolbar = repository.readerToolbarSettings.first()
++        val density = repository.appUiDensity.first()
++        val overlay = repository.floatingOverlaySettings.first()
++        try {
++            repository.setAppThemeMode(AppThemeMode.DARK)
++            repository.setAppColorTheme(AppColorTheme.MATERIAL_YOU)
++            val reopened = PreferencesRepository(context)
++            assertEquals(AppThemeMode.DARK, reopened.appThemeMode.first())
++            assertEquals(AppColorTheme.MATERIAL_YOU, reopened.appColorTheme.first())
++
++            repository.setAppColorTheme(AppColorTheme.CLASSIC_ORANGE)
++            assertEquals(AppThemeMode.DARK, reopened.appThemeMode.first())
++            repository.setAppThemeMode(AppThemeMode.LIGHT)
++            assertEquals(AppColorTheme.CLASSIC_ORANGE, reopened.appColorTheme.first())
++            assertEquals(readerSettings, reopened.readerSettings.first())
++            assertEquals(toolbar, reopened.readerToolbarSettings.first())
++            assertEquals(density, reopened.appUiDensity.first())
++            assertEquals(overlay, reopened.floatingOverlaySettings.first())
++        } finally {
++            repository.setAppColorTheme(originalPalette)
++            repository.setAppThemeMode(originalMode)
++        }
++        Unit
++    }
++}
+diff --git a/app/src/test/java/com/example/data/prefs/AppColorThemeTest.kt b/app/src/test/java/com/example/data/prefs/AppColorThemeTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4034adf9fa50ccc748f66faa540bad02a5210a0
+--- /dev/null
++++ b/app/src/test/java/com/example/data/prefs/AppColorThemeTest.kt
+@@ -0,0 +1,58 @@
++package com.example.data.prefs
++
++import com.example.ui.screens.SettingsRowId
++import com.example.ui.screens.SettingsSearchCapabilities
++import com.example.ui.screens.filterSettingsRows
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class AppColorThemeTest {
++    @Test fun missingOrUnknownPalettePreservesClassicOrange() {
++        for (raw in listOf(null, "", "future", "DARK", "material_you")) {
++            assertEquals(AppColorTheme.CLASSIC_ORANGE, AppColorTheme.fromStored(raw))
++        }
++        AppColorTheme.entries.forEach {
++            assertEquals(it, AppColorTheme.fromStored(it.name))
++            assertTrue(it.label.isNotBlank())
++            assertTrue(it.description.isNotBlank())
++        }
++    }
++
++    @Test fun dynamicPaletteUsesAndroid12OrFallsBackWithoutChangingStoredChoice() {
++        for (sdk in 26..40) {
++            assertTrue(AppColorTheme.CLASSIC_ORANGE.isAvailable(sdk))
++            assertEquals(AppColorTheme.CLASSIC_ORANGE, AppColorTheme.CLASSIC_ORANGE.effectiveTheme(sdk))
++            assertEquals(sdk >= 31, AppColorTheme.MATERIAL_YOU.isAvailable(sdk))
++            assertEquals(
++                if (sdk >= 31) AppColorTheme.MATERIAL_YOU else AppColorTheme.CLASSIC_ORANGE,
++                AppColorTheme.MATERIAL_YOU.effectiveTheme(sdk)
++            )
++        }
++        assertEquals(AppColorTheme.MATERIAL_YOU, AppColorTheme.fromStored("MATERIAL_YOU"))
++    }
++
++    @Test fun paletteAndAppearanceAreIndependent() {
++        for (palette in AppColorTheme.entries) {
++            for (systemIsDark in listOf(false, true)) {
++                assertEquals(systemIsDark, AppThemeMode.SYSTEM.isDark(systemIsDark))
++                assertFalse(AppThemeMode.LIGHT.isDark(systemIsDark))
++                assertTrue(AppThemeMode.DARK.isDark(systemIsDark))
++                assertEquals(palette, palette.effectiveTheme(31))
++            }
++        }
++    }
++
++    @Test fun searchSeparatesAppPaletteFromAppearanceMode() {
++        val caps = SettingsSearchCapabilities(false, false, false, false)
++        for (query in listOf("Material You", "classic orange", "wallpaper", "palette", "monet")) {
++            assertEquals(query, setOf(SettingsRowId.APP_COLOR_THEME), filterSettingsRows(query, caps))
++        }
++        assertEquals(setOf(SettingsRowId.APP_THEME), filterSettingsRows("dark mode", caps))
++        val matches = filterSettingsRows("app theme", caps)
++        assertTrue(SettingsRowId.APP_THEME in matches)
++        assertTrue(SettingsRowId.APP_COLOR_THEME in matches)
++        assertTrue(SettingsRowId.APP_COLOR_THEME in filterSettingsRows("", caps))
++    }
++}
