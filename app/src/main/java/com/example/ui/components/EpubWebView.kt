@@ -758,7 +758,11 @@ fun EpubWebView(
     wordPaint: com.example.tts.WordPaintFrame? = null,
     onScreenfulsChanged: ((Int,Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    onDocumentPresented: () -> Unit = {}
+    onDocumentPresented: () -> Unit = {},
+    captureHandoffAnchor: Boolean = false,
+    onHandoffAnchorCaptured: (Int) -> Unit = {},
+    initialHandoffSentence: Int? = null,
+    initialHandoffRatio: Float? = null
 ) {
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
@@ -788,7 +792,13 @@ fun EpubWebView(
     val latestOnScroll by rememberUpdatedState(onScrollChanged)
     val latestOnScrollFraction by rememberUpdatedState(onScrollFractionChanged)
     val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
+    val latestCaptureHandoffAnchor by rememberUpdatedState(captureHandoffAnchor)
+    val latestOnHandoffAnchorCaptured by rememberUpdatedState(onHandoffAnchorCaptured)
+    val latestInitialHandoffSentence by rememberUpdatedState(initialHandoffSentence)
+    val latestInitialHandoffRatio by rememberUpdatedState(initialHandoffRatio)
     val latestFractionTrigger by rememberUpdatedState(scrollFractionTrigger)
+    val latestFocusMode by rememberUpdatedState(focusMode)
+    val latestFollowAnchorFraction by rememberUpdatedState(followAnchorFraction)
     val latestOnTextSelected by rememberUpdatedState(onTextSelectedWithSentence)
     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
@@ -876,6 +886,18 @@ fun isRequested(wv: LexiBookWebView): Boolean =
     !wv.isDestroyedOrDead && wv === webViewRef && lastLoadedKey == latestContentKey
 fun isDisplayed(wv: LexiBookWebView): Boolean =
     isRequested(wv) && wv.chapterLoadToken != 0L && wv.initializedChapterToken == wv.chapterLoadToken
+
+    LaunchedEffect(captureHandoffAnchor, pageLoadedKey, isLifecycleResumed) {
+        if (!captureHandoffAnchor || !isLifecycleResumed) return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!isDisplayed(wv)) return@LaunchedEffect
+        val token = wv.chapterLoadToken
+        wv.evaluateJavascript(buildVisibleFlowSentenceProbe()) { result ->
+            if (latestCaptureHandoffAnchor && isDisplayed(wv) && wv.chapterLoadToken == token) {
+                latestOnHandoffAnchorCaptured(result?.toIntOrNull() ?: -1)
+            }
+        }
+    }
 
 // Frame-clock native scroll only while this exact chapter is displayed. The
 // loop is cancelled by lifecycle, token change, settings or user touch.
@@ -1365,7 +1387,13 @@ val fractionScript = initialFraction?.let {
     val fraction = it.first.coerceIn(0f, 1f)
     "window.scrollTo({top:Math.max(0,document.documentElement.scrollHeight-window.innerHeight)*$fraction,behavior:'instant'});"
 }.orEmpty()
-surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, activeIdx, restoreY, isPagedNow) + "\n" + fractionScript, canPresent = { isRequested(wv) && wv.chapterLoadToken == token }) {
+// For a mode handoff only, the outgoing sentence is more reliable than the
+// old pixel offset or a ratio measured by a different engine. Speech follow
+// remains authoritative when enabled. Everything is positioned before reveal.
+val handoffScript = if (latestInitialHandoffSentence != null && latestFocusMode && activeIdx >= 0) {
+    buildFlowSpeechHandoffPositionScript(activeIdx, latestFollowAnchorFraction)
+} else buildFlowHandoffPositionScript(latestInitialHandoffSentence, latestInitialHandoffRatio, false)
+surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, activeIdx, restoreY, isPagedNow) + "\n" + fractionScript + "\n" + handoffScript, canPresent = { isRequested(wv) && wv.chapterLoadToken == token }) {
     if (!isRequested(wv) || wv.chapterLoadToken != token) return@present
     consecutiveRendererFailures = 0
     initialScrollApplied.set(true)
@@ -2148,6 +2176,48 @@ internal fun buildChapterReadyProbe(): String =
           return marker ? marker.content : null;
         })();
     """.trimIndent()
+
+/** Find the first actual visible line, not a sentence guessed from chapter ratio. */
+internal fun buildVisibleFlowSentenceProbe(): String = """
+    (function(){
+      var nodes = document.querySelectorAll('.lexi-s[data-idx]');
+      for (var i=0; i<nodes.length; i++) {
+        var rects = nodes[i].getClientRects();
+        for (var j=0; j<rects.length; j++) {
+          var r=rects[j];
+          if(r.bottom>0 && r.top<window.innerHeight && r.right>0 && r.left<window.innerWidth && r.bottom>r.top && r.right>r.left)
+            return parseInt(nodes[i].getAttribute('data-idx'),10);
+        }
+      }
+      return -1;
+    })();
+""".trimIndent()
+
+internal fun buildFlowHandoffPositionScript(sentence: Int?, ratio: Float?, followingSpeech: Boolean): String {
+    if (sentence == null || followingSpeech) return ""
+    val fallback = ratio?.coerceIn(0f,1f) ?: 0f
+    return """
+        (function(){
+          var node = $sentence >= 0 && document.querySelector('.lexi-s[data-idx="' + $sentence + '"]');
+          if (node) node.scrollIntoView({block:'start',behavior:'instant'});
+          else window.scrollTo({top:Math.max(0,document.documentElement.scrollHeight-window.innerHeight)*$fallback,behavior:'instant'});
+        })();
+    """.trimIndent()
+}
+
+/** Match the existing live-follow destination before the first visible frame. */
+internal fun buildFlowSpeechHandoffPositionScript(sentence: Int, fraction: Float): String {
+    val anchor = fraction.coerceIn(0f, 1f)
+    return """
+        (function(){
+          var el=document.querySelector('.lexi-s[data-idx="' + $sentence + '"]');
+          if(!el)return;
+          var r=el.getBoundingClientRect();
+          var t=window.pageYOffset+r.top-(window.innerHeight*$anchor)+(r.height/2);
+          window.scrollTo({top:Math.max(0,t),behavior:'instant'});
+        })();
+    """.trimIndent()
+}
 
 /** One non-animated destination, evaluated only after the incoming fonts settle. */
 internal fun buildScrollChapterPositionScript(

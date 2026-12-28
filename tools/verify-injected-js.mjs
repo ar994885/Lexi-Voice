@@ -999,14 +999,53 @@ function checkReaderExitViewport() {
   const flow = read('app/src/main/java/com/example/ui/components/EpubWebView.kt');
   if (reader.includes('for (renderMode in renderModes) key(renderMode)') &&
       reader.includes('presentedReaderMode?.takeIf { it != readerSettings.readingMode }') &&
-      reader.includes('if (modeHandoffPending)') &&
-      reader.indexOf('In-layout bottom chrome') < reader.indexOf('Quiet 24.dp Running Footer') &&
+      reader.includes('modeHandoffPending && modeHandoffSentence == null') &&
+      reader.includes('listOfNotNull(presentedReaderMode)') &&
+      reader.indexOf('Quiet 24.dp Running Footer') < reader.indexOf('Floating top chrome') &&
+      reader.indexOf('Floating top chrome') < reader.indexOf('Floating bottom chrome') &&
+      reader.indexOf('Floating bottom chrome') < reader.indexOf('Native paint-only overlays') &&
       paged.includes('latestOnDocumentPresented()') &&
       flow.includes('latestOnDocumentPresented()') &&
-      flow.includes('+ "\\n" + fractionScript, canPresent'))
-    pass('same-chapter mode handoff retains outgoing surface until incoming visual state; bottom chrome precedes footer');
-  else fail('mode handoff or bottom chrome regression');
+      paged.includes('window.LexiPaged.getVisibleSentenceIndex()') &&
+      flow.includes('buildVisibleFlowSentenceProbe()') &&
+      paged.includes('$handoffPositionJs') &&
+      flow.includes('+ "\\n" + handoffScript, canPresent'))
+    pass('mode handoff captures outgoing visible sentence before incoming paint; floating chrome does not resize document');
+  else fail('mode handoff or fixed viewport chrome regression');
 
+
+}
+
+function checkModeHandoffAnchor() {
+  const flow = read('app/src/main/java/com/example/ui/components/EpubWebView.kt');
+  const paged = read('app/src/main/java/com/example/ui/components/PagedReader.kt');
+  const probe = flow.match(/internal fun buildVisibleFlowSentenceProbe[^]*?= """([^]*?)"""\.trimIndent/)?.[1];
+  const flowPosition = flow.match(/internal fun buildFlowHandoffPositionScript[^]*?return """([^]*?)"""\.trimIndent/)?.[1];
+  const pagedPosition = paged.match(/internal fun buildPagedHandoffPositionScript[^]*?return """([^]*?)"""\.trimIndent/)?.[1];
+  const speechPosition = flow.match(/internal fun buildFlowSpeechHandoffPositionScript[^]*?return """([^]*?)"""\.trimIndent/)?.[1];
+  if (!probe || !flowPosition || !pagedPosition || !speechPosition) { fail('mode handoff scripts are present'); return; }
+  const before = {left: 0, right: 150, top:-60,bottom:-40};
+  const current = {left:10,right:200,top:-4,bottom:14};
+  const after = {left:10,right:200,top:720,bottom:740};
+  const nodes = [before,current,after].map((r,i)=>({getClientRects:()=>[r],getAttribute:()=>['6','7','8'][i]}));
+  const visible = vm.runInNewContext(probe,{window:{innerHeight:600,innerWidth:390},document:{querySelectorAll:()=>nodes}});
+  if (visible === 7) pass('mode handoff captures actual first visible sentence from outgoing Flow'); else fail('outgoing Flow anchor was not visible', String(visible));
+  const blank = vm.runInNewContext(probe,{window:{innerHeight:600,innerWidth:390},document:{querySelectorAll:()=>[]}});
+  if (blank === -1) pass('ornamental chapter fallback does not invent a sentence'); else fail('unexpected handoff anchor for no-text page');
+  const fill = (script, sentence)=>script.replace(/\$sentence/g,String(sentence)).replace(/\$fallback/g,'0.42');
+  let calls=[];
+  vm.runInNewContext(fill(flowPosition,7),{window:{innerHeight:500,scrollTo:({top})=>calls.push(['ratio',top])},document:{documentElement:{scrollHeight:1000},querySelector:()=>({scrollIntoView:opts=>calls.push(['sentence',opts.block,opts.behavior])})}});
+  if (JSON.stringify(calls) === JSON.stringify([['sentence','start','instant']])) pass('Flow handoff uses a non-animated sentence restore before reveal'); else fail('Flow incorrectly used fallback ratio',JSON.stringify(calls));
+  calls=[];
+  const lexipaged = {goToRatio:(r,a)=>calls.push(['ratio',r,a]),pageForElement:()=>3,goToPage:(p,a)=>calls.push(['page',p,a])};
+  vm.runInNewContext(fill(pagedPosition,7),{window:{LexiPaged:lexipaged,innerHeight:600,innerWidth:390},document:{querySelector:()=>({getClientRects:()=>[{left:800,right:900,top:30,bottom:50}]})}});
+  if (JSON.stringify(calls) === JSON.stringify([['ratio',.42,false],['page',3,false]])) pass('Paged handoff corrects mismatched ratio to actual sentence, without animation'); else fail('Paged handoff failed exact sentence restore',JSON.stringify(calls));
+  calls=[];
+  vm.runInNewContext(fill(pagedPosition,7),{window:{LexiPaged:lexipaged,innerHeight:600,innerWidth:390},document:{querySelector:()=>({getClientRects:()=>[current]})}});
+  if (JSON.stringify(calls) === JSON.stringify([['ratio',.42,false]])) pass('Paged handoff does not force backward page when saved ratio already shows sentence'); else fail('Paged handoff changed visible correct page',JSON.stringify(calls));
+  calls=[];
+  vm.runInNewContext(speechPosition.replace(/\$sentence/g,'7').replace(/\$anchor/g,'.4'),{window:{innerHeight:600,pageYOffset:200,scrollTo:({top,behavior})=>calls.push([top,behavior])},document:{querySelector:()=>({getBoundingClientRect:()=>({top:180,height:20})})}});
+  if (JSON.stringify(calls) === JSON.stringify([[150,'instant']])) pass('Flow speech handoff matches live follow offset before first paint'); else fail('speech handoff position differs from live follow',JSON.stringify(calls));
 }
 
 function checkReaderViewportResume() {
@@ -1775,6 +1814,7 @@ try {
   checkChapterLoadProtocol();
   checkReaderNavigationCommands();
   checkReaderViewportResume();
+  checkModeHandoffAnchor();
   checkReaderExitViewport();
   checkPagedResumeBridge();
   checkPagedTtsFollow();

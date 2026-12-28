@@ -1,6 +1,11 @@
 package com.example.export
 
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import androidx.compose.material3.ColorScheme
+import androidx.compose.ui.graphics.toArgb
 import android.os.Handler
 import android.os.Looper
 import android.view.GestureDetector
@@ -28,6 +33,31 @@ data class SelectableExportChapter(
     var isSelected: Boolean = true
 )
 
+/** The native RecyclerView uses the same live palette as its Compose host. */
+data class ExportChapterPalette(
+    val selectedBackground: Int,
+    val selectedBorder: Int,
+    val selectedText: Int,
+    val unselectedBackground: Int,
+    val unselectedBorder: Int,
+    val unselectedText: Int,
+    val unselectedMeta: Int,
+    val unselectedCheck: Int
+) {
+    companion object {
+        fun from(colors: ColorScheme) = ExportChapterPalette(
+            selectedBackground = colors.primaryContainer.toArgb(),
+            selectedBorder = colors.primary.toArgb(),
+            selectedText = colors.onPrimaryContainer.toArgb(),
+            unselectedBackground = colors.surface.toArgb(),
+            unselectedBorder = colors.outlineVariant.toArgb(),
+            unselectedText = colors.onSurface.toArgb(),
+            unselectedMeta = colors.onSurfaceVariant.toArgb(),
+            unselectedCheck = colors.outline.toArgb()
+        )
+    }
+}
+
 class ExportChapterAdapter(
     private val onTapChapter: (position: Int) -> Unit,
     private val onEditChapterName: (position: Int) -> Unit
@@ -35,7 +65,10 @@ class ExportChapterAdapter(
 
     val items = mutableListOf<SelectableExportChapter>()
 
-    fun submitChapters(newItems: List<SelectableExportChapter>) {
+    private var palette: ExportChapterPalette? = null
+
+    fun submitChapters(newItems: List<SelectableExportChapter>, colors: ExportChapterPalette) {
+        palette = colors
         items.clear()
         items.addAll(newItems)
         notifyDataSetChanged()
@@ -49,7 +82,7 @@ class ExportChapterAdapter(
 
     override fun onBindViewHolder(holder: ChapterViewHolder, position: Int) {
         val item = items[position]
-        holder.bind(item, position, onTapChapter, onEditChapterName)
+        holder.bind(item, position, checkNotNull(palette), onTapChapter, onEditChapterName)
     }
 
     override fun getItemCount(): Int = items.size
@@ -65,11 +98,35 @@ class ExportChapterAdapter(
         fun bind(
             item: SelectableExportChapter,
             position: Int,
+            palette: ExportChapterPalette,
             onTap: (Int) -> Unit,
             onEdit: (Int) -> Unit
         ) {
             root.isSelected = item.isSelected
             checkBox.isChecked = item.isSelected
+            val density = root.resources.displayMetrics.density
+            val selected = item.isSelected
+            val foreground = if (selected) palette.selectedText else palette.unselectedText
+            val secondary = if (selected) palette.selectedText else palette.unselectedMeta
+            val border = if (selected) palette.selectedBorder else palette.unselectedBorder
+            val fill = if (selected) palette.selectedBackground else palette.unselectedBackground
+            val shape = GradientDrawable().apply {
+                cornerRadius = 6 * density
+                setColor(fill)
+                setStroke(((if (selected) 2 else 1) * density).toInt().coerceAtLeast(1), border)
+            }
+            root.background = RippleDrawable(
+                ColorStateList.valueOf((foreground and 0x00FFFFFF) or 0x18000000),
+                shape,
+                null
+            )
+            checkBox.buttonTintList = ColorStateList.valueOf(
+                if (selected) palette.selectedBorder else palette.unselectedCheck
+            )
+            numberTv.setTextColor(secondary)
+            titleTv.setTextColor(foreground)
+            metaTv.setTextColor(secondary)
+            editBtn.imageTintList = ColorStateList.valueOf(secondary)
             numberTv.text = String.format(Locale.US, "%03d", position + 1)
             titleTv.text = item.exportTitle
             metaTv.text = "${item.wordCount} words • ~${item.estimatedMinutes} min"

@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import com.example.ui.components.LexiChoiceTabs
+import com.example.ui.components.LexiChoiceChip
+import com.example.ui.components.LexiSelectionSwitch
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -22,12 +28,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -40,12 +47,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,14 +63,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -77,7 +78,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -111,6 +111,7 @@ fun SpeakingTextProcessScreen(
     val backupRepo = app.backupSyncRepository
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showRuleActions by remember { mutableStateOf(false) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -252,7 +253,8 @@ fun SpeakingTextProcessScreen(
                 },
                 title = {
                     Column {
-                        Text(if(legacyDisplayMode)"Previous display rules"else"Pronunciation rules", style = MaterialTheme.typography.titleLarge)
+                        Text(if(legacyDisplayMode)"Previous display rules"else"Pronunciation rules", style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             text = selectedBook?.title?.let { "Book: $it" } ?: if(legacyDisplayMode)"Existing text changes only"else"Change speech, not book text",
                             style = MaterialTheme.typography.bodySmall,
@@ -261,21 +263,52 @@ fun SpeakingTextProcessScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { showRuleActions = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Rule actions")
+                        }
+                        DropdownMenu(expanded = showRuleActions, onDismissRequest = { showRuleActions = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Export JSON") },
+                                leadingIcon = { Icon(Icons.Default.UploadFile, contentDescription = null) },
+                                onClick = {
+                                    showRuleActions = false
+                                    exportBackupLauncher.launch(BackupSyncRepository.AUTO_MIRROR_FILENAME)
+                                },
+                                modifier = Modifier.testTag("rules_export_backup_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import JSON") },
+                                leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                                onClick = {
+                                    showRuleActions = false
+                                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                modifier = Modifier.testTag("rules_import_backup_button")
+                            )
+                        }
+                    }
                 }
             )
         },
         floatingActionButton = {
-            if(!legacyDisplayMode) FloatingActionButton(
+            if(!legacyDisplayMode) ExtendedFloatingActionButton(
                 onClick = {
                     editingRule = null
                     showEditorDialog = true
                 },
+                text = { Text("Add rule") },
+                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = MaterialTheme.shapes.medium,
+                elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
                 modifier = Modifier
                     .navigationBarsPadding()
                     .testTag("add_pronunciation_rule_fab")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add rule")
-            }
+            )
         }
     ) { paddingValues ->
         Column(
@@ -283,23 +316,23 @@ fun SpeakingTextProcessScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            TabRow(selectedTabIndex = activeTabIdx) {
-                RuleFilterTab.entries.forEachIndexed { idx, tab ->
-                    Tab(
-                        selected = activeTabIdx == idx,
-                        onClick = { activeTabIdx = idx },
-                        text = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.testTag("pronunciation_tab_${tab.name.lowercase()}")
-                    )
+            LexiChoiceTabs(
+                labels = RuleFilterTab.entries.map { it.label },
+                selectedIndex = activeTabIdx,
+                onSelect = { activeTabIdx = it },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                tabModifier = { index ->
+                    val tab = RuleFilterTab.entries[index]
+                    Modifier.testTag("pronunciation_tab_${tab.name.lowercase()}")
                 }
-            }
+            )
 
-            if(legacyCount>0 || legacyDisplayMode) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),
-                verticalAlignment=Alignment.CenterVertically) {
-                Text(if(legacyDisplayMode)"Existing rules may affect both displayed text and speech."else"Pronunciation changes speech only.",
-                    modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                TextButton(onClick={legacyDisplayMode=!legacyDisplayMode;query=""}) {
-                    Text(if(legacyDisplayMode)"Pronunciation"else"Previous display rules ($legacyCount)")
+            if (legacyCount > 0 || legacyDisplayMode) {
+                TextButton(
+                    onClick = { legacyDisplayMode = !legacyDisplayMode; query = "" },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    Text(if (legacyDisplayMode) "Back to pronunciation" else "Previous display rules ($legacyCount)")
                 }
             }
             if (allBooks.isNotEmpty() && activeTab != RuleFilterTab.GLOBAL) {
@@ -328,6 +361,7 @@ fun SpeakingTextProcessScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text("All Books") },
+                                trailingIcon = { if (selectedBookId == null) Icon(Icons.Filled.Check, "Selected") },
                                 onClick = {
                                     selectedBookId = null
                                     bookDropdownExpanded = false
@@ -335,7 +369,8 @@ fun SpeakingTextProcessScreen(
                             )
                             allBooks.forEach { b ->
                                 DropdownMenuItem(
-                                    text = { Text(b.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    text = { Text(b.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                    trailingIcon = { if (selectedBookId == b.id) Icon(Icons.Filled.Check, "Selected") },
                                     onClick = {
                                         selectedBookId = b.id
                                         bookDropdownExpanded = false
@@ -347,48 +382,13 @@ fun SpeakingTextProcessScreen(
                 }
             }
 
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text(
-                    text = if(legacyDisplayMode) "Existing display rules are kept unchanged. Use Edit book text in the reader for new visual edits." else "Pronunciation affects live TTS and new audio exports. Book rules run before global rules.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { exportBackupLauncher.launch(BackupSyncRepository.AUTO_MIRROR_FILENAME) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("rules_export_backup_button")
-                ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Export JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("rules_import_backup_button")
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+            Text(
+                text = if (legacyDisplayMode) "Use Edit book text for new visual edits. Existing rules are retained."
+                    else "Book rules run before global rules. Changes affect live speech and new audio exports.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+            )
 
             OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,label={Text("Search rules")},
                 modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp))
@@ -404,7 +404,7 @@ fun SpeakingTextProcessScreen(
                             imageVector = Icons.Default.RecordVoiceOver,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(56.dp)
+                            modifier = Modifier.size(36.dp)
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
@@ -419,17 +419,7 @@ fun SpeakingTextProcessScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
-                        Spacer(Modifier.height(14.dp))
-                        if(!legacyDisplayMode) Button(
-                            onClick = {
-                                editingRule = null
-                                showEditorDialog = true
-                            }
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add a rule")
-                        }
+
                     }
                 }
             } else {
@@ -519,7 +509,7 @@ private fun RuleFlagSwitch(
             style = MaterialTheme.typography.labelMedium,
             color = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Switch(
+        LexiSelectionSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(testTag)
@@ -541,181 +531,88 @@ private fun PronunciationRuleCard(
     onTestSpeak: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val active = rule.isEnabled && (legacyDisplayMode || rule.applyToAudio)
+    val colors = MaterialTheme.colorScheme
+    val foreground = if (active) colors.onPrimaryContainer else colors.onSurface
+    val supporting = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant
     Card(
         onClick = onEdit,
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = MaterialTheme.shapes.small,
+        colors = CardDefaults.cardColors(
+            containerColor = if (active) colors.primaryContainer else colors.surface,
+            contentColor = foreground
+        ),
+        border = BorderStroke(if (active) 2.dp else 1.dp, if (active) colors.primary else colors.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("pronunciation_rule_card_${rule.id}")
+        modifier = Modifier.fillMaxWidth().testTag("pronunciation_rule_card_${rule.id}")
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(rule.findText, style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = rule.findText,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Speaks as",
+                            modifier = Modifier.size(16.dp), tint = supporting)
                         Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "speaks as",
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = rule.replaceWith,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if(legacyDisplayMode) {
-                            RuleFlagSwitch("Spoken",rule.applyToAudio,onToggleSpoken,"rule_spoken_switch_${rule.id}")
-                            RuleFlagSwitch("Shown",rule.applyToReaderText,onToggleShown,"rule_shown_switch_${rule.id}")
-                        } else Text(if(rule.applyToAudio)"Speech only"else"Legacy rule · not spoken",
-                            style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (duplicateTwinVisible != null) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Default.WarningAmber,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (duplicateTwinVisible) {
-                                    "This looks like a duplicate"
-                                } else {
-                                    "Duplicates a rule outside this view"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = onDelete,
-                                modifier = Modifier.testTag("rule_remove_duplicate_${rule.id}")
-                            ) {
-                                Text("Remove this copy", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Surface(
-                            color = if (rule.scope == PronunciationScope.BOOK) {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            },
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (rule.scope == PronunciationScope.BOOK) Icons.Default.Book else Icons.Default.Public,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = if (rule.scope == PronunciationScope.BOOK) {
-                                        bookTitle ?: "Book #${rule.bookId ?: 0}"
-                                    } else {
-                                        "Global"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        if (rule.matchCase) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "Match Case",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                        if (rule.wholeWordOnly) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "Whole Word",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
+                        Text(rule.replaceWith.ifEmpty { "(empty)" }, style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
                 }
-
-                // Three trailing controls in a row cost ~144 dp of a 360 dp screen and
-                // squeezed the text at fontScale 1.3. The switch stays out here; the two
-                // icons sit under it at 32 dp, so the row keeps every action and gives the
-                // word pair the width instead.
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Switch(
-                        checked = rule.isEnabled && (legacyDisplayMode || rule.applyToAudio),
-                        onCheckedChange = onToggleEnabled
+                    LexiSelectionSwitch(
+                        checked = active,
+                        onCheckedChange = onToggleEnabled,
+                        modifier = Modifier.semantics { contentDescription = "Enable pronunciation rule" }
                     )
-                    Row {
-                        IconButton(
-                            onClick = onTestSpeak,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.PlayArrow,
-                                contentDescription = "Test Pronunciation",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onDelete,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.DeleteOutline,
-                                contentDescription = "Delete Rule",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    Text(if (active) "Enabled" else "Disabled", style = MaterialTheme.typography.labelSmall, color = supporting)
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                buildList {
+                    add(if (rule.scope == PronunciationScope.BOOK) bookTitle ?: "Book #${rule.bookId ?: 0}" else "Global")
+                    if (rule.matchCase) add("Match case")
+                    if (rule.wholeWordOnly) add("Whole word")
+                    if (!legacyDisplayMode && !rule.applyToAudio) add("Not spoken")
+                }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = supporting
+            )
+
+            if (legacyDisplayMode) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RuleFlagSwitch("Spoken", rule.applyToAudio, onToggleSpoken, "rule_spoken_switch_${rule.id}")
+                    RuleFlagSwitch("Shown", rule.applyToReaderText, onToggleShown, "rule_shown_switch_${rule.id}")
+                }
+            }
+            if (duplicateTwinVisible != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.WarningAmber, contentDescription = null, tint = supporting, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (duplicateTwinVisible) "This looks like a duplicate" else "Duplicates a rule outside this view",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = supporting,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDelete, modifier = Modifier.testTag("rule_remove_duplicate_${rule.id}")) {
+                        Text("Remove copy", color = foreground)
                     }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onEdit) { Text("Edit", color = foreground) }
+                TextButton(onClick = onTestSpeak) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Test Pronunciation", tint = foreground, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Test", color = foreground)
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Rule", tint = foreground)
                 }
             }
         }
@@ -843,7 +740,7 @@ fun PronunciationRuleEditorDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    LexiSelectionSwitch(
                         checked = applyToAudio,
                         onCheckedChange = { applyToAudio = it },
                         modifier = Modifier.testTag("pronunciation_apply_audio_switch")
@@ -862,7 +759,7 @@ fun PronunciationRuleEditorDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    LexiSelectionSwitch(
                         checked = applyToReaderText,
                         onCheckedChange = { applyToReaderText = it },
                         modifier = Modifier.testTag("pronunciation_apply_reader_switch")
@@ -874,18 +771,18 @@ fun PronunciationRuleEditorDialog(
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 HorizontalDivider()
                 Text("Apply to", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LexiChoiceChip(
                         selected = scopeChoice == PronunciationScope.GLOBAL,
                         onClick = { scopeChoice = PronunciationScope.GLOBAL },
-                        label = { Text("All books") },
+                        label = "All books",
                         modifier = Modifier.testTag("scope_global_chip")
                     )
-                    FilterChip(
+                    LexiChoiceChip(
                         selected = scopeChoice == PronunciationScope.BOOK,
                         onClick = { scopeChoice = PronunciationScope.BOOK },
                         enabled = (targetBookId != null && targetBookId!! > 0L) || availableBooks.isNotEmpty(),
-                        label = { Text("This book") },
+                        label = "This book",
                         modifier = Modifier.testTag("scope_book_chip")
                     )
                 }
@@ -911,7 +808,8 @@ fun PronunciationRuleEditorDialog(
                         ) {
                             availableBooks.forEach { b ->
                                 DropdownMenuItem(
-                                    text = { Text(b.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    text = { Text(b.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                    trailingIcon = { if (targetBookId == b.id) Icon(Icons.Filled.Check, "Selected") },
                                     onClick = {
                                         targetBookId = b.id
                                         bookMenuExpanded = false
@@ -927,8 +825,8 @@ fun PronunciationRuleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Match Case", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
+                    Text("Match case", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    LexiSelectionSwitch(
                         checked = matchCase,
                         onCheckedChange = { matchCase = it },
                         modifier = Modifier.testTag("pronunciation_match_case_switch")
@@ -940,8 +838,8 @@ fun PronunciationRuleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Whole Word Only", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
+                    Text("Whole word only", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    LexiSelectionSwitch(
                         checked = wholeWordOnly,
                         onCheckedChange = { wholeWordOnly = it },
                         modifier = Modifier.testTag("pronunciation_whole_word_switch")
@@ -951,6 +849,7 @@ fun PronunciationRuleEditorDialog(
         },
         confirmButton = {
             Button(
+                shape = MaterialTheme.shapes.small,
                 onClick = {
                     val bookIdToSave = if (scopeChoice == PronunciationScope.BOOK) targetBookId else null
                     onSave(

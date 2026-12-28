@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,6 +15,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.example.data.db.PronunciationRuleEntity
 import com.example.epub.ReaderParagraphEditAnchor
 import com.example.epub.ReaderParagraphEdits
@@ -110,41 +113,51 @@ fun ReaderEditedTermsSheet(
     // the Manage action; it does not flash behind the edit dialog.
     if(prefillText.isBlank() || editing==null) ModalBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.76f).padding(horizontal = 16.dp)) {
-            Text("Edit book text", style = MaterialTheme.typography.titleLarge)
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.90f).padding(horizontal = 16.dp)) {
+            Text("Edit book text", style = MaterialTheme.typography.headlineSmall)
             Text("For this book only. Reader and EPUB export use these edits; original files, TTS and cast remain unchanged.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 6.dp))
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text={Text("Selected text (${localEdits.size})")})
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text={Text("This book (${bookEdits.size})")})
-            }
-            if (prefillText.isNotBlank()) {
-                if(selectionDraft!=null) Button(onClick={selectedTab=0;editing=selectionDraft},
-                    modifier=Modifier.fillMaxWidth().padding(top=8.dp).testTag("edited_terms_selected")) {
-                    Text("Edit selected text")
-                } else {
-                    Text(if(overlapping)"This selection overlaps an existing edit. Edit that entry below instead."
-                        else "This selection cannot be safely anchored. Select text within a supported paragraph or edit an existing entry.",
-                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick={selectedTab=1;editing=ReaderEditDraft(original=prefillText,replacement=prefillText,scope="BOOK",matchCase=false)}) {
-                        Text("Create book-wide replacement instead")
+            LexiChoiceTabs(
+                labels = listOf("Selected text (${localEdits.size})", "This book (${bookEdits.size})"),
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Column {
+                        if (prefillText.isNotBlank()) {
+                            if(selectionDraft!=null) Button(onClick={selectedTab=0;editing=selectionDraft},
+                                shape = MaterialTheme.shapes.small,
+                                modifier=Modifier.fillMaxWidth().padding(top=8.dp).testTag("edited_terms_selected")) {
+                                Text("Edit selected text")
+                            } else {
+                                Text(if(overlapping)"This selection overlaps an existing edit. Edit that entry below instead."
+                                    else "This selection cannot be safely anchored. Select text within a supported paragraph or edit an existing entry.",
+                                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(onClick={selectedTab=1;editing=ReaderEditDraft(original=prefillText,replacement=prefillText,scope="BOOK",matchCase=false)}) {
+                                    Text("Create book-wide replacement instead")
+                                }
+                            }
+                        } else if(selectedTab==0) {
+                            Text("Select a word, phrase or passage in the reader and tap Edit. Expand to the paragraph when needed.",
+                                style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=10.dp))
+                        } else {
+                            TextButton(onClick={editing=ReaderEditDraft(original="",replacement="",scope="BOOK",matchCase=false)},
+                                modifier=Modifier.testTag("edited_terms_add")) { Text("Add book-wide replacement") }
+                        }
+                        OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,label={Text("Find an edit")},
+                            modifier=Modifier.fillMaxWidth().padding(vertical=6.dp))
                     }
                 }
-            } else if(selectedTab==0) {
-                Text("Select a word, phrase or passage in the reader and tap Edit. Expand to the paragraph when needed.",
-                    style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=10.dp))
-            } else {
-                TextButton(onClick={editing=ReaderEditDraft(original="",replacement="",scope="BOOK",matchCase=false)},
-                    modifier=Modifier.testTag("edited_terms_add")) { Text("Add book-wide replacement") }
-            }
-            OutlinedTextField(value=query,onValueChange={query=it},singleLine=true,label={Text("Find an edit")},
-                modifier=Modifier.fillMaxWidth().padding(vertical=6.dp))
-            if (entries.isEmpty()) {
-                Text(if(query.isNotBlank())"No matching edits." else if(selectedTab==0)"No location-specific edits yet." else "No book-wide edits yet.",
-                    style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier=Modifier.padding(vertical=16.dp))
-            } else LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                if (entries.isEmpty()) {
+                    item {
+                        Text(if(query.isNotBlank())"No matching edits." else if(selectedTab==0)"No location-specific edits yet." else "No book-wide edits yet.",
+                            style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier=Modifier.padding(vertical=16.dp))
+                    }
+                }
                 items(entries,key={it.id}) { rule ->
                     val conflict=!rule.isEnabled && ReaderParagraphEdits.isLocationRule(rule) && localEdits.any { other ->
                         other.id!=rule.id&&other.isEnabled&&ReaderParagraphEdits.isLocationRule(other)&&
@@ -152,30 +165,68 @@ fun ReaderEditedTermsSheet(
                             (ReaderParagraphEdits.isParagraphRule(other)||ReaderParagraphEdits.isParagraphRule(rule)||
                                 other.startOffset<rule.endOffset&&rule.startOffset<other.endOffset)
                     }
-                    ListItem(headlineContent={
-                        Text(ReaderParagraphEdits.labelText(rule),maxLines=2,overflow=TextOverflow.Ellipsis)
-                    }, supportingContent={
-                        Column {
-                            Text("→ " + rule.replaceWith,maxLines=3,overflow=TextOverflow.Ellipsis)
-                            Text(when(rule.termScope) {
-                                "WORD", ReaderParagraphEdits.RANGE_SCOPE -> "Selected text · ${rule.chapterKey.substringAfterLast('/')}"
-                                ReaderParagraphEdits.SCOPE -> "Selected text · Paragraph ${rule.occurrenceIndex+1} · ${rule.chapterKey.substringAfterLast('/')}"
-                                else -> "This book"
-                            },style=MaterialTheme.typography.labelSmall)
-                            if(conflict)Text("Disable the overlapping edit first.",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
-                            Row {
-                                TextButton(onClick={editing=ruleDraft(rule)}) {Text("Edit")}
-                                TextButton(onClick={deleting=rule}) {Text("Delete",color=MaterialTheme.colorScheme.error)}
+                    val colors = MaterialTheme.colorScheme
+                    val foreground = if (rule.isEnabled) colors.onPrimaryContainer else colors.onSurface
+                    val supporting = if (rule.isEnabled) colors.onPrimaryContainer else colors.onSurfaceVariant
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small,
+                        color = if (rule.isEnabled) colors.primaryContainer else colors.surface,
+                        contentColor = foreground,
+                        border = BorderStroke(
+                            if (rule.isEnabled) 2.dp else 1.dp,
+                            if (rule.isEnabled) colors.primary else colors.outlineVariant
+                        )
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        ReaderParagraphEdits.labelText(rule),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "→ " + rule.replaceWith.ifEmpty { "(empty)" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 3, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    LexiSelectionSwitch(
+                                        checked = rule.isEnabled,
+                                        enabled = !conflict,
+                                        onCheckedChange = { onEnabled(rule.id, it) },
+                                        modifier = Modifier.semantics { contentDescription = "Enable text edit" }
+                                    )
+                                    Text(
+                                        if (rule.isEnabled) "Enabled" else "Disabled",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = supporting
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                when (rule.termScope) {
+                                    "WORD", ReaderParagraphEdits.RANGE_SCOPE -> "Selected text · ${rule.chapterKey.substringAfterLast('/')}"
+                                    ReaderParagraphEdits.SCOPE -> "Selected text · Paragraph ${rule.occurrenceIndex+1} · ${rule.chapterKey.substringAfterLast('/')}"
+                                    else -> "This book"
+                                }, style = MaterialTheme.typography.labelSmall, color = supporting
+                            )
+                            if (conflict) Text("Disable the overlapping edit first.",
+                                style = MaterialTheme.typography.labelSmall, color = colors.error)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = { editing = ruleDraft(rule) }) { Text("Edit") }
+                                TextButton(onClick = { deleting = rule }) { Text("Delete", color = colors.error) }
                             }
                         }
-                    },trailingContent={Switch(checked=rule.isEnabled,enabled=!conflict,onCheckedChange={onEnabled(rule.id,it)})})
-                    HorizontalDivider()
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if(entries.isEmpty()) Spacer(Modifier.weight(1f))
             HorizontalDivider()
-            Button(onClick=onExportCopy,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp).testTag("reader_edit_export_copy")){
+            Button(onClick=onExportCopy,shape=MaterialTheme.shapes.small,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp).testTag("reader_edit_export_copy")){
                 Text("Export edited EPUB copy")
             }
             Spacer(Modifier.height(8.dp))
@@ -198,6 +249,7 @@ fun ReaderEditedTermsSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReaderEditDialog(draft: ReaderEditDraft,onDismiss:()->Unit,onSave:(ReaderEditDraft)->Unit,
     onExpand:(()->Unit)?=null,onNarrow:(()->Unit)?=null) {
@@ -217,11 +269,11 @@ private fun ReaderEditDialog(draft: ReaderEditDraft,onDismiss:()->Unit,onSave:(R
             Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 if(!paragraph){
                     Text("Apply to",style=MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected=scope!="BOOK",enabled=draft.anchor?.valid==true && (draft.id==0L || draft.scope!="BOOK"),
-                            onClick={scope=draft.anchor?.locationScope ?: "WORD";original=draft.original},label={Text("Selected text")},
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        LexiChoiceChip(selected=scope!="BOOK",enabled=draft.anchor?.valid==true && (draft.id==0L || draft.scope!="BOOK"),
+                            onClick={scope=draft.anchor?.locationScope ?: "WORD";original=draft.original},label="Selected text",
                             modifier=Modifier.testTag("edited_term_scope_word"))
-                        FilterChip(selected=scope=="BOOK",enabled=draft.id==0L || draft.scope=="BOOK",onClick={scope="BOOK"},label={Text("This book")},
+                        LexiChoiceChip(selected=scope=="BOOK",enabled=draft.id==0L || draft.scope=="BOOK",onClick={scope="BOOK"},label="This book",
                             modifier=Modifier.testTag("edited_term_scope_book"))
                     }
                 }else Text("Selected text · whole paragraph",style=MaterialTheme.typography.labelLarge)
@@ -254,11 +306,11 @@ private fun ReaderEditDialog(draft: ReaderEditDraft,onDismiss:()->Unit,onSave:(R
                     style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 else {
                     if(scope=="BOOK") Row(verticalAlignment=Alignment.CenterVertically) {
-                        Checkbox(checked=matchCase,onCheckedChange={matchCase=it},modifier=Modifier.testTag("edited_term_match_case"))
+                        Checkbox(checked=matchCase,onCheckedChange={matchCase=it},colors=CheckboxDefaults.colors(uncheckedColor=MaterialTheme.colorScheme.outline),modifier=Modifier.testTag("edited_term_match_case"))
                         Text("Match case")
                     }
                     if(scope=="BOOK") Row(verticalAlignment=Alignment.CenterVertically) {
-                        Checkbox(checked=wholeWordOnly,onCheckedChange={wholeWordOnly=it})
+                        Checkbox(checked=wholeWordOnly,onCheckedChange={wholeWordOnly=it},colors=CheckboxDefaults.colors(uncheckedColor=MaterialTheme.colorScheme.outline))
                         Text("Whole word only")
                     }
                     Text(if(scope!="BOOK")"Only this location changes. Other matches use book-wide rules." else "Every matching occurrence in this book changes.",
@@ -266,7 +318,7 @@ private fun ReaderEditDialog(draft: ReaderEditDraft,onDismiss:()->Unit,onSave:(R
                 }
             }
         },
-        confirmButton={TextButton(enabled=canSave,onClick={onSave(draft.copy(original=if(scope==ReaderParagraphEdits.RANGE_SCOPE)draft.anchor?.originalParagraph ?: original else original,replacement=replacement,scope=scope,
+        confirmButton={Button(shape=MaterialTheme.shapes.small,enabled=canSave,onClick={onSave(draft.copy(original=if(scope==ReaderParagraphEdits.RANGE_SCOPE)draft.anchor?.originalParagraph ?: original else original,replacement=replacement,scope=scope,
             matchCase=matchCase,anchor=if(scope=="BOOK")null else draft.anchor,wholeWordOnly=wholeWordOnly))},modifier=Modifier.testTag("edited_term_save")){Text("Save")}},
         dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
 }

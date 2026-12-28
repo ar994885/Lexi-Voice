@@ -4,13 +4,12 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginHorizontal="12dp"
-    android:layout_marginVertical="4dp"
-    android:background="@drawable/bg_export_chapter_item"
+    android:layout_marginVertical="3dp"
     android:gravity="center_vertical"
     android:minHeight="64dp"
     android:orientation="horizontal"
     android:paddingHorizontal="12dp"
-    android:paddingVertical="10dp">
+    android:paddingVertical="8dp">
 
     <CheckBox
         android:id="@+id/cb_chapter"
@@ -21,13 +20,12 @@
 
     <TextView
         android:id="@+id/tv_chapter_number"
-        android:layout_width="40dp"
-        android:layout_height="28dp"
+        android:layout_width="wrap_content"
+        android:minWidth="32dp"
+        android:layout_height="wrap_content"
         android:layout_marginStart="4dp"
-        android:background="@drawable/bg_chapter_badge"
         android:gravity="center"
         android:text="001"
-        android:textColor="#D97736"
         android:textSize="12sp"
         android:textStyle="bold" />
 
@@ -45,7 +43,6 @@
             android:ellipsize="end"
             android:maxLines="2"
             android:text="Chapter Title"
-            android:textColor="#181C24"
             android:textSize="15sp"
             android:textStyle="bold" />
 
@@ -55,7 +52,6 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:text="1,420 words • ~9 min"
-            android:textColor="#6B7280"
             android:textSize="12sp" />
     </LinearLayout>
 
@@ -65,7 +61,6 @@
         android:layout_height="48dp"
         android:background="?android:attr/selectableItemBackgroundBorderless"
         android:contentDescription="Edit exported chapter title"
-        android:src="@android:drawable/ic_menu_edit"
-        android:tint="#5C6470" />
+        android:src="@android:drawable/ic_menu_edit" />
 
 </LinearLayout>

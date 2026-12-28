@@ -411,9 +411,9 @@ fun ReaderScreen(
     var pageFlipTrigger by remember(bookId, uiState.currentChapterIndex, readerSettings.readingMode) {
         mutableStateOf<Pair<Int, Long>?>(null)
     }
-    var webActionTrigger by remember { mutableStateOf<Pair<String, Long>?>(null) }
-    var targetAnchorTrigger by remember { mutableStateOf<Pair<String, Long>?>(null) }
-    var targetScrollYTrigger by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    var webActionTrigger by remember(bookId, readerSettings.readingMode) { mutableStateOf<Pair<String, Long>?>(null) }
+    var targetAnchorTrigger by remember(bookId, readerSettings.readingMode) { mutableStateOf<Pair<String, Long>?>(null) }
+    var targetScrollYTrigger by remember(bookId, readerSettings.readingMode) { mutableStateOf<Pair<Int, Long>?>(null) }
     var selectedWordForRule by remember(bookId, uiState.currentChapterIndex) { mutableStateOf("") }
     var selectedSentenceForAction by remember(bookId, uiState.currentChapterIndex) { mutableIntStateOf(-1) }
     var selectionRectInfo by remember(bookId, uiState.currentChapterIndex) { mutableStateOf(TextSelectionRectInfo()) }
@@ -444,6 +444,11 @@ fun ReaderScreen(
         mutableStateOf<ReaderMode?>(null)
     }
     val modeHandoffPending = presentedReaderMode != null && presentedReaderMode != readerSettings.readingMode
+    // Capture the outgoing visible sentence once, before composing the incoming engine.
+    // Null means capture is pending; -1 permits the ratio fallback on non-text pages.
+    var modeHandoffSentence by remember(readerSessionId, uiState.book?.id, uiState.currentChapterIndex, uiState.navigationSeq, readerSettings.readingMode) {
+        mutableStateOf<Int?>(null)
+    }
     // A fractional jump belongs to the chapter it was issued for.
     var scrollFractionTrigger by remember(bookId, uiState.currentChapterIndex, readerSettings.readingMode) { mutableStateOf<Pair<Float, Long>?>(null) }
     // Phase 15.2 — following the spoken sentence. One flag drives both the scroll and the
@@ -591,6 +596,12 @@ fun ReaderScreen(
     }
     LaunchedEffect(modeHandoffPending, readerSettings.readingMode, readerForeground) {
         if (modeHandoffPending && readerForeground) {
+            kotlinx.coroutines.delay(450)
+            if (modeHandoffSentence == null) modeHandoffSentence = -1
+        }
+    }
+    LaunchedEffect(modeHandoffPending, readerSettings.readingMode, readerForeground) {
+        if (modeHandoffPending && readerForeground) {
             // Surface watchdog exposes a retry after eight seconds. Do not
             // indefinitely hide its error controls behind the old renderer.
             kotlinx.coroutines.delay(9_000)
@@ -675,7 +686,7 @@ fun ReaderScreen(
     // initialProgressRatio, so both directions agree on one number.
     LaunchedEffect(readerSettings.readingMode, uiState.book?.id, uiState.currentChapterIndex) {
         val changedMode = lastReaderMode != readerSettings.readingMode
-        if (changedMode && readerSettings.readingMode == ReaderMode.SCROLL && chapterProgressRatio > 0f) {
+        if (changedMode && !modeHandoffPending && readerSettings.readingMode == ReaderMode.SCROLL && chapterProgressRatio > 0f) {
             scrollFractionTrigger = chapterProgressRatio to System.nanoTime()
         }
         lastReaderMode = readerSettings.readingMode
@@ -1101,93 +1112,15 @@ fun ReaderScreen(
             .background(effectiveBg)
     ) {
         // Full-Screen Book Content & Quiet Running Footer (edge-to-edge).
-        // Keeping the top bar inside this Column when shown guarantees the live WebView
-        // viewport begins strictly below the measured toolbar height in BOTH Flow and Paged
-        // modes (D1), so titles, covers, synopses, and first lines are never concealed.
+        // The reading Column is independent of transient chrome visibility. Floating bars
+        // temporarily cover the edges and hiding them reveals exactly the same text;
+        // they never change WebView dimensions or page counts.
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            AnimatedVisibility(
-                visible = showReaderChrome,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                Surface(
-                    color = effectiveChromeBg,
-                    shadowElevation = 1.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    TopAppBar(
-                        expandedHeight = chromeAppBarHeight(),
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = Color.Transparent,
-                            titleContentColor = effectiveText,
-                            navigationIconContentColor = effectiveText,
-                            actionIconContentColor = effectiveText
-                        ),
-                        navigationIcon = {
-                            IconButton(
-                                onClick = {
-                                    freezeViewport()
-                                    onBack()
-                                },
-                                modifier = Modifier.testTag("reader_back_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Library")
-                            }
-                        },
-                        title = {
-                            Column {
-                                Text(
-                                    text = uiState.book?.title ?: "Reader",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val chaptersNow = uiState.chapters
-                                val currentChapter = chaptersNow.getOrNull(uiState.currentChapterIndex)
-                                val numberedTotal = chaptersNow.count { !it.isFrontMatter }
-                                val chNum = when {
-                                    chaptersNow.isEmpty() -> ""
-                                    currentChapter == null -> ""
-                                    currentChapter.isFrontMatter -> currentChapter.title
-                                    numberedTotal == 0 ->
-                                        "Chapter ${uiState.currentChapterIndex + 1} of ${chaptersNow.size}"
-                                    else -> {
-                                        val position = chaptersNow
-                                            .take(uiState.currentChapterIndex + 1)
-                                            .count { !it.isFrontMatter }
-                                        "Chapter $position of $numberedTotal"
-                                    }
-                                }
-                                Text(
-                                    text = chNum,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = effectiveSecondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        },
-                        actions = {
-                            ReaderTopShortcuts(topToolbarItems)
-                            Box(modifier = Modifier.testTag("reader_top_more")) {
-                                IconButton(
-                                    onClick = { showMoreMenu = true },
-                                    modifier = Modifier
-                                        .size(width = 48.dp, height = 48.dp)
-                                        .testTag("reader_more_menu_button")
-                                ) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "More")
-                                }
-                            }
-                        }
-                    )
-                }
-            }
             if (exportProgress.isRunning) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -1246,7 +1179,9 @@ fun ReaderScreen(
                             uiState.jumpHighlightSentenceIndex
                         }
 
-                        val renderModes = listOfNotNull(
+                        val renderModes = if (modeHandoffPending && modeHandoffSentence == null) {
+                            listOfNotNull(presentedReaderMode)
+                        } else listOfNotNull(
                             readerSettings.readingMode,
                             presentedReaderMode?.takeIf { it != readerSettings.readingMode }
                         )
@@ -1368,6 +1303,12 @@ fun ReaderScreen(
                                         onSameChapterRestore = restoreSameChapterFootnoteOrigin
                                     )
                                 },
+                                captureHandoffAnchor = !isTargetMode && modeHandoffPending && modeHandoffSentence == null,
+                                onHandoffAnchorCaptured = { index ->
+                                    if (!isTargetMode && modeHandoffPending && modeHandoffSentence == null) modeHandoffSentence = index
+                                },
+                                initialHandoffSentence = modeHandoffSentence?.takeIf { isTargetMode && modeHandoffPending },
+                                initialHandoffRatio = chapterProgressRatio.takeIf { isTargetMode && modeHandoffPending },
                                 onDocumentPresented = { if (isTargetMode) presentedReaderMode = renderMode },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -1425,7 +1366,7 @@ fun ReaderScreen(
                                 onScrollFractionChanged = { fraction ->
                                     if (isTargetMode && !viewportFrozen) chapterProgressRatio = fraction
                                 },
-                                followTrigger = followTrigger.takeIf { isTargetMode },
+                                followTrigger = followTrigger.takeIf { isTargetMode && followEnabled && isTtsPlayingThisBook && it?.first == ttsState.sentenceIndex },
                                 followAnchorFraction = 0.4f,
                                 focusMode = isTargetMode && followEnabled && isTtsPlayingThisBook,
                                 onUserScrollStarted = { if (isTargetMode) { followEnabled = false; autoScrollRequested = false } },
@@ -1506,6 +1447,12 @@ fun ReaderScreen(
                                         onSameChapterRestore = restoreSameChapterFootnoteOrigin
                                     )
                                 },
+                                captureHandoffAnchor = !isTargetMode && modeHandoffPending && modeHandoffSentence == null,
+                                onHandoffAnchorCaptured = { index ->
+                                    if (!isTargetMode && modeHandoffPending && modeHandoffSentence == null) modeHandoffSentence = index
+                                },
+                                initialHandoffSentence = modeHandoffSentence?.takeIf { isTargetMode && modeHandoffPending },
+                                initialHandoffRatio = chapterProgressRatio.takeIf { isTargetMode && modeHandoffPending },
                                 onDocumentPresented = { if (isTargetMode) presentedReaderMode = renderMode },
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
                                     translationY = pullPaperOffsetDp.dp.toPx()
@@ -1709,87 +1656,6 @@ fun ReaderScreen(
                 }
             }
 
-            // In-layout bottom chrome: never cover chapter text, even while fading.
-            AnimatedVisibility(
-                // The docked player appears when the reader asks for it (play, or the
-                // audio control) and goes away when it is collapsed or the chrome is
-                // hidden. It must never be pinned by the playback state alone: doing that
-                // left the appearance bar unreachable while TTS kept running.
-                visible = showReaderChrome || showAudioPlayerBar,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.End
-                ) {
-                if (showAudioPlayerBar && isTtsPlayingThisBook && !followEnabled) {
-                    // Follow yields to the user and offers itself back (Phase 15.2).
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Text(
-                            text = "Follow",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier
-                                .testTag("reader_follow_chip")
-                                .clickable {
-                                    followEnabled = true
-                                    followTrigger = ttsState.sentenceIndex to System.nanoTime()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                if (showAudioPlayerBar) {
-                    ReaderAudioPlayerDockedBar(
-                        ttsState = ttsState,
-                        onOpenControlsSheet = { showTtsSheet = true },
-                        onPlayClick = triggerReadAloudAction,
-                        onStopAndClose = {
-                            viewModel.stopTtsPlayback()
-                            followEnabled = false
-                            showAudioPlayerBar = false
-                        }
-                    )
-                } else {
-                    val barChapters = uiState.chapters
-                    val barCurrent = barChapters.getOrNull(uiState.currentChapterIndex)
-                    val barNumberedTotal = barChapters.count { !it.isFrontMatter }
-                    val barPosition = barChapters.take(uiState.currentChapterIndex + 1)
-                        .count { !it.isFrontMatter }
-                    ReaderAppearanceBottomBar(
-                        readerSettings = readerSettings,
-                        currentChapterIndex = uiState.currentChapterIndex,
-                        totalChapters = uiState.chapters.size,
-                        chapterNumberOverride = barPosition.takeIf { barNumberedTotal > 0 },
-                        chapterTotalOverride = barNumberedTotal.takeIf { it > 0 },
-                        isFrontMatterChapter = barCurrent?.isFrontMatter == true,
-                        currentPage = currentPage,
-                        totalPages = totalPages,
-                        isTtsActive = isTtsPlayingThisBook,
-                        onSelectChapter = { chIdx -> viewModel.selectChapter(chIdx) },
-                        onJumpToPage = { pg ->
-                            followEnabled = false
-                            targetPageTrigger = pg to System.nanoTime()
-                        },
-                        onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
-                        onOpenTypographySheet = { initialReaderOptionsTab=0;showAppearanceSheet = true },
-                        onOpenContents = { showTocSheet=true },
-                        onOpenThemes = { initialReaderOptionsTab=1;showAppearanceSheet=true },
-                        onReadAloudClick = { triggerReadAloudAction() },
-                        onOpenMore = { showMoreMenu = true },
-                        showSeek=toolbarPreferences.showSeek,
-                        customShortcuts=bottomToolbarItems
-                    )
-                }
-                }
-            }
-
             // Quiet 24.dp Running Footer
             if (!uiState.isLoading && uiState.errorMessage == null && uiState.chapters.isNotEmpty()) {
                 val chapterTitle = uiState.webChapterPayload?.chapterTitle
@@ -1818,6 +1684,172 @@ fun ReaderScreen(
                     background = effectiveBg,
                     foreground = readerColorHex(readerSettings.themeDecor.footerHex)?.let { Color(android.graphics.Color.parseColor(it)) } ?: effectiveSecondaryText
                 )
+            }
+        }
+
+        // Floating top chrome: the text is temporarily underneath the controls, not repaginated.
+        AnimatedVisibility(
+            visible = showReaderChrome,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+        ) {
+            Surface(
+                color = effectiveChromeBg,
+                shadowElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                TopAppBar(
+                    modifier = Modifier.statusBarsPadding(),
+                    expandedHeight = chromeAppBarHeight(),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        titleContentColor = effectiveText,
+                        navigationIconContentColor = effectiveText,
+                        actionIconContentColor = effectiveText
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                freezeViewport()
+                                onBack()
+                            },
+                            modifier = Modifier.testTag("reader_back_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Library")
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(
+                                text = uiState.book?.title ?: "Reader",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val chaptersNow = uiState.chapters
+                            val currentChapter = chaptersNow.getOrNull(uiState.currentChapterIndex)
+                            val numberedTotal = chaptersNow.count { !it.isFrontMatter }
+                            val chNum = when {
+                                chaptersNow.isEmpty() -> ""
+                                currentChapter == null -> ""
+                                currentChapter.isFrontMatter -> currentChapter.title
+                                numberedTotal == 0 ->
+                                    "Chapter ${uiState.currentChapterIndex + 1} of ${chaptersNow.size}"
+                                else -> {
+                                    val position = chaptersNow
+                                        .take(uiState.currentChapterIndex + 1)
+                                        .count { !it.isFrontMatter }
+                                    "Chapter $position of $numberedTotal"
+                                }
+                            }
+                            Text(
+                                text = chNum,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = effectiveSecondaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    actions = {
+                        ReaderTopShortcuts(topToolbarItems)
+                        Box(modifier = Modifier.testTag("reader_top_more")) {
+                            IconButton(
+                                onClick = { showMoreMenu = true },
+                                modifier = Modifier
+                                    .size(width = 48.dp, height = 48.dp)
+                                    .testTag("reader_more_menu_button")
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More")
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        // Floating bottom chrome: keep the WebView viewport fixed.
+        AnimatedVisibility(
+            // The docked player appears when the reader asks for it (play, or the
+            // audio control) and goes away when it is collapsed or the chrome is
+            // hidden. It must never be pinned by the playback state alone: doing that
+            // left the appearance bar unreachable while TTS kept running.
+            visible = showReaderChrome || showAudioPlayerBar,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (!uiState.isLoading && uiState.errorMessage == null && uiState.chapters.isNotEmpty()) 24.dp else 0.dp)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.End
+            ) {
+            if (showAudioPlayerBar && isTtsPlayingThisBook && !followEnabled) {
+                // Follow yields to the user and offers itself back (Phase 15.2).
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = "Follow",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .testTag("reader_follow_chip")
+                            .clickable {
+                                followEnabled = true
+                                followTrigger = ttsState.sentenceIndex to System.nanoTime()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            if (showAudioPlayerBar) {
+                ReaderAudioPlayerDockedBar(
+                    ttsState = ttsState,
+                    onOpenControlsSheet = { showTtsSheet = true },
+                    onPlayClick = triggerReadAloudAction,
+                    onStopAndClose = {
+                        viewModel.stopTtsPlayback()
+                        followEnabled = false
+                        showAudioPlayerBar = false
+                    }
+                )
+            } else {
+                val barChapters = uiState.chapters
+                val barCurrent = barChapters.getOrNull(uiState.currentChapterIndex)
+                val barNumberedTotal = barChapters.count { !it.isFrontMatter }
+                val barPosition = barChapters.take(uiState.currentChapterIndex + 1)
+                    .count { !it.isFrontMatter }
+                ReaderAppearanceBottomBar(
+                    readerSettings = readerSettings,
+                    currentChapterIndex = uiState.currentChapterIndex,
+                    totalChapters = uiState.chapters.size,
+                    chapterNumberOverride = barPosition.takeIf { barNumberedTotal > 0 },
+                    chapterTotalOverride = barNumberedTotal.takeIf { it > 0 },
+                    isFrontMatterChapter = barCurrent?.isFrontMatter == true,
+                    currentPage = currentPage,
+                    totalPages = totalPages,
+                    isTtsActive = isTtsPlayingThisBook,
+                    onSelectChapter = { chIdx -> viewModel.selectChapter(chIdx) },
+                    onJumpToPage = { pg ->
+                        followEnabled = false
+                        targetPageTrigger = pg to System.nanoTime()
+                    },
+                    onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
+                    onOpenTypographySheet = { initialReaderOptionsTab=0;showAppearanceSheet = true },
+                    onOpenContents = { showTocSheet=true },
+                    onOpenThemes = { initialReaderOptionsTab=1;showAppearanceSheet=true },
+                    onReadAloudClick = { triggerReadAloudAction() },
+                    onOpenMore = { showMoreMenu = true },
+                    showSeek=toolbarPreferences.showSeek,
+                    customShortcuts=bottomToolbarItems
+                )
+            }
             }
         }
 

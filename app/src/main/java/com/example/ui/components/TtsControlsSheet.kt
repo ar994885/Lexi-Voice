@@ -400,7 +400,8 @@ fun TtsDockedBar(
 @Composable
 fun TtsControlsModalSheet(
     ttsState: TtsPlaybackState,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    voiceOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as LexiVoiceApplication
@@ -447,7 +448,7 @@ fun TtsControlsModalSheet(
                 .padding(bottom = 28.dp)
         ) {
             Text(
-                text = "Speech Engine & Playback Controls",
+                text = if (voiceOnly) "Narrator voice" else "Speech engine & playback controls",
                 style = MaterialTheme.typography.titleLarge
             )
             if (exportProgress.isRunning) {
@@ -480,99 +481,102 @@ fun TtsControlsModalSheet(
             }
             Spacer(Modifier.height(chromeSpace(8,14)))
 
-            // Transport row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_PREV_CHAPTER) }) {
-                    Icon(Icons.Default.SkipPrevious, contentDescription = "Prev Chapter")
-                }
-                IconButton(onClick = { TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_PREV_SENTENCE) }) {
-                    Icon(Icons.Default.FastRewind, contentDescription = "Back Sentence")
-                }
-                FilledIconButton(
-                    onClick = {
-                        if (exportProgress.isRunning && !ttsState.isPlaying) {
-                            showExportTtsConflictDialog = true
-                        } else {
-                            TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
-                        }
-                    },
-                    modifier = Modifier.size(56.dp)
+            if (!voiceOnly) {
+                // Transport row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        if (ttsState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Play or Pause"
+                    IconButton(onClick = { TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_PREV_CHAPTER) }) {
+                        Icon(Icons.Default.SkipPrevious, contentDescription = "Prev Chapter")
+                    }
+                    IconButton(onClick = { TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_PREV_SENTENCE) }) {
+                        Icon(Icons.Default.FastRewind, contentDescription = "Back Sentence")
+                    }
+                    FilledIconButton(
+                        onClick = {
+                            if (exportProgress.isRunning && !ttsState.isPlaying) {
+                                showExportTtsConflictDialog = true
+                            } else {
+                                TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
+                            }
+                        },
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Icon(
+                            if (ttsState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play or Pause"
+                        )
+                    }
+                    IconButton(onClick = { TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_NEXT_SENTENCE) }) {
+                        Icon(Icons.Default.FastForward, contentDescription = "Next Sentence")
+                    }
+                    IconButton(onClick = { TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_NEXT_CHAPTER) }) {
+                        Icon(Icons.Default.SkipNext, contentDescription = "Next Chapter")
+                    }
+                }
+
+                Spacer(Modifier.height(chromeSpace(8,14)))
+                HorizontalDivider()
+                Spacer(Modifier.height(chromeSpace(8,14)))
+
+                // Speech Rate
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Speech Rate", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = String.format(Locale.US, "%.2fx", ttsState.speechRate),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
-                IconButton(onClick = { TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_NEXT_SENTENCE) }) {
-                    Icon(Icons.Default.FastForward, contentDescription = "Next Sentence")
-                }
-                IconButton(onClick = { TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_NEXT_CHAPTER) }) {
-                    Icon(Icons.Default.SkipNext, contentDescription = "Next Chapter")
-                }
-            }
-
-            Spacer(Modifier.height(chromeSpace(8,14)))
-            HorizontalDivider()
-            Spacer(Modifier.height(chromeSpace(8,14)))
-
-            // Speech Rate
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Speech Rate", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = String.format(Locale.US, "%.2fx", ttsState.speechRate),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                Slider(
+                    value = ttsState.speechRate,
+                    onValueChange = { rate ->
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_RATE) {
+                            putExtra(TtsPlaybackService.EXTRA_FLOAT, rate)
+                        }
+                        scope.launch { prefsRepo.updateTtsSettings { it.copy(speechRate = rate) } }
+                    },
+                    valueRange = 0.5f..3.0f,
+                    modifier = Modifier.testTag("tts_rate_slider")
                 )
-            }
-            Slider(
-                value = ttsState.speechRate,
-                onValueChange = { rate ->
-                    TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_RATE) {
-                        putExtra(TtsPlaybackService.EXTRA_FLOAT, rate)
-                    }
-                    scope.launch { prefsRepo.updateTtsSettings { it.copy(speechRate = rate) } }
-                },
-                valueRange = 0.5f..3.0f,
-                modifier = Modifier.testTag("tts_rate_slider")
-            )
 
-            // Pitch
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Voice Pitch", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = String.format(Locale.US, "%.2fx", ttsState.pitch),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                // Pitch
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Voice Pitch", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = String.format(Locale.US, "%.2fx", ttsState.pitch),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = ttsState.pitch,
+                    onValueChange = { pitch ->
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_PITCH) {
+                            putExtra(TtsPlaybackService.EXTRA_FLOAT, pitch)
+                        }
+                        scope.launch { prefsRepo.updateTtsSettings { it.copy(pitch = pitch) } }
+                    },
+                    valueRange = 0.5f..2.0f,
+                    modifier = Modifier.testTag("tts_pitch_slider")
                 )
-            }
-            Slider(
-                value = ttsState.pitch,
-                onValueChange = { pitch ->
-                    TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_PITCH) {
-                        putExtra(TtsPlaybackService.EXTRA_FLOAT, pitch)
-                    }
-                    scope.launch { prefsRepo.updateTtsSettings { it.copy(pitch = pitch) } }
-                },
-                valueRange = 0.5f..2.0f,
-                modifier = Modifier.testTag("tts_pitch_slider")
-            )
 
-            Spacer(Modifier.height(chromeSpace(6,10)))
-            HorizontalDivider()
-            Spacer(Modifier.height(chromeSpace(6,12)))
+                Spacer(Modifier.height(chromeSpace(6,10)))
+                HorizontalDivider()
+                Spacer(Modifier.height(chromeSpace(6,12)))
+
+            }
 
             // Step 1 -> Step 2 -> Step 3: Engine -> Language -> Voice Hierarchy
-            Text("1. Speech Engine", style = MaterialTheme.typography.titleSmall)
+            Text("Speech engine", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             // A switched-off engine is still named here — the reader chose it, and the
             // Settings switch that turned it off lives elsewhere — but it is marked, so
@@ -600,7 +604,7 @@ fun TtsControlsModalSheet(
             }
 
             Spacer(Modifier.height(chromeSpace(6,10)))
-            Text("2. Language / Locale", style = MaterialTheme.typography.titleSmall)
+            Text("Language / locale", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             val selectedLangLabel = ttsState.availableLanguages
                 .firstOrNull { it.localeTag.equals(ttsState.selectedLocaleTag, ignoreCase = true) }
@@ -618,7 +622,7 @@ fun TtsControlsModalSheet(
             }
 
             Spacer(Modifier.height(chromeSpace(6,10)))
-            Text("3. Voice (${filteredVoices.size} in selected language)", style = MaterialTheme.typography.titleSmall)
+            Text("Voice (${filteredVoices.size} in selected language)", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             val voiceDisplay = filteredVoices
                 .firstOrNull { it.name == ttsState.selectedVoiceName }
@@ -634,152 +638,157 @@ fun TtsControlsModalSheet(
                 Text(voiceDisplay, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
-            Spacer(Modifier.height(chromeSpace(8,14)))
-            HorizontalDivider()
-            Spacer(Modifier.height(chromeSpace(8,14)))
+            if (!voiceOnly) {
+                Spacer(Modifier.height(chromeSpace(8,14)))
+                HorizontalDivider()
+                Spacer(Modifier.height(chromeSpace(8,14)))
 
-            // Sleep Timer
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Bedtime, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                Text("Sleep Timer", style = MaterialTheme.typography.titleSmall)
-                if (ttsState.sleepTimerMode == SleepTimerMode.MINUTES) {
+                // Sleep Timer
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Bedtime, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    val mins = ttsState.sleepRemainingMs / 60000L
-                    val secs = (ttsState.sleepRemainingMs % 60000L) / 1000L
-                    Text(
-                        text = String.format(Locale.US, "(%02d:%02d left)", mins, secs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Text("Sleep Timer", style = MaterialTheme.typography.titleSmall)
+                    if (ttsState.sleepTimerMode == SleepTimerMode.MINUTES) {
+                        Spacer(Modifier.width(8.dp))
+                        val mins = ttsState.sleepRemainingMs / 60000L
+                        val secs = (ttsState.sleepRemainingMs % 60000L) / 1000L
+                        Text(
+                            text = String.format(Locale.US, "(%02d:%02d left)", mins, secs),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
-            }
-            Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(8.dp))
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
-                    selected = ttsState.sleepTimerMode == SleepTimerMode.OFF,
-                    onClick = {
-                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_SLEEP_TIMER) {
-                            putExtra(TtsPlaybackService.EXTRA_STRING, SleepTimerMode.OFF.name)
-                        }
-                    },
-                    label = { Text("Off") }
-                )
-                FilterChip(
-                    selected = ttsState.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER,
-                    onClick = {
-                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_SLEEP_TIMER) {
-                            putExtra(TtsPlaybackService.EXTRA_STRING, SleepTimerMode.END_OF_CHAPTER.name)
-                        }
-                    },
-                    label = { Text("End of Chapter") }
-                )
-                listOf(15, 30, 45).forEach { mins ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     FilterChip(
-                        selected = false,
+                        selected = ttsState.sleepTimerMode == SleepTimerMode.OFF,
                         onClick = {
-                            customMinutesInput = mins.toString()
+                            TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_SLEEP_TIMER) {
+                                putExtra(TtsPlaybackService.EXTRA_STRING, SleepTimerMode.OFF.name)
+                            }
+                        },
+                        label = { Text("Off") }
+                    )
+                    FilterChip(
+                        selected = ttsState.sleepTimerMode == SleepTimerMode.END_OF_CHAPTER,
+                        onClick = {
+                            TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_SLEEP_TIMER) {
+                                putExtra(TtsPlaybackService.EXTRA_STRING, SleepTimerMode.END_OF_CHAPTER.name)
+                            }
+                        },
+                        label = { Text("End of Chapter") }
+                    )
+                    listOf(15, 30, 45).forEach { mins ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                customMinutesInput = mins.toString()
+                                TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_SLEEP_TIMER) {
+                                    putExtra(TtsPlaybackService.EXTRA_STRING, SleepTimerMode.MINUTES.name)
+                                    putExtra(TtsPlaybackService.EXTRA_INT, mins)
+                                }
+                            },
+                            label = { Text("${mins}m") }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customMinutesInput,
+                        onValueChange = { input ->
+                            customMinutesInput = input.filter { it.isDigit() }.take(3)
+                        },
+                        label = { Text("Custom minutes") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sleep_timer_minutes_input")
+                    )
+                    Button(
+                        onClick = {
+                            val mins = customMinutesInput.toIntOrNull()?.coerceIn(1, 600) ?: 15
                             TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_SLEEP_TIMER) {
                                 putExtra(TtsPlaybackService.EXTRA_STRING, SleepTimerMode.MINUTES.name)
                                 putExtra(TtsPlaybackService.EXTRA_INT, mins)
                             }
                         },
-                        label = { Text("${mins}m") }
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = customMinutesInput,
-                    onValueChange = { input ->
-                        customMinutesInput = input.filter { it.isDigit() }.take(3)
-                    },
-                    label = { Text("Custom minutes") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("sleep_timer_minutes_input")
-                )
-                Button(
-                    onClick = {
-                        val mins = customMinutesInput.toIntOrNull()?.coerceIn(1, 600) ?: 15
-                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_SLEEP_TIMER) {
-                            putExtra(TtsPlaybackService.EXTRA_STRING, SleepTimerMode.MINUTES.name)
-                            putExtra(TtsPlaybackService.EXTRA_INT, mins)
-                        }
-                    },
-                    modifier = Modifier.testTag("sleep_timer_set_button")
-                ) {
-                    Text("Set Timer")
-                }
-            }
-
-            Spacer(Modifier.height(chromeSpace(8,14)))
-            HorizontalDivider()
-            Spacer(Modifier.height(chromeSpace(8,14)))
-
-            // Compact Floating Overlay Mode
-            Text("Compact Floating Overlay", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Two different jobs, kept apart (9.2, bug 3):
-                //  - the Settings switch decides whether the feature exists at all;
-                //  - this button hides it for now, and cannot contradict that switch.
-                // Before, this button flipped the same flag Settings owned, which is how a
-                // user could turn the feature on in Settings and still get nothing.
-                val hiddenForNow = overlayState.isTemporarilyHidden
-                Button(
-                    onClick = {
-                        if (!overlayState.masterEnabled) {
-                            // Explicit user action in the surface that shows the bar, so
-                            // turning it on here is the same as turning it on in Settings.
-                            FloatingOverlayController.setVisible(context, true)
-                        } else {
-                            FloatingOverlayController.setTemporarilyHidden(!hiddenForNow)
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("toggle_floating_popup_button")
-                ) {
-                    Icon(Icons.Default.PictureInPictureAlt, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        when {
-                            !overlayState.masterEnabled -> "Show Floating Bar"
-                            hiddenForNow -> "Show Floating Bar"
-                            else -> "Hide Floating Bar"
-                        }
-                    )
-                }
-
-                if (!canDrawOverlay) {
-                    OutlinedButton(
-                        onClick = {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:${context.packageName}")
-                            )
-                            context.startActivity(intent)
-                        }
+                        modifier = Modifier.testTag("sleep_timer_set_button")
                     ) {
-                        Text("Allow Overlay")
+                        Text("Set Timer")
                     }
                 }
+
+                Spacer(Modifier.height(chromeSpace(8,14)))
+                HorizontalDivider()
+                Spacer(Modifier.height(chromeSpace(8,14)))
+
+                // Compact Floating Overlay Mode
+                Text("Compact Floating Overlay", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Two different jobs, kept apart (9.2, bug 3):
+                    //  - the Settings switch decides whether the feature exists at all;
+                    //  - this button hides it for now, and cannot contradict that switch.
+                    // Before, this button flipped the same flag Settings owned, which is how a
+                    // user could turn the feature on in Settings and still get nothing.
+                    val hiddenForNow = overlayState.isTemporarilyHidden
+                    Button(
+                        onClick = {
+                            if (!overlayState.masterEnabled) {
+                                // Explicit user action in the surface that shows the bar, so
+                                // turning it on here is the same as turning it on in Settings.
+                                FloatingOverlayController.setVisible(context, true)
+                            } else {
+                                FloatingOverlayController.setTemporarilyHidden(!hiddenForNow)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("toggle_floating_popup_button")
+                    ) {
+                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            when {
+                                !overlayState.masterEnabled -> "Show Floating Bar"
+                                hiddenForNow -> "Show Floating Bar"
+                                else -> "Hide Floating Bar"
+                            }
+                        )
+                    }
+
+                    if (!canDrawOverlay) {
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                context.startActivity(intent)
+                            }
+                        ) {
+                            Text("Allow Overlay")
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(16.dp))
+                LexiPrimaryButton("Done", onDismiss, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -796,13 +805,12 @@ fun TtsControlsModalSheet(
                     // selection, which is the one place a silent engine would be a trap.
                     items(ttsState.availableEngines.filter { it.isEnabled }, key = { it.packageName }) { engine ->
                         val selected = engine.packageName == ttsState.selectedEnginePackage
-                        ListItem(
-                            headlineContent = { Text(engine.label) },
-                            supportingContent = { Text(engine.packageName, style = MaterialTheme.typography.bodySmall) },
-                            trailingContent = {
-                                if (selected) Icon(Icons.Default.Check, contentDescription = "Selected")
-                            },
-                            modifier = Modifier.clickable {
+                        LexiChoiceRow(
+                            title = engine.label,
+                            detail = engine.packageName,
+                            selected = selected,
+                            modifier = Modifier.padding(vertical = 3.dp),
+                            onClick = {
                                 showEngineDialog = false
                                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_ENGINE) {
                                     putExtra(TtsPlaybackService.EXTRA_STRING, engine.packageName)
@@ -814,7 +822,6 @@ fun TtsControlsModalSheet(
                                 }
                             }
                         )
-                        HorizontalDivider()
                     }
                 }
             },
@@ -833,15 +840,12 @@ fun TtsControlsModalSheet(
                 LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
                     items(ttsState.availableLanguages, key = { it.localeTag }) { lang ->
                         val selected = lang.localeTag.equals(ttsState.selectedLocaleTag, ignoreCase = true)
-                        ListItem(
-                            headlineContent = { Text(lang.displayName) },
-                            supportingContent = {
-                                Text("${lang.localeTag} • ${lang.voiceCount} voice(s)")
-                            },
-                            trailingContent = {
-                                if (selected) Icon(Icons.Default.Check, contentDescription = "Selected")
-                            },
-                            modifier = Modifier.clickable {
+                        LexiChoiceRow(
+                            title = lang.displayName,
+                            detail = "${lang.localeTag} · ${lang.voiceCount} voice(s)",
+                            selected = selected,
+                            modifier = Modifier.padding(vertical = 3.dp),
+                            onClick = {
                                 showLanguageDialog = false
                                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_LANGUAGE) {
                                     putExtra(TtsPlaybackService.EXTRA_LOCALE, lang.localeTag)
@@ -853,7 +857,6 @@ fun TtsControlsModalSheet(
                                 }
                             }
                         )
-                        HorizontalDivider()
                     }
                 }
             },
@@ -872,18 +875,12 @@ fun TtsControlsModalSheet(
                 LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
                     items(filteredVoices, key = { it.name }) { voice ->
                         val selected = voice.name == ttsState.selectedVoiceName
-                        ListItem(
-                            headlineContent = { Text(voice.name) },
-                            supportingContent = {
-                                Text(
-                                    "${voice.displayLocale} • " +
-                                        if (voice.isNetworkRequired) "Network voice" else "Offline local voice"
-                                )
-                            },
-                            trailingContent = {
-                                if (selected) Icon(Icons.Default.Check, contentDescription = "Selected")
-                            },
-                            modifier = Modifier.clickable {
+                        LexiChoiceRow(
+                            title = voice.name,
+                            detail = "${voice.displayLocale} · " + if (voice.isNetworkRequired) "Network voice" else "Offline local voice",
+                            selected = selected,
+                            modifier = Modifier.padding(vertical = 3.dp),
+                            onClick = {
                                 showVoiceDialog = false
                                 TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_VOICE) {
                                     putExtra(TtsPlaybackService.EXTRA_STRING, voice.name)
@@ -896,7 +893,6 @@ fun TtsControlsModalSheet(
                                 }
                             }
                         )
-                        HorizontalDivider()
                     }
                 }
             },

@@ -452,7 +452,11 @@ fun PagedReader(
     /** The word being spoken, painted over the sentence highlight. See EpubWebView. */
     wordPaint: com.example.tts.WordPaintFrame? = null,
     modifier: Modifier = Modifier,
-    onDocumentPresented: () -> Unit = {}
+    onDocumentPresented: () -> Unit = {},
+    captureHandoffAnchor: Boolean = false,
+    onHandoffAnchorCaptured: (Int) -> Unit = {},
+    initialHandoffSentence: Int? = null,
+    initialHandoffRatio: Float? = null
 ) {
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
@@ -489,6 +493,10 @@ fun PagedReader(
     val latestOnProgressRatioChanged by rememberUpdatedState(onProgressRatioChanged)
     val latestOnVisibleSentenceChanged by rememberUpdatedState(onVisibleSentenceChanged)
     val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
+    val latestCaptureHandoffAnchor by rememberUpdatedState(captureHandoffAnchor)
+    val latestOnHandoffAnchorCaptured by rememberUpdatedState(onHandoffAnchorCaptured)
+    val latestInitialHandoffSentence by rememberUpdatedState(initialHandoffSentence)
+    val latestInitialHandoffRatio by rememberUpdatedState(initialHandoffRatio)
     val latestOnUserPageNavigation by rememberUpdatedState(onUserPageNavigation)
     val latestFollowSpeech by rememberUpdatedState(followSpeech)
     val latestJumpToHighlight by rememberUpdatedState(jumpToHighlightedSentence)
@@ -580,6 +588,18 @@ fun PagedReader(
     fun isDisplayed(wv: PagedWebView): Boolean =
         isRequested(wv) && wv.chapterLoadToken != 0L && wv.presentedChapterToken == wv.chapterLoadToken
 
+
+    LaunchedEffect(captureHandoffAnchor, pageLoadedKey, isLifecycleResumed) {
+        if (!captureHandoffAnchor || !isLifecycleResumed) return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!isDisplayed(wv)) return@LaunchedEffect
+        val token = wv.chapterLoadToken
+        wv.evaluateJavascript("window.LexiPaged ? window.LexiPaged.getVisibleSentenceIndex() : -1") { result ->
+            if (latestCaptureHandoffAnchor && isDisplayed(wv) && wv.chapterLoadToken == token) {
+                latestOnHandoffAnchorCaptured(result?.toIntOrNull() ?: -1)
+            }
+        }
+    }
 
     // Live configuration & typography updates while on the same chapter
     LaunchedEffect(onTapZone != null,pageLoadedKey,isLifecycleResumed) {
@@ -1109,6 +1129,7 @@ fun PagedReader(
                                     val followNow = latestFollowSpeech
                                     val jumpNow = latestJumpToHighlight
                                     val navigateHighlight = followNow || jumpNow
+                                    val handoffPositionJs = buildPagedHandoffPositionScript(latestInitialHandoffSentence, latestInitialHandoffRatio, navigateHighlight)
 
                                     // 1. Pre-set __lexiFlipWrapped = true so buildThemeInjectionScript never wraps lexiFlipPage
                                     //    with legacy document.body.animate (which destroys translate3d(-pageIndex * pageW) and crashes WebView).
@@ -1183,6 +1204,7 @@ fun PagedReader(
                                             window.LexiPaged.setSpeechFollow($followNow);
                                           }
                                           $anchorJs
+                                          $handoffPositionJs
                                           ${if (activeIdx >= 0) "window.lexiHighlightSentence && window.lexiHighlightSentence($activeIdx, $navigateHighlight, $jumpNow);" else ""}
                                         })();
                                     """.trimIndent()
@@ -1269,4 +1291,20 @@ fun PagedReader(
             }
         }
     }
+}
+
+/** Keep the ratio page if the captured sentence is already visible; otherwise jump before paint. */
+internal fun buildPagedHandoffPositionScript(sentence: Int?, ratio: Float?, followingSpeech: Boolean): String {
+    if (sentence == null || followingSpeech) return ""
+    val fallback = ratio?.coerceIn(0f,1f) ?: 0f
+    return """
+        (function(){
+          if (!window.LexiPaged) return;
+          window.LexiPaged.goToRatio($fallback, false);
+          var el = $sentence >= 0 && document.querySelector('.lexi-s[data-idx="' + $sentence + '"]');
+          if (!el) return;
+          var visible = Array.prototype.some.call(el.getClientRects(),function(r){return r.right>0&&r.left<window.innerWidth&&r.bottom>0&&r.top<window.innerHeight;});
+          if (!visible) window.LexiPaged.goToPage(window.LexiPaged.pageForElement(el),false);
+        })();
+    """.trimIndent()
 }
