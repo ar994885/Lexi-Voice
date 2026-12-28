@@ -48,12 +48,22 @@ object EpubCheckRunner {
         val warnings: List<Message> get() = messages.filter { it.severity.equals("WARNING", true) }
 
         /** Flattens into the shape the validation dialog already renders. */
-        fun asReport(): EpubValidationReport = EpubValidationReport(
-            errors = errors.map { EpubIssue(EpubIssue.Severity.ERROR, it.describe()) },
-            warnings = warnings.map { EpubIssue(EpubIssue.Severity.WARNING, it.describe()) },
-            checkedEntries = 0,
-            engine = if (engineVersion.isBlank()) "EPUBCheck" else "EPUBCheck " + engineVersion
-        )
+        fun asReport(): EpubValidationReport {
+            val engineLabel = if (engineVersion.isBlank()) "EPUBCheck" else "EPUBCheck $engineVersion"
+            val mappedErrors = errors.map { EpubIssue(EpubIssue.Severity.ERROR, it.describe()) }.toMutableList()
+            if (!valid && mappedErrors.isEmpty()) {
+                val fallback = failure?.takeIf { it.isNotBlank() }
+                    ?: "$engineLabel reported this EPUB is invalid without listing specific error messages."
+                mappedErrors += EpubIssue(EpubIssue.Severity.ERROR, fallback)
+            }
+            return EpubValidationReport(
+                errors = mappedErrors,
+                warnings = warnings.map { EpubIssue(EpubIssue.Severity.WARNING, it.describe()) },
+                checkedEntries = null,
+                engine = engineLabel,
+                reportedValid = valid
+            )
+        }
 
         private fun Message.describe(): String =
             if (code.isBlank()) text else code + ": " + text
@@ -95,6 +105,10 @@ object EpubCheckRunner {
         return engine.isFile && engine.length() > ENGINE_MIN_BYTES
     }
 
+    @Volatile
+    var lastDownloadError: String? = null
+        private set
+
     /** Roughly how much the download costs, for the prompt. */
     fun downloadSizeLabel(): String = "about 21 MB"
 
@@ -109,8 +123,18 @@ object EpubCheckRunner {
         // Belt and braces: the callers are hidden in a build without the validator, and this
         // refuses anyway, so no code path can reach the network for it.
         if (!com.example.BuildConfig.EPUBCHECK) return@withContext false
+        lastDownloadError = null
+        val preflight = StoragePreflight.preflightEpubCheckDownload(context)
+        if (preflight is PreflightVerdict.Insufficient) {
+            lastDownloadError = preflight.message
+            onProgress(0f)
+            return@withContext false
+        }
         val dir = installDir(context)
-        if (!dir.exists() && !dir.mkdirs()) return@withContext false
+        if (!dir.exists() && !dir.mkdirs()) {
+            lastDownloadError = "Could not create app storage folder for EPUBCheck."
+            return@withContext false
+        }
         File(dir, "formatters").mkdirs()
 
         val total = MODULES.size + 1
@@ -132,9 +156,23 @@ object EpubCheckRunner {
 
         // The package's own version.js imports package.json with an import
         // attribute, which older WebViews reject. Write a plain stub instead.
-        File(dir, "version.js").writeText(
-            "export const EPUBCHECK_VERSION = \"" + PACKAGE_VERSION.substringBefore("-build") + "\";\n"
-        )
+        val verWritten = runCatching {
+            File(dir, "version.js").writeText(
+                "export const EPUBCHECK_VERSION = \"" + PACKAGE_VERSION.substringBefore("-build") + "\";\n"
+            )
+            true
+        }.getOrElse { t ->
+            lastDownloadError = if (StoragePreflight.isOutOfSpaceError(t)) {
+                "Not enough storage to finish installing EPUBCheck."
+            } else {
+                "Could not save EPUBCheck files."
+            }
+            false
+        }
+        if (!verWritten) {
+            onProgress(0f)
+            return@withContext false
+        }
         onProgress(1f)
         isAvailable(context)
     }
@@ -145,23 +183,34 @@ object EpubCheckRunner {
 
     private fun fetchToFile(name: String, target: File): Boolean {
         for (base in BASES) {
-            val ok = runCatching {
+            var failedOutOfSpace = false
+            val ok = try {
                 val conn = URL(base + name).openConnection() as HttpURLConnection
                 try {
                     conn.connectTimeout = 20_000
                     conn.readTimeout = 120_000
                     conn.instanceFollowRedirects = true
-                    if (conn.responseCode !in 200..299) return@runCatching false
-                    conn.inputStream.use { input ->
-                        target.outputStream().use { output -> input.copyTo(output, 128 * 1024) }
+                    if (conn.responseCode !in 200..299) {
+                        false
+                    } else {
+                        conn.inputStream.use { input ->
+                            target.outputStream().use { output -> input.copyTo(output, 128 * 1024) }
+                        }
+                        target.length() > 0L
                     }
-                    target.length() > 0L
                 } finally {
                     conn.disconnect()
                 }
-            }.getOrDefault(false)
+            } catch (t: Throwable) {
+                if (StoragePreflight.isOutOfSpaceError(t)) {
+                    failedOutOfSpace = true
+                    lastDownloadError = "Not enough storage space to finish downloading EPUBCheck."
+                }
+                false
+            }
             if (ok) return true
             runCatching { target.delete() }
+            if (failedOutOfSpace) return false
         }
         return false
     }
@@ -169,16 +218,42 @@ object EpubCheckRunner {
     /** Copies [uri] to a cache file and validates that. */
     suspend fun validate(context: Context, uri: android.net.Uri): Result? {
         if (!isAvailable(context)) return null
+        val preflight = withContext(Dispatchers.IO) {
+            StoragePreflight.preflightEpubCheckValidate(context, uri)
+        }
+        if (preflight is PreflightVerdict.Insufficient) {
+            return Result(false, "", emptyList(), preflight.message)
+        }
+        var copyError: Throwable? = null
         val temp = withContext(Dispatchers.IO) {
-            runCatching {
-                val file = File.createTempFile("lexi-epubcheck", ".epub", context.cacheDir)
+            var file: File? = null
+            try {
+                file = File.createTempFile("lexi-epubcheck", ".epub", context.cacheDir)
                 val copied = context.contentResolver.openInputStream(uri)?.use { input ->
                     file.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
                     true
                 } ?: false
-                if (copied) file else null
-            }.getOrNull()
-        } ?: return null
+                if (copied) file else {
+                    runCatching { file.delete() }
+                    null
+                }
+            } catch (t: Throwable) {
+                copyError = t
+                runCatching { file?.delete() }
+                null
+            }
+        }
+        if (temp == null) {
+            val err = copyError
+            return if (err != null && StoragePreflight.isOutOfSpaceError(err)) {
+                Result(
+                    false,
+                    "",
+                    emptyList(),
+                    "Not enough cache space to run official EPUBCheck. Your exported EPUB was not deleted."
+                )
+            } else null
+        }
         return try {
             validate(context, temp)
         } finally {
@@ -301,7 +376,7 @@ object EpubCheckRunner {
         ByteArrayInputStream(ByteArray(0))
     )
 
-    private fun parse(json: String): Result {
+    internal fun parse(json: String): Result {
         val root = runCatching { JSONObject(json) }.getOrNull()
             ?: return Result(false, "", emptyList(), "Unreadable EPUBCheck output")
         val engine = root.optString("engine")
@@ -310,6 +385,10 @@ object EpubCheckRunner {
         }
         val payload = root.optJSONObject("result")
             ?: return Result(false, engine, emptyList(), "EPUBCheck returned no result")
+        val rawValid = payload.opt("valid")
+        if (rawValid !is Boolean) {
+            return Result(false, engine, emptyList(), "EPUBCheck returned a missing or invalid validity result")
+        }
         val messages = mutableListOf<Message>()
         val array = payload.optJSONArray("messages")
         if (array != null) {
@@ -323,7 +402,7 @@ object EpubCheckRunner {
             }
         }
         return Result(
-            valid = payload.optBoolean("valid", false),
+            valid = rawValid,
             engineVersion = engine,
             messages = messages
         )

@@ -7,8 +7,10 @@ import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.LexiVoiceApplication
+import com.example.audiobook.MediaProvenance
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
+import com.example.data.db.FolderScopeEntity
 import com.example.data.db.LibrarySortOption
 import com.example.data.db.PronunciationScope
 import com.example.data.db.ShelfEntity
@@ -121,6 +123,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val folders: StateFlow<List<WatchedFolderEntity>> = libraryRepo.folders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Independent B5 EPUB watch scopes (`EPUB_WATCH`). */
+    val epubFolderScopes: StateFlow<List<FolderScopeEntity>> = libraryRepo.epubFolderScopes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** All non-alias-hidden EPUB books for accurate per-folder accounting in Book folders. */
+    val allVisibleBooks: StateFlow<List<BookEntity>> = libraryRepo.allVisibleBooks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
@@ -304,10 +314,22 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             rules.size to rules.count { it.scope == PronunciationScope.BOOK }
         }
 
+    /** Reactive count of rules actually eligible to transform edited EPUB display text (F06). */
+    fun observeEligibleExportDisplayRuleCount(bookId: Long): Flow<Int> =
+        app.pronunciationRepository.observeRulesForBook(bookId).map { rules ->
+            com.example.data.repo.PronunciationRepository.countEligibleForEpubDisplayExport(rules, bookId)
+        }
+
     fun observePronunciationCounts(bookId:Long):Flow<Pair<Int,Int>> =
         app.pronunciationRepository.observeRulesForBook(bookId).map{rules->
             val spoken=rules.filter{it.kind!="TERM"&&it.applyToAudio}
             spoken.size to spoken.count{it.scope==PronunciationScope.BOOK}
+        }
+
+    /** Total stored TERM rules (enabled + disabled) belonging exclusively to [bookId]. */
+    fun observeEditedTermCount(bookId: Long): Flow<Int> =
+        app.pronunciationRepository.observeTermRulesForBook(bookId).map { rules ->
+            com.example.data.repo.PronunciationRepository.countBookEditedTerms(rules, bookId)
         }
 
     fun scanDeviceForEpubs() {
@@ -346,7 +368,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun importSingleEpub(uri: Uri, onImported: (Long) -> Unit) {
+    fun importSingleEpub(
+        uri: Uri,
+        allowIntentionalDuplicate: Boolean = false,
+        onRejected: (String) -> Unit = {},
+        onImported: (Long) -> Unit
+    ) {
         runCatching {
             app.contentResolver.takePersistableUriPermission(
                 uri,
@@ -354,9 +381,21 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         viewModelScope.launch {
-            val book = libraryRepo.importSingleEpubUri(uri)
-            if (book != null && book.id > 0L) {
-                onImported(book.id)
+            when (
+                val result = libraryRepo.importSingleEpubUriChecked(
+                    uri = uri,
+                    allowIntentionalDuplicate = allowIntentionalDuplicate
+                )
+            ) {
+                is com.example.data.repo.SingleImportResult.Imported -> {
+                    if (result.book.id > 0L) onImported(result.book.id)
+                }
+                is com.example.data.repo.SingleImportResult.Rejected -> {
+                    onRejected("Could not import EPUB: ${result.reason}")
+                }
+                is com.example.data.repo.SingleImportResult.Unavailable -> {
+                    onRejected("File unavailable: ${result.reason}")
+                }
             }
         }
     }
@@ -366,13 +405,21 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             if (_selectedFolderFilter.value == uriOrPath) {
                 _selectedFolderFilter.value = null
             }
-            // Removing a folder deletes every book it produced, so their bookmarks and
-            // book-scoped rules have to go too.
+            // Removing a folder deletes only its auto-scanned books; manual imports keep their
+            // rows, bookmarks, and book-scoped rules intact.
             val affectedIds = app.database.bookDao()
                 .getBooksForFolder(uriOrPath)
+                .filter { it.provenance != MediaProvenance.MANUAL_IMPORT.name }
                 .map { it.id }
             libraryRepo.removeFolder(uriOrPath)
             purgeBookArtifacts(affectedIds)
+        }
+    }
+
+    fun removeAllBookWatchFolders() {
+        viewModelScope.launch {
+            _selectedFolderFilter.value = null
+            libraryRepo.removeAllBookWatchFolders()
         }
     }
 
@@ -391,6 +438,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             libraryRepo.syncSingleFolder(folder)
         }
+    }
+
+    fun syncEpubScope(scope: FolderScopeEntity) {
+        val matching = folders.value.firstOrNull { it.uriOrPath == scope.rawUriOrPath }
+            ?: WatchedFolderEntity(
+                uriOrPath = scope.rawUriOrPath,
+                displayName = scope.displayName,
+                isDirectPath = scope.isDirectPath,
+                addedAt = scope.addedAt,
+                lastSyncedAt = scope.lastSyncedAt,
+                bookCount = scope.cachedItemCount
+            )
+        syncFolder(matching)
     }
 
     fun commonStorageDirectories(): List<File> {

@@ -15,12 +15,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 
 /**
- * Rename one chapter for the MP3 file name and the M4B table of contents.
+ * Rename one chapter for the exported MP3 file name.
  *
- * One implementation, two entry points: the chapter export wizard (S12 step 3) and Build
- * from audio files (S14 step 2). Both write the same field, so both must accept the same
- * input. A blank title is not saved and the dialog closes either way — the behaviour the
- * export wizard has always had.
+ * Used by the chapter export wizard (S12 step 3). A blank title is not saved and the dialog
+ * closes either way — keeping existing wizard behavior.
  *
  * [initialValue] keys the draft, so opening the dialog for a different chapter starts
  * from that chapter's title rather than the last thing typed.
@@ -32,7 +30,7 @@ fun ChapterTitleDialog(
     onSave: (String) -> Unit,
     modifier: Modifier = Modifier,
     dialogTitle: String = "Edit Chapter Export Title",
-    fieldLabel: String = "Chapter Title (MP3 & M4B TOC)"
+    fieldLabel: String = "Chapter title (MP3)"
 ) {
     var draft by remember(initialValue) { mutableStateOf(initialValue) }
 

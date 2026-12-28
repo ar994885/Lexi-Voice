@@ -35,6 +35,22 @@ class MultiEngineTtsPool(
     private val instances = ConcurrentHashMap<String, TextToSpeech>()
     private val engineLabels = ConcurrentHashMap<String, String>()
     private val synthListeners = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val strictSynthOutcomes = ConcurrentHashMap<String, CompletableDeferred<PoolUtteranceOutcome>>()
+
+    private sealed class PoolUtteranceOutcome {
+        data object Done : PoolUtteranceOutcome()
+        data class Error(val errorCode: Int, val interrupted: Boolean = false) : PoolUtteranceOutcome()
+    }
+
+    sealed class PoolSynthesisResult {
+        data class Success(val utteranceId: String, val wavFile: File) : PoolSynthesisResult()
+        data class Failure(
+            val utteranceId: String,
+            val code: com.example.export.FailureCode,
+            val reason: String,
+            val isTransient: Boolean
+        ) : PoolSynthesisResult()
+    }
 
     /** Voices plus one status row per engine, so the picker can explain an empty engine. */
     data class Catalog(
@@ -249,6 +265,7 @@ class MultiEngineTtsPool(
 
             override fun onDone(utteranceId: String?) {
                 val id = utteranceId ?: return
+                strictSynthOutcomes.remove(id)?.complete(PoolUtteranceOutcome.Done)
                 synthListeners.remove(id)?.complete(true)
                 onUtteranceDone?.invoke(id)
             }
@@ -256,14 +273,23 @@ class MultiEngineTtsPool(
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
                 val id = utteranceId ?: return
+                strictSynthOutcomes.remove(id)?.complete(PoolUtteranceOutcome.Error(TextToSpeech.ERROR))
                 synthListeners.remove(id)?.complete(false)
                 onUtteranceError?.invoke(id, TextToSpeech.ERROR)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 val id = utteranceId ?: return
+                strictSynthOutcomes.remove(id)?.complete(PoolUtteranceOutcome.Error(errorCode))
                 synthListeners.remove(id)?.complete(false)
                 onUtteranceError?.invoke(id, errorCode)
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                val id = utteranceId ?: return
+                strictSynthOutcomes.remove(id)?.complete(PoolUtteranceOutcome.Error(TextToSpeech.ERROR, interrupted = true))
+                synthListeners.remove(id)?.complete(false)
+                onUtteranceError?.invoke(id, TextToSpeech.ERROR)
             }
         })
     }
@@ -343,6 +369,139 @@ class MultiEngineTtsPool(
         return ok && destFile.exists() && destFile.length() > 44L
     }
 
+    /**
+     * Strict character synthesis for MP3 export (E2).
+     * Never silently falls back to the system default engine when [enginePackage] is explicitly set,
+     * nor to a different voice when [requireExactVoice] is true and the engine exposes its voice list.
+     */
+    suspend fun synthesizeToFileStrict(
+        text: String,
+        enginePackage: String,
+        voiceName: String,
+        localeTag: String,
+        speechRate: Float,
+        pitch: Float,
+        destFile: File,
+        utteranceId: String,
+        requireExactEngine: Boolean,
+        requireExactVoice: Boolean,
+        timeoutMs: Long = 90_000L
+    ): PoolSynthesisResult {
+        val cleanPkg = enginePackage.trim()
+        val engine = if (requireExactEngine && cleanPkg.isNotEmpty()) {
+            getOrInitEngine(cleanPkg) ?: return PoolSynthesisResult.Failure(
+                utteranceId = utteranceId,
+                code = com.example.export.FailureCode.CHARACTER_ENGINE_UNAVAILABLE,
+                reason = "Assigned character TTS engine '$cleanPkg' could not be initialized.",
+                isTransient = false
+            )
+        } else {
+            getOrInitEngine(cleanPkg)
+                ?: getOrInitEngine("")
+                ?: return PoolSynthesisResult.Failure(
+                    utteranceId = utteranceId,
+                    code = com.example.export.FailureCode.CHARACTER_ENGINE_UNAVAILABLE,
+                    reason = "Assigned character TTS engine '$cleanPkg' is unavailable.",
+                    isTransient = false
+                )
+        }
+
+        val deferred = CompletableDeferred<PoolUtteranceOutcome>()
+        strictSynthOutcomes[utteranceId] = deferred
+
+        val configResult: String? = withContext(Dispatchers.Main) {
+            if (voiceName.isNotBlank()) {
+                val voices = runCatching { engine.voices }.getOrNull()
+                val match = voices?.firstOrNull { it.name == voiceName }
+                if (match != null) {
+                    val vRes = runCatching { engine.setVoice(match) }.getOrDefault(TextToSpeech.ERROR)
+                    if (requireExactVoice && vRes != TextToSpeech.SUCCESS) {
+                        return@withContext "Assigned voice '$voiceName' was rejected by '$cleanPkg'."
+                    }
+                } else {
+                    if (requireExactVoice && !voices.isNullOrEmpty()) {
+                        return@withContext "Assigned voice '$voiceName' is not installed on '$cleanPkg'."
+                    }
+                    if (localeTag.isNotBlank()) {
+                        runCatching { engine.language = Locale.forLanguageTag(localeTag) }
+                    }
+                }
+            } else if (localeTag.isNotBlank()) {
+                runCatching { engine.language = Locale.forLanguageTag(localeTag) }
+            }
+            engine.setSpeechRate(speechRate.coerceIn(0.5f, 3.0f))
+            engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+            val res = engine.synthesizeToFile(text, Bundle(), destFile, utteranceId)
+            if (res == TextToSpeech.SUCCESS) null else "TTS engine failed to enqueue synthesis (code=$res)."
+        }
+
+        if (configResult != null) {
+            strictSynthOutcomes.remove(utteranceId)
+            val isVoiceError = configResult.contains("Assigned voice", ignoreCase = true)
+            return PoolSynthesisResult.Failure(
+                utteranceId = utteranceId,
+                code = if (isVoiceError) {
+                    com.example.export.FailureCode.CHARACTER_VOICE_UNAVAILABLE
+                } else {
+                    com.example.export.FailureCode.TTS_START_FAILED
+                },
+                reason = configResult,
+                isTransient = !isVoiceError
+            )
+        }
+
+        val outcome = withTimeoutOrNull(timeoutMs) { deferred.await() }
+        strictSynthOutcomes.remove(utteranceId)
+
+        return when (outcome) {
+            null -> {
+                withContext(Dispatchers.Main) {
+                    runCatching { engine.stop() }
+                }
+                PoolSynthesisResult.Failure(
+                    utteranceId = utteranceId,
+                    code = com.example.export.FailureCode.TTS_TIMEOUT,
+                    reason = "TTS synthesis timed out after ${timeoutMs / 1000L}s.",
+                    isTransient = true
+                )
+            }
+            is PoolUtteranceOutcome.Error -> {
+                val mapped = if (outcome.interrupted) {
+                    com.example.export.FailureCode.TTS_ERROR_SYNTHESIS
+                } else {
+                    com.example.export.ExportFailureMessages.fromAndroidTtsError(outcome.errorCode)
+                }
+                PoolSynthesisResult.Failure(
+                    utteranceId = utteranceId,
+                    code = mapped,
+                    reason = com.example.export.ExportFailureMessages.humanReadableReason(
+                        com.example.export.FailureStage.TTS_SYNTHESIS,
+                        mapped
+                    ),
+                    isTransient = com.example.export.ExportFailureMessages.isTransientTtsFailure(mapped)
+                )
+            }
+            PoolUtteranceOutcome.Done -> {
+                PoolSynthesisResult.Success(utteranceId, destFile)
+            }
+        }
+    }
+
+    suspend fun resetEngine(enginePackage: String) {
+        val cleanPkg = enginePackage.trim()
+        poolMutex.withLock {
+            val existing = instances.remove(cleanPkg) ?: return@withLock
+            val toRemoveKeys = instances.entries.filter { it.value === existing }.map { it.key }
+            toRemoveKeys.forEach { instances.remove(it) }
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    existing.stop()
+                    existing.shutdown()
+                }
+            }
+        }
+    }
+
     private fun configureVoiceAndLocale(
         engine: TextToSpeech,
         voiceName: String,
@@ -368,11 +527,19 @@ class MultiEngineTtsPool(
         instances.values.forEach { engine ->
             runCatching { engine.stop() }
         }
+        strictSynthOutcomes.values.forEach {
+            it.complete(PoolUtteranceOutcome.Error(TextToSpeech.ERROR, interrupted = true))
+        }
+        strictSynthOutcomes.clear()
         synthListeners.values.forEach { it.complete(false) }
         synthListeners.clear()
     }
 
     fun shutdownAll(exceptInstance: TextToSpeech? = null) {
+        strictSynthOutcomes.values.forEach {
+            it.complete(PoolUtteranceOutcome.Error(TextToSpeech.ERROR, interrupted = true))
+        }
+        strictSynthOutcomes.clear()
         synthListeners.values.forEach { it.complete(false) }
         synthListeners.clear()
         val unique = instances.values.toSet()

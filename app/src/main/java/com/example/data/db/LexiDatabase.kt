@@ -28,9 +28,12 @@ class LexiTypeConverters {
         ShelfEntity::class,
         BookCharacterEntity::class,
         ChapterSpeakerScriptEntity::class,
-        ReaderBookProfile::class
+        ReaderBookProfile::class,
+        MediaAliasEntity::class,
+        FolderScopeEntity::class,
+        UriGrantEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 @TypeConverters(LexiTypeConverters::class)
@@ -43,6 +46,9 @@ abstract class LexiDatabase : RoomDatabase() {
     abstract fun shelfDao(): ShelfDao
     abstract fun characterVoiceDao(): CharacterVoiceDao
     abstract fun readerBookProfileDao(): ReaderBookProfileDao
+    abstract fun mediaAliasDao(): MediaAliasDao
+    abstract fun folderScopeDao(): FolderScopeDao
+    abstract fun uriGrantDao(): UriGrantDao
 
     companion object {
         @Volatile
@@ -279,6 +285,173 @@ abstract class LexiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive additive columns only. Every pre-existing row stays
+                // provenance = 'LEGACY_UNKNOWN' and isAliasHidden = 0; nothing is deleted,
+                // merged, or soft-hidden during migration.
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `canonicalFileKey` TEXT")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `canonicalFolderKey` TEXT")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `provenance` TEXT NOT NULL DEFAULT 'LEGACY_UNKNOWN'")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `isIntentionalDuplicate` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `isAliasHidden` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `aliasOfId` INTEGER")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `availabilityState` TEXT NOT NULL DEFAULT 'AVAILABLE'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_canonicalFileKey` ON `books` (`canonicalFileKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_canonicalFolderKey` ON `books` (`canonicalFolderKey`)")
+
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `canonicalFileKey` TEXT")
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `canonicalFolderKey` TEXT")
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `provenance` TEXT NOT NULL DEFAULT 'LEGACY_UNKNOWN'")
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `epubLinkState` TEXT NOT NULL DEFAULT 'UNSET'")
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `foreignSourceEpubHint` TEXT")
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `isIntentionalDuplicate` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `isAliasHidden` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `aliasOfId` INTEGER")
+                db.execSQL("ALTER TABLE `audiobooks` ADD COLUMN `availabilityState` TEXT NOT NULL DEFAULT 'AVAILABLE'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_audiobooks_canonicalFileKey` ON `audiobooks` (`canonicalFileKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_audiobooks_canonicalFolderKey` ON `audiobooks` (`canonicalFolderKey`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `media_aliases` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `mediaType` TEXT NOT NULL,
+                        `targetEntityId` INTEGER NOT NULL,
+                        `canonicalKey` TEXT,
+                        `rawUri` TEXT NOT NULL,
+                        `routeType` TEXT NOT NULL,
+                        `isDirectPath` INTEGER NOT NULL,
+                        `isReadable` INTEGER NOT NULL,
+                        `lastSeenAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_media_aliases_mediaType_rawUri` ON `media_aliases` (`mediaType`, `rawUri`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_aliases_mediaType_canonicalKey` ON `media_aliases` (`mediaType`, `canonicalKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_aliases_targetEntityId` ON `media_aliases` (`targetEntityId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `folder_scopes` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `canonicalFolderKey` TEXT,
+                        `rawUriOrPath` TEXT NOT NULL,
+                        `scope` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `isDirectPath` INTEGER NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        `lastSyncedAt` INTEGER NOT NULL,
+                        `cachedItemCount` INTEGER NOT NULL,
+                        `provenance` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_folder_scopes_scope_rawUriOrPath` ON `folder_scopes` (`scope`, `rawUriOrPath`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_scopes_scope_canonicalFolderKey` ON `folder_scopes` (`scope`, `canonicalFolderKey`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `uri_grants` (
+                        `treeOrDocUri` TEXT NOT NULL,
+                        `ownerType` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        PRIMARY KEY(`treeOrDocUri`, `ownerType`, `ownerId`)
+                    )
+                    """.trimIndent()
+                )
+
+                // SQLite-only grandfathering: preserve every legacy watched_folders row in both
+                // independent scopes so prior discovery permissions are never lost. DataStore
+                // savedExportFolders are mirrored idempotently AFTER Room opens.
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `folder_scopes`
+                        (`canonicalFolderKey`, `rawUriOrPath`, `scope`, `displayName`, `isDirectPath`, `addedAt`, `lastSyncedAt`, `cachedItemCount`, `provenance`)
+                    SELECT NULL, `uriOrPath`, 'EPUB_WATCH', `displayName`, `isDirectPath`, `addedAt`, `lastSyncedAt`, `bookCount`, 'MIGRATED_LEGACY'
+                    FROM `watched_folders`
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `folder_scopes`
+                        (`canonicalFolderKey`, `rawUriOrPath`, `scope`, `displayName`, `isDirectPath`, `addedAt`, `lastSyncedAt`, `cachedItemCount`, `provenance`)
+                    SELECT NULL, `uriOrPath`, 'AUDIO_WATCH', `displayName`, `isDirectPath`, `addedAt`, `lastSyncedAt`, 0, 'MIGRATED_LEGACY'
+                    FROM `watched_folders`
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `uri_grants` (`treeOrDocUri`, `ownerType`, `ownerId`)
+                    SELECT `uriOrPath`, 'FOLDER_SCOPE', 'EPUB_WATCH:' || `uriOrPath`
+                    FROM `watched_folders`
+                    WHERE `uriOrPath` LIKE 'content://%'
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `uri_grants` (`treeOrDocUri`, `ownerType`, `ownerId`)
+                    SELECT `uriOrPath`, 'FOLDER_SCOPE', 'AUDIO_WATCH:' || `uriOrPath`
+                    FROM `watched_folders`
+                    WHERE `uriOrPath` LIKE 'content://%'
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `media_aliases`
+                        (`mediaType`, `targetEntityId`, `canonicalKey`, `rawUri`, `routeType`, `isDirectPath`, `isReadable`, `lastSeenAt`)
+                    SELECT 'EPUB', `id`, NULL, `fileKey`,
+                        CASE
+                            WHEN `isDirectPath` = 1 THEN 'DIRECT_PATH'
+                            WHEN `fileKey` LIKE 'content://media/%/audio/%' THEN 'MEDIASTORE_AUDIO'
+                            WHEN `fileKey` LIKE 'content://media/%/file%' THEN 'MEDIASTORE_FILES'
+                            WHEN `fileKey` LIKE 'content://%/document/%' THEN 'SAF_DOC'
+                            WHEN `fileKey` LIKE 'content://%/tree/%' THEN 'SAF_TREE'
+                            ELSE 'UNKNOWN'
+                        END,
+                        `isDirectPath`, 1, CASE WHEN `lastOpenedAt` > 0 THEN `lastOpenedAt` ELSE `addedAt` END
+                    FROM `books`
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `media_aliases`
+                        (`mediaType`, `targetEntityId`, `canonicalKey`, `rawUri`, `routeType`, `isDirectPath`, `isReadable`, `lastSeenAt`)
+                    SELECT
+                        CASE WHEN `isFolderAudiobook` = 1 THEN 'AUDIO_FOLDER' ELSE 'AUDIO_FILE' END,
+                        `id`, NULL, `fileUri`,
+                        CASE
+                            WHEN `isDirectPath` = 1 THEN 'DIRECT_PATH'
+                            WHEN `fileUri` LIKE 'content://media/%/audio/%' THEN 'MEDIASTORE_AUDIO'
+                            WHEN `fileUri` LIKE 'content://media/%/file%' THEN 'MEDIASTORE_FILES'
+                            WHEN `fileUri` LIKE 'content://%/document/%' THEN 'SAF_DOC'
+                            WHEN `fileUri` LIKE 'content://%/tree/%' THEN 'SAF_TREE'
+                            ELSE 'UNKNOWN'
+                        END,
+                        `isDirectPath`, 1, CASE WHEN `lastPlayedAt` > 0 THEN `lastPlayedAt` ELSE `addedAt` END
+                    FROM `audiobooks`
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `uri_grants` (`treeOrDocUri`, `ownerType`, `ownerId`)
+                    SELECT `fileKey`, 'BOOK_ROW', CAST(`id` AS TEXT)
+                    FROM `books`
+                    WHERE `fileKey` LIKE 'content://%'
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `uri_grants` (`treeOrDocUri`, `ownerType`, `ownerId`)
+                    SELECT CASE WHEN `isFolderAudiobook` = 1 AND `folderUri` IS NOT NULL THEN `folderUri` ELSE `fileUri` END,
+                        'AUDIOBOOK_ROW', CAST(`id` AS TEXT)
+                    FROM `audiobooks`
+                    WHERE (`isFolderAudiobook` = 1 AND `folderUri` LIKE 'content://%') OR `fileUri` LIKE 'content://%'
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): LexiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -290,7 +463,7 @@ abstract class LexiDatabase : RoomDatabase() {
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
                         MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
-                        MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16
+                        MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17
                     )
                     .build()
                     .also { INSTANCE = it }

@@ -150,6 +150,18 @@ internal class EpubGallerySession private constructor(private val zip:ZipFile,pr
     /** Original bytes only. SAF grants a chosen directory; no broad storage or overwrites. */
     suspend fun export(context:Context,destination:Uri,images:List<EpubGalleryImage>,
         progress:suspend(Int,Int)->Unit):GalleryExportResult=withContext(Dispatchers.IO){
+        val totalKnownBytes = images.fold(0L) { acc, img ->
+            val sz = zip.getEntry(img.path)?.size?.takeIf { it > 0L } ?: 0L
+            com.example.export.StoragePreflight.addSafe(acc, sz)
+        }
+        val preflight = com.example.export.StoragePreflight.preflightImageGalleryExport(
+            destinationUri = destination,
+            context = context,
+            totalKnownBytes = totalKnownBytes
+        )
+        if (preflight is com.example.export.PreflightVerdict.Insufficient) {
+            error(preflight.message)
+        }
         val folder=DocumentFile.fromTreeUri(context,destination)?:error("Folder no longer available")
         require(folder.isDirectory && folder.canWrite()){ "Cannot write to selected folder" }
         val used=folder.listFiles().mapNotNull{it.name?.lowercase(Locale.ROOT)}.toMutableSet()
@@ -179,7 +191,14 @@ internal class EpubGallerySession private constructor(private val zip:ZipFile,pr
                 }?:error("Could not open output")
                 done++
             }catch(c:CancellationException){runCatching{created?.delete()};throw c}
-            catch(_:Exception){runCatching{created?.delete()};failed++}
+            catch(e:Exception){
+                runCatching{created?.delete()}
+                failed++
+                if (com.example.export.StoragePreflight.isOutOfSpaceError(e)) {
+                    failed += (images.size - index - 1).coerceAtLeast(0)
+                    break
+                }
+            }
             if((index+1)%4==0 || index==images.lastIndex)progress(index+1,images.size)
         }
         GalleryExportResult(done,failed)

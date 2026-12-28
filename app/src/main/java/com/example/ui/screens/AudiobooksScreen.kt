@@ -28,9 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -60,24 +60,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
+import com.example.R
 import com.example.audiobook.M4bPlayerStateHolder
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
 import com.example.data.repo.AudiobookRepository
-import com.example.export.M4bCompileProgressState
-import com.example.export.M4bCompileService
-import com.example.export.M4bCompileStateHolder
+import com.example.overlay.FloatingOverlayController
+import com.example.overlay.FloatingOverlayState
+import com.example.overlay.UnifiedOverlaySource
 import com.example.ui.AudiobooksViewModel
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSectionHeader
 import java.util.Locale
+
+internal fun shouldShowLegacyNowPlayingBanner(
+    overlay: FloatingOverlayState,
+    activePlaybackActive: Boolean,
+    activePlaybackAudiobookId: Long
+): Boolean {
+    if (!activePlaybackActive || activePlaybackAudiobookId <= 0L) return false
+    val coveredByMiniBar = overlay.activeSource == UnifiedOverlaySource.AUDIOBOOK &&
+        overlay.audiobookId == activePlaybackAudiobookId
+    return !coveredByMiniBar
+}
 
 /** How S8 orders the two lists. Presentation only — the repository order is untouched. */
 private enum class ListenSort(val label: String) {
@@ -91,8 +104,8 @@ private enum class ListenSort(val label: String) {
  *
  * Two sections (audiobooks, folder audiobooks), a Continue listening card when something
  * has been played, and Quick Listen at the bottom. Every action the old screen offered is
- * still here: import .M4B (app bar + FAB), find audiobooks on device (overflow), open,
- * remove, the read-along badge and the compile-to-M4B shortcut on folder rows.
+ * still here: import audiobook/audio file (app bar + empty state), find audiobooks on device
+ * (overflow), open, remove, and the read-along badge.
  *
  * Sorting is client-side over the list the repository already returns; no query changes.
  */
@@ -104,6 +117,7 @@ fun AudiobooksScreen(
     onOpenQuickListen: () -> Unit,
     onOpenStudio: () -> Unit,
     onOpenBookDetails: (Long) -> Unit,
+    onOpenAudioFolders: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -112,10 +126,8 @@ fun AudiobooksScreen(
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val folderImport by viewModel.folderImport.collectAsStateWithLifecycle()
     val activePlayback by M4bPlayerStateHolder.state.collectAsStateWithLifecycle()
-    val compileState by M4bCompileStateHolder.state.collectAsStateWithLifecycle()
-    val savedFolders by app.preferencesRepository.savedExportFolders.collectAsStateWithLifecycle(emptyList())
+    val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
 
-    var compileDialogSeed by remember { mutableStateOf<CompileDialogSeed?>(null) }
     // A second volume of the book that is already playing: opening it moves the reading
     // position, so the user is told what will happen before it happens.
     var pendingVolumeSwitch by remember { mutableStateOf<PendingVolumeSwitch?>(null) }
@@ -195,7 +207,7 @@ fun AudiobooksScreen(
                 onClick = { openM4bLauncher.launch(arrayOf("audio/*", "application/octet-stream", "*/*")) },
                 modifier = Modifier.testTag("import_m4b_button")
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Import an .M4B file")
+                Icon(Icons.Default.Add, contentDescription = "Import audiobook/audio file")
             }
             IconButton(
                 onClick = { overflowOpen = true },
@@ -212,6 +224,15 @@ fun AudiobooksScreen(
                         viewModel.scanFoldersForM4b()
                     },
                     modifier = Modifier.testTag("scan_m4b_button")
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.listen_audio_folders)) },
+                    leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                    onClick = {
+                        overflowOpen = false
+                        onOpenAudioFolders()
+                    },
+                    modifier = Modifier.testTag("listen_audio_folders_button")
                 )
                 DropdownMenuItem(
                     text = { Text("Import folder + sync map") },
@@ -282,18 +303,15 @@ fun AudiobooksScreen(
                 )
             }
 
-            if (compileState.isRunning || compileState.isCompleted ||
-                compileState.isCancelled || compileState.errorMessage != null
-            ) {
-                CompileStatusStrip(
-                    state = compileState,
-                    onOpenPlayer = onOpenPlayer
+            // Hide when the docked mini player already displays this exact audiobook; keep
+            // it when another source (such as active TTS) occupies the mini player so Listen
+            // never loses the only return path to a paused audiobook.
+            if (shouldShowLegacyNowPlayingBanner(
+                    overlay = overlayState,
+                    activePlaybackActive = activePlayback.isActive,
+                    activePlaybackAudiobookId = activePlayback.audiobookId
                 )
-            }
-
-            // Kept from the old screen until 6D replaces it with the docked mini bar:
-            // without it, Listen has no way back to a playing audiobook.
-            if (activePlayback.isActive && activePlayback.audiobookId > 0L) {
+            ) {
                 Surface(
                     onClick = { onOpenPlayer(activePlayback.audiobookId) },
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -340,7 +358,8 @@ fun AudiobooksScreen(
                 ListenEmptyState(
                     onImport = { openM4bLauncher.launch(arrayOf("audio/*", "*/*")) },
                     onScan = { viewModel.scanFoldersForM4b() },
-                    onCreateFromBook = onOpenStudio
+                    onCreateFromBook = onOpenStudio,
+                    onOpenQuickListen = onOpenQuickListen
                 )
             } else {
                 LazyColumn(
@@ -372,7 +391,6 @@ fun AudiobooksScreen(
                                 audiobook = book,
                                 linkedBookId = bookIdFor(book),
                                 onClick = { openAudiobook(book.id) },
-                                onCompileToM4b = null,
                                 onOpenBookDetails = onOpenBookDetails,
                                 onDelete = { viewModel.deleteAudiobook(book.id) }
                             )
@@ -407,7 +425,6 @@ fun AudiobooksScreen(
                                 audiobook = book,
                                 linkedBookId = bookIdFor(book),
                                 onClick = { openAudiobook(book.id) },
-                                onCompileToM4b = { compileDialogSeed = seedFromAudiobookEntity(book) },
                                 onOpenBookDetails = onOpenBookDetails,
                                 onDelete = { viewModel.deleteAudiobook(book.id) }
                             )
@@ -416,52 +433,11 @@ fun AudiobooksScreen(
 
                     item {
                         Spacer(Modifier.height(4.dp))
-                        LexiCard(
-                            modifier = Modifier.testTag("listen_quick_listen_row"),
-                            onClick = onOpenQuickListen,
-                            flat = true
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Default.AutoStories,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(Modifier.width(chromeSpace(8,12)))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Quick Listen",
-                                        style = MaterialTheme.typography.titleSmall
-                                    )
-                                    Text(
-                                        text = "Paste text and listen immediately",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                        QuickListenRow(onClick = onOpenQuickListen)
                     }
                 }
             }
         }
-    }
-
-    compileDialogSeed?.let { seed ->
-        CompileMp3sToM4bDialog(
-            seed = seed,
-            savedExportFolders = savedFolders.map { it.uri to it.displayName },
-            onDismiss = { compileDialogSeed = null },
-            onConfirmCompile = { request ->
-                compileDialogSeed = null
-                M4bCompileService.startCompile(context, request)
-            }
-        )
     }
 }
 
@@ -541,8 +517,7 @@ private fun ContinueListeningCard(
 
 /**
  * One audiobook row: cover, title, author, "12h 40m · 41%", the Read-along and Generated
- * badges, and a per-row overflow. The compile shortcut stays a chip on folder rows —
- * it is the one action a folder audiobook needs that a single file does not.
+ * badges, and a per-row overflow.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -550,7 +525,6 @@ private fun AudiobookRow(
     audiobook: AudiobookEntity,
     linkedBookId: Long?,
     onClick: () -> Unit,
-    onCompileToM4b: (() -> Unit)?,
     onOpenBookDetails: (Long) -> Unit,
     onDelete: () -> Unit
 ) {
@@ -610,7 +584,7 @@ private fun AudiobookRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (audiobook.isFinished || hasSync || !audiobook.sourceEpubKey.isNullOrBlank() || onCompileToM4b != null) {
+                if (audiobook.isFinished || hasSync || !audiobook.sourceEpubKey.isNullOrBlank()) {
                     Spacer(Modifier.height(6.dp))
                 }
                 FlowRow(
@@ -640,20 +614,6 @@ private fun AudiobookRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (onCompileToM4b != null) {
-                        AssistChip(
-                            onClick = onCompileToM4b,
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Build,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            label = { Text("Build audiobook", style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("compile_mp3_folder_m4b_${audiobook.id}")
-                        )
-                    }
                 }
             }
             Box {
@@ -679,16 +639,6 @@ private fun AudiobookRow(
                             modifier = Modifier.testTag("audiobook_open_book_${audiobook.id}")
                         )
                     }
-                    if (onCompileToM4b != null) {
-                        DropdownMenuItem(
-                            text = { Text("Build audiobook") },
-                            leadingIcon = { Icon(Icons.Default.Build, contentDescription = null) },
-                            onClick = {
-                                menuOpen = false
-                                onCompileToM4b()
-                            }
-                        )
-                    }
                     DropdownMenuItem(
                         text = { Text("Remove from list") },
                         leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
@@ -704,84 +654,55 @@ private fun AudiobookRow(
     }
 }
 
-/** The compile progress strip. Cancellable, like S14's card. */
 @Composable
-private fun CompileStatusStrip(
-    state: M4bCompileProgressState,
-    onOpenPlayer: (Long) -> Unit
+private fun QuickListenRow(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    Surface(
-        color = when {
-            state.isCancelled -> MaterialTheme.colorScheme.surfaceVariant
-            state.errorMessage != null -> MaterialTheme.colorScheme.errorContainer
-            state.isCompleted -> MaterialTheme.colorScheme.secondaryContainer
-            else -> MaterialTheme.colorScheme.surfaceVariant
-        },
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .testTag("listen_compile_status_strip")
+    LexiCard(
+        modifier = modifier.testTag("listen_quick_listen_row"),
+        onClick = onClick,
+        flat = true
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (state.isCompleted) Icons.Default.CheckCircle else Icons.Default.Build,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Default.AutoStories,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(chromeSpace(8,12)))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = when {
-                        state.isCancelled -> "Build cancelled"
-                        else -> state.errorMessage ?: state.statusText
-                    },
+                    text = "Quick Listen",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    text = "Paste text and listen immediately",
                     style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f)
-                )
-                if (state.isCompleted && state.createdAudiobookId > 0L) {
-                    TextButton(
-                        onClick = {
-                            val id = state.createdAudiobookId
-                            M4bCompileStateHolder.reset()
-                            onOpenPlayer(id)
-                        }
-                    ) {
-                        Text("Open M4B")
-                    }
-                } else if (state.isRunning) {
-                    TextButton(onClick = { M4bCompileService.cancelCompile(context) }) {
-                        Text("Cancel build")
-                    }
-                } else {
-                    TextButton(onClick = { M4bCompileStateHolder.reset() }) {
-                        Text("Dismiss")
-                    }
-                }
-            }
-            if (state.isRunning) {
-                Spacer(Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth()
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
 
-/** Empty state: the two things that actually produce an audiobook. */
+/** Empty state: create, scan, import, or jump straight to Quick Listen. */
 @Composable
 private fun ListenEmptyState(
     onImport: () -> Unit,
     onScan: () -> Unit,
-    onCreateFromBook: () -> Unit
+    onCreateFromBook: () -> Unit,
+    onOpenQuickListen: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -830,8 +751,13 @@ private fun ListenEmptyState(
             }
             Spacer(Modifier.height(10.dp))
             TextButton(onClick = onImport, modifier = Modifier.testTag("listen_empty_import")) {
-                Text("Import an .M4B file")
+                Text("Import audiobook/audio file")
             }
+            Spacer(Modifier.height(20.dp))
+            QuickListenRow(
+                onClick = onOpenQuickListen,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

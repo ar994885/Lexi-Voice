@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.prefs.DropCapMode
 import com.example.data.prefs.ReaderFooterSettings
 import com.example.data.prefs.readerBookPercent
 import com.example.data.prefs.ReaderSettings
@@ -30,6 +31,7 @@ import com.example.data.prefs.ReaderRoleFont
 import com.example.data.prefs.ReaderFontFamily
 import com.example.data.prefs.ReaderMode
 import com.example.data.prefs.ReaderBookTypography
+import com.example.data.prefs.TypographyOverrideField
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -124,47 +126,171 @@ internal fun ReaderFooterControls(settings: ReaderFooterSettings, update: (Reade
     OutlinedButton(onClick={update{ReaderFooterSettings()}},modifier=Modifier.fillMaxWidth()){Text("Reset status footer")}
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderAdvancedTypographyControls(settings: ReaderSettings, update: ((ReaderSettings)->ReaderSettings)->Unit) {
     val type = settings.typography
     fun modify(transform: (ReaderTypographySettings)->ReaderTypographySettings) =
         update { it.copy(typography = transform(it.typography)) }
+    fun modifyField(
+        field: TypographyOverrideField,
+        active: Boolean = true,
+        transform: (ReaderTypographySettings)->ReaderTypographySettings
+    ) = modify { transform(it).withOverrideState(field, active) }
+
     Text("Advanced typography", style = MaterialTheme.typography.titleMedium)
-    if (type.publisherTypography && settings.usePublisherStyling) {
-        Text("Your advanced overrides are saved and will return when EPUB default is off.",
-            style = MaterialTheme.typography.bodySmall)
-        return
+    ReaderSwitchRow("Text shadow", "Allow original book text shadows", type.shadow, "type_shadow") { v -> modify { it.copy(shadow=v) } }
+    if (type.publisherTypography) {
+        val overrideCount = type.originalOverrides.size
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().testTag("type_original_status_banner")
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (overrideCount == 0) "EPUB defaults active" else "EPUB defaults · $overrideCount custom ${if (overrideCount == 1) "override" else "overrides"}",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Text(
+                    text = if (settings.usePublisherStyling) {
+                        "Original book layout and typography stay intact; adjusting any control below overrides only that property."
+                    } else {
+                        "Book formatting is off in Display; EPUB default base is saved."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (overrideCount > 0) {
+                    TextButton(
+                        onClick = { modify { it.clearOriginalOverrides() } },
+                        modifier = Modifier.testTag("type_use_all_original")
+                    ) {
+                        Text("Use all original typography")
+                    }
+                }
+            }
+        }
     }
+    val effectiveTextSizeOverride = if (type.publisherTypography) type.effectiveOverride(TypographyOverrideField.TEXT_SIZE) else type.overrideTextSize
     ReaderSwitchRow("Override publisher text size", "Apply the font-size control to running text even with publisher styles",
-        type.overrideTextSize, "type_override_size") { v -> modify { it.copy(overrideTextSize=v) } }
+        effectiveTextSizeOverride, "type_override_size") { v ->
+        modifyField(TypographyOverrideField.TEXT_SIZE, v) { it.copy(overrideTextSize=v) }
+    }
+    val effectiveParaSpacingOverride = if (type.publisherTypography) type.effectiveOverride(TypographyOverrideField.PARAGRAPH_SPACING) else type.overrideParagraphSpacing
     ReaderSwitchRow("Override publisher paragraph spacing", "Apply the spacing control even with publisher styles",
-        type.overrideParagraphSpacing, "type_override_paragraph_spacing") { v -> modify { it.copy(overrideParagraphSpacing=v) } }
+        effectiveParaSpacingOverride, "type_override_paragraph_spacing") { v ->
+        modifyField(TypographyOverrideField.PARAGRAPH_SPACING, v) { it.copy(overrideParagraphSpacing=v) }
+    }
     Text("Letter spacing: ${(type.letterSpacing*100).roundToInt()}% em")
-    ReaderSettledSlider(type.letterSpacing, { v -> modify { it.copy(letterSpacing=v) } }, -.05f..0.15f)
+    ReaderSettledSlider(type.letterSpacing, { v -> modifyField(TypographyOverrideField.LETTER_SPACING, v != 0f) { it.copy(letterSpacing=v) } }, -.05f..0.15f)
     Text("Word spacing: ${(type.wordSpacing*100).roundToInt()}% em")
-    ReaderSettledSlider(type.wordSpacing, { v -> modify { it.copy(wordSpacing=v) } }, -.05f..0.30f)
-    Text("Condense: ${type.layout.condense}% tracking adjustment")
-    ReaderSettledSlider(type.layout.condense.toFloat(), { v -> modify { it.copy(layout=it.layout.copy(condense=v.roundToInt())) } }, 0f..15f)
-    Text("First-line indent: ${String.format(Locale.US,"%.1f",type.indent)} em")
-    ReaderSettledSlider(type.indent, { v -> modify { it.copy(indent=v) } }, 0f..3f)
+    ReaderSettledSlider(type.wordSpacing, { v -> modifyField(TypographyOverrideField.WORD_SPACING, v != 0f) { it.copy(wordSpacing=v) } }, -.05f..0.30f)
+    val condensePct = type.layout.condense.coerceIn(
+        ReaderLayoutOptions.CONDENSE_MIN,
+        ReaderLayoutOptions.CONDENSE_MAX
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Condense width: $condensePct%",
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (condensePct != ReaderLayoutOptions.CONDENSE_NEUTRAL || (type.publisherTypography && type.effectiveOverride(TypographyOverrideField.CONDENSE))) {
+            TextButton(
+                onClick = { modifyField(TypographyOverrideField.CONDENSE, false) { it.copy(layout = it.layout.copy(condense = ReaderLayoutOptions.CONDENSE_NEUTRAL)) } }
+            ) {
+                Text("100%")
+            }
+        }
+    }
+    Text(
+        text = "Horizontal glyph width (75%–125%, neutral 100%). Works across all fonts in Flow and Paged modes without changing letter spacing.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    var condenseDraft by remember(condensePct) { mutableFloatStateOf(condensePct.toFloat()) }
+    Slider(
+        value = condenseDraft,
+        onValueChange = { condenseDraft = it },
+        onValueChangeFinished = {
+            val rounded = condenseDraft.roundToInt().coerceIn(
+                ReaderLayoutOptions.CONDENSE_MIN,
+                ReaderLayoutOptions.CONDENSE_MAX
+            )
+            if (rounded != condensePct || (type.publisherTypography && rounded != ReaderLayoutOptions.CONDENSE_NEUTRAL)) {
+                modifyField(TypographyOverrideField.CONDENSE, rounded != ReaderLayoutOptions.CONDENSE_NEUTRAL) {
+                    it.copy(layout = it.layout.copy(condense = rounded))
+                }
+            }
+        },
+        valueRange = ReaderLayoutOptions.CONDENSE_MIN.toFloat()..ReaderLayoutOptions.CONDENSE_MAX.toFloat(),
+        modifier = Modifier.testTag("type_condense_width")
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "First-line indent: ${String.format(Locale.US,"%.1f",type.indent)} em",
+            modifier = Modifier.weight(1f)
+        )
+        if (type.publisherTypography && type.effectiveOverride(TypographyOverrideField.FIRST_LINE_INDENT)) {
+            TextButton(onClick = { modify { it.withoutExplicitOverride(TypographyOverrideField.FIRST_LINE_INDENT) } }) {
+                Text("Original")
+            }
+        }
+    }
+    ReaderSettledSlider(type.indent, { v -> modifyField(TypographyOverrideField.FIRST_LINE_INDENT, true) { it.copy(indent=v) } }, 0f..3f)
     Text(if (type.weight==0) "Weight: publisher" else "Weight: ${type.weight}")
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf(0,400,500,700).forEach { w ->
-            FilterChip(selected = type.weight==w, onClick = { modify { it.copy(weight=w) } },
+            FilterChip(selected = type.weight==w, onClick = { modifyField(TypographyOverrideField.WEIGHT, w != 0) { it.copy(weight=w) } },
                 label = { Text(if (w==0) "Original" else "$w") })
         }
     }
-    ReaderSwitchRow("Hyphenation", "Uses the EPUB language and WebView support", type.hyphenation, "type_hyphens") { v -> modify { it.copy(hyphenation=v) } }
+    ReaderSwitchRow("Hyphenation", "Uses the EPUB language and WebView support", type.hyphenation, "type_hyphens") { v -> modifyField(TypographyOverrideField.HYPHENATION, v) { it.copy(hyphenation=v) } }
     ReaderSwitchRow("Optimize text rendering", "Request legibility optimization where the WebView supports it",type.layout.optimizeText,"type_text_rendering") { v ->
-        modify { it.copy(layout=it.layout.copy(optimizeText=v)) }
+        modifyField(TypographyOverrideField.OPTIMIZE_TEXT, v) { it.copy(layout=it.layout.copy(optimizeText=v)) }
     }
-    ReaderSwitchRow("Font ligatures", "Keep combined glyphs where the font supports them", !type.disableLigatures, "type_ligatures") { v -> modify { it.copy(disableLigatures=!v) } }
-    ReaderSwitchRow("Italic", "Apply italic to running text", type.italic, "type_italic") { v -> modify { it.copy(italic=v) } }
-    ReaderSwitchRow("Underline", "Underline running text", type.underline, "type_underline") { v -> modify { it.copy(underline=v) } }
-    ReaderSwitchRow("Text shadow", "Subtle glyph edge", type.shadow, "type_shadow") { v -> modify { it.copy(shadow=v) } }
-    ReaderSwitchRow("Hanging punctuation", "Allows edge punctuation to hang where the WebView supports it", type.hangingPunctuation, "type_hanging") { v -> modify { it.copy(hangingPunctuation=v) } }
-    ReaderSwitchRow("Chapter drop cap", "Decorate the first paragraph in supported chapter layouts", type.dropCap, "type_dropcap") { v -> modify { it.copy(dropCap=v) } }
-    ReaderSwitchRow("Hide empty paragraphs", "Only paragraphs with no text or children", type.hideEmptyParagraphs, "type_empty") { v -> modify { it.copy(hideEmptyParagraphs=v) } }
+    ReaderSwitchRow("Font ligatures", "Keep combined glyphs where the font supports them", !type.disableLigatures, "type_ligatures") { v -> modifyField(TypographyOverrideField.DISABLE_LIGATURES, !v) { it.copy(disableLigatures=!v) } }
+    ReaderSwitchRow("Italic", "Apply italic to running text", type.italic, "type_italic") { v -> modifyField(TypographyOverrideField.ITALIC, v) { it.copy(italic=v) } }
+    ReaderSwitchRow("Underline", "Underline running text", type.underline, "type_underline") { v -> modifyField(TypographyOverrideField.UNDERLINE, v) { it.copy(underline=v) } }
+    ReaderSwitchRow("Hanging punctuation", "Hang opening quotation marks in running prose", type.hangingPunctuation, "type_hanging") { v -> modifyField(TypographyOverrideField.HANGING_PUNCTUATION, v) { it.copy(hangingPunctuation=v) } }
+    Text("Drop cap", style = MaterialTheme.typography.titleSmall)
+    Text(
+        "Original keeps publisher drop caps, Clamp caps oversized caps (~2 lines), Off normalizes them, Add chapter styles the first paragraph if none exists.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        DropCapMode.entries.forEach { mode ->
+            val selected = if (type.publisherTypography && !type.effectiveOverride(TypographyOverrideField.DROP_CAP)) {
+                mode == DropCapMode.ORIGINAL
+            } else {
+                type.dropCapMode == mode
+            }
+            FilterChip(
+                selected = selected,
+                onClick = {
+                    modifyField(TypographyOverrideField.DROP_CAP, mode != DropCapMode.ORIGINAL) {
+                        it.copy(dropCapMode = mode)
+                    }
+                },
+                label = { Text(mode.label) },
+                modifier = Modifier.testTag("type_dropcap_${mode.name.lowercase()}")
+            )
+        }
+    }
+    ReaderSwitchRow("Hide empty paragraphs", "Only paragraphs with no text or children", type.hideEmptyParagraphs, "type_empty") { v -> modifyField(TypographyOverrideField.HIDE_EMPTY_PARAGRAPHS, v) { it.copy(hideEmptyParagraphs=v) } }
     var resetConfirm by remember { mutableStateOf(false) }
     OutlinedButton(onClick = { resetConfirm = true }) { Text("Reset typography & spacing") }
     if (resetConfirm) AlertDialog(onDismissRequest={resetConfirm=false},title={Text("Reset visual typography?")},
@@ -180,11 +306,14 @@ internal fun ReaderAdvancedTypographyControls(settings: ReaderSettings, update: 
 @Composable
 internal fun ReaderLayoutOptionControls(settings:ReaderSettings,update:((ReaderSettings)->ReaderSettings)->Unit) {
     val layout=settings.typography.layout
-    fun modify(transform:(ReaderLayoutOptions)->ReaderLayoutOptions, overridePublisher:Boolean=false) {
-        update { s -> s.copy(typography=s.typography.copy(
-            publisherTypography=if(overridePublisher)false else s.typography.publisherTypography,
-            overrideTextSize=if(overridePublisher)true else s.typography.overrideTextSize,
-            layout=transform(s.typography.layout))) }
+    fun modify(transform:(ReaderLayoutOptions)->ReaderLayoutOptions, overrideSize:Boolean=false) {
+        update { s ->
+            val nextType = s.typography.copy(
+                overrideTextSize = if (overrideSize) true else s.typography.overrideTextSize,
+                layout = transform(s.typography.layout)
+            )
+            s.copy(typography = if (overrideSize) nextType.withExplicitOverride(TypographyOverrideField.TEXT_SIZE) else nextType)
+        }
     }
     Text("Font scale: ${(layout.scale()*100).roundToInt()}% (${layout.effectiveFont(settings.fontSizeSp,false)} px)",
         style=MaterialTheme.typography.titleSmall)
@@ -223,13 +352,31 @@ internal fun ReaderRoleFontControls(settings:ReaderSettings, importedFonts:List<
         if(expanded) {
             Text("Override headings, block quotes and code independently of the story font. Default leaves existing publisher / story typography.",
                 style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            fun apply(transform:(ReaderRoleFonts)->ReaderRoleFonts) {
-                update{it.copy(typography=it.typography.copy(publisherTypography=false,roleFonts=transform(it.typography.roleFonts)))}
+            fun apply(field: TypographyOverrideField? = null, resetAll: Boolean = false, transform:(ReaderRoleFonts)->ReaderRoleFonts) {
+                update { current ->
+                    val nextRoles = transform(current.typography.roleFonts)
+                    var nextType = current.typography.copy(roleFonts = nextRoles)
+                    if (resetAll) {
+                        nextType = nextType
+                            .withoutExplicitOverride(TypographyOverrideField.ROLE_HEADING)
+                            .withoutExplicitOverride(TypographyOverrideField.ROLE_QUOTE)
+                            .withoutExplicitOverride(TypographyOverrideField.ROLE_CODE)
+                    } else if (field != null) {
+                        val active = when (field) {
+                            TypographyOverrideField.ROLE_HEADING -> nextRoles.heading.family != ReaderFontFamily.ORIGINAL
+                            TypographyOverrideField.ROLE_QUOTE -> nextRoles.quote.family != ReaderFontFamily.ORIGINAL
+                            TypographyOverrideField.ROLE_CODE -> nextRoles.code.family != ReaderFontFamily.ORIGINAL
+                            else -> false
+                        }
+                        nextType = nextType.withOverrideState(field, active)
+                    }
+                    current.copy(typography = nextType)
+                }
             }
-            ReaderRoleFontPicker("Headings",roles.heading,importedFonts){font->apply{it.copy(heading=font)}}
-            ReaderRoleFontPicker("Block quotes",roles.quote,importedFonts){font->apply{it.copy(quote=font)}}
-            ReaderRoleFontPicker("Code",roles.code,importedFonts){font->apply{it.copy(code=font)}}
-            if(roles != ReaderRoleFonts()) TextButton(onClick={apply{ReaderRoleFonts()}}){Text("Reset font roles")}
+            ReaderRoleFontPicker("Headings",roles.heading,importedFonts){font->apply(TypographyOverrideField.ROLE_HEADING){it.copy(heading=font)}}
+            ReaderRoleFontPicker("Block quotes",roles.quote,importedFonts){font->apply(TypographyOverrideField.ROLE_QUOTE){it.copy(quote=font)}}
+            ReaderRoleFontPicker("Code",roles.code,importedFonts){font->apply(TypographyOverrideField.ROLE_CODE){it.copy(code=font)}}
+            if(roles != ReaderRoleFonts()) TextButton(onClick={apply(resetAll = true){ReaderRoleFonts()}}){Text("Reset font roles")}
         }
     }
 }

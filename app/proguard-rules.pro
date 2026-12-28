@@ -85,7 +85,6 @@
 -keep class com.example.tts.TtsPlaybackService { *; }
 -keep class com.example.audiobook.M4bPlaybackService { *; }
 -keep class com.example.export.AudioExportService { *; }
--keep class com.example.export.M4bCompileService { *; }
 -keep class com.example.overlay.FloatingOverlayService { *; }
 
 # ---------------------------------------------------------------------------

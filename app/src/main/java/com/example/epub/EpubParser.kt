@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Xml
+import com.example.audiobook.CanonicalMediaIdentity
 import com.example.data.db.PronunciationRuleEntity
 import com.example.tts.PronunciationProcessor
 import org.jsoup.Jsoup
@@ -16,7 +17,6 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.BreakIterator
@@ -70,60 +70,185 @@ object EpubParser {
         val snippet: String
     )
 
+    data class EpubNoteResolution(
+        val found: Boolean,
+        val label: String = "",
+        val bodyText: String = "",
+        val isTruncated: Boolean = false,
+        val isComplexMediaOrLong: Boolean = false,
+        val rawHref: String = "",
+        val targetAnchor: String? = null,
+        val matchedChapterHref: String? = null
+    )
+
+    sealed class EpubIndexResult {
+        data class Valid(val metadata: EpubIndexedMetadata) : EpubIndexResult()
+        data class Invalid(val reason: String) : EpubIndexResult()
+        data class Unavailable(val reason: String) : EpubIndexResult()
+    }
+
+    /**
+     * Validates archive readability and package/content presence while preserving
+     * imperfect EPUB2/3 and spine-recovery books (F07-A).
+     */
+    fun indexEpubForLibrary(
+        context: Context,
+        fileKey: String,
+        isDirectPath: Boolean,
+        fallbackFileName: String
+    ): EpubIndexResult {
+        return if (isDirectPath) {
+            val file = File(fileKey)
+            if (!file.exists()) {
+                return EpubIndexResult.Unavailable("File could not be found.")
+            }
+            if (!file.canRead()) {
+                return EpubIndexResult.Unavailable("Permission denied while reading this file.")
+            }
+            if (file.length() <= 0L) {
+                return EpubIndexResult.Invalid("This file is empty.")
+            }
+            try {
+                ZipFile(file).use { zip ->
+                    indexZipForLibrary(zip, fallbackFileName) { opfDir, href ->
+                        val resolved = resolvePath(opfDir, href)
+                        saveCoverThumbnail(context, zip, resolved, fileKey, overwriteIfPresent = true)
+                    }
+                }
+            } catch (_: java.util.zip.ZipException) {
+                EpubIndexResult.Invalid("This file is not a valid EPUB archive.")
+            } catch (e: SecurityException) {
+                EpubIndexResult.Unavailable("Permission denied: ${e.message ?: "storage access required"}")
+            } catch (e: Exception) {
+                EpubIndexResult.Unavailable("Could not read file: ${e.message ?: e.javaClass.simpleName}")
+            }
+        } else {
+            val uri = Uri.parse(fileKey)
+            val preflight = com.example.export.StoragePreflight.preflightTempEpubStaging(context, uri)
+            if (preflight is com.example.export.PreflightVerdict.Insufficient) {
+                return EpubIndexResult.Unavailable(preflight.message)
+            }
+            val tempFile = try {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: return EpubIndexResult.Unavailable("Could not open this file.")
+                val out = File.createTempFile("lexi_idx_", ".epub", context.cacheDir)
+                try {
+                    input.use { src ->
+                        out.outputStream().use { dst -> src.copyTo(dst) }
+                    }
+                    out
+                } catch (t: Throwable) {
+                    out.delete()
+                    throw t
+                }
+            } catch (e: SecurityException) {
+                return EpubIndexResult.Unavailable("Permission denied: ${e.message ?: "access revoked"}")
+            } catch (e: java.io.FileNotFoundException) {
+                return EpubIndexResult.Unavailable("File is no longer available.")
+            } catch (e: Exception) {
+                val msg = if (com.example.export.StoragePreflight.isOutOfSpaceError(e)) {
+                    "Not enough temporary cache space to read this EPUB."
+                } else {
+                    "Could not read file: ${e.message ?: e.javaClass.simpleName}"
+                }
+                return EpubIndexResult.Unavailable(msg)
+            }
+            try {
+                if (tempFile.length() <= 0L) {
+                    return EpubIndexResult.Invalid("This file is empty.")
+                }
+                ZipFile(tempFile).use { zip ->
+                    indexZipForLibrary(zip, fallbackFileName) { opfDir, href ->
+                        val resolved = resolvePath(opfDir, href)
+                        saveCoverThumbnail(context, zip, resolved, fileKey, overwriteIfPresent = true)
+                    }
+                }
+            } catch (_: java.util.zip.ZipException) {
+                EpubIndexResult.Invalid("This file is not a valid EPUB archive.")
+            } catch (e: Exception) {
+                EpubIndexResult.Unavailable("Could not read file: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                tempFile.delete()
+            }
+        }
+    }
+
+    internal fun indexZipForLibrary(
+        zip: ZipFile,
+        fallbackFileName: String,
+        extractCover: (opfDir: String, coverHref: String) -> String? = { _, _ -> null }
+    ): EpubIndexResult {
+        val entries = zip.entries()
+        if (!entries.hasMoreElements()) {
+            return EpubIndexResult.Invalid("This EPUB archive is empty.")
+        }
+        var hasReadableDoc = false
+        while (entries.hasMoreElements()) {
+            val e = entries.nextElement()
+            if (!e.isDirectory) {
+                val n = e.name.lowercase(Locale.ROOT)
+                if (n.endsWith(".xhtml") || n.endsWith(".html") || n.endsWith(".htm")) {
+                    hasReadableDoc = true
+                    break
+                }
+            }
+        }
+
+        val (opfPath, opfEntry) = when (val inspection = inspectPackageContainer(zip)) {
+            is PackageInspection.Invalid -> return EpubIndexResult.Invalid(inspection.reason)
+            is PackageInspection.Absent -> {
+                // Only archives genuinely missing both container.xml and .opf fall back as imperfect HTML-only books.
+                return if (hasReadableDoc) {
+                    EpubIndexResult.Valid(defaultMetadata(fallbackFileName))
+                } else {
+                    EpubIndexResult.Invalid("Archive is missing an EPUB package document and readable chapters.")
+                }
+            }
+            is PackageInspection.Found -> inspection.opfPath to inspection.opfEntry
+        }
+
+        val opf = try {
+            zip.getInputStream(opfEntry).use { parseOpf(it, opfPath) }
+        } catch (e: Exception) {
+            return EpubIndexResult.Invalid(
+                "EPUB package document could not be parsed: ${e.message ?: e.javaClass.simpleName}"
+            )
+        }
+        if (opf.spineEntries.none { (_, path) ->
+                getZipEntryIgnoreCase(zip, path)?.isDirectory == false
+            }) {
+            return EpubIndexResult.Invalid("EPUB package contains no readable manifest/spine documents.")
+        }
+
+        val coverPath = opf.coverHref?.let { href ->
+            runCatching { extractCover(opf.opfDir, href) }.getOrNull()
+        }
+        val cleanTitle = opf.title.ifBlank {
+            fallbackFileName.removeSuffix(".epub").removeSuffix(".EPUB").trim().ifBlank { "Untitled Book" }
+        }
+        val cleanAuthor = opf.author.ifBlank { "Unknown Author" }
+
+        return EpubIndexResult.Valid(
+            EpubIndexedMetadata(
+                title = cleanTitle,
+                author = cleanAuthor,
+                language = opf.language,
+                coverPath = coverPath,
+                chapterCount = opf.spineEntries.size
+            )
+        )
+    }
+
     fun extractMetadataForIndexing(
         context: Context,
         fileKey: String,
         isDirectPath: Boolean,
         fallbackFileName: String
     ): EpubIndexedMetadata {
-        return try {
-            if (isDirectPath) {
-                ZipFile(File(fileKey)).use { zip ->
-                    extractMetadataFromZip(context, fileKey, zip, fallbackFileName)
-                }
-            } else {
-                val tempFile = copyUriToTemp(context, Uri.parse(fileKey))
-                    ?: return defaultMetadata(fallbackFileName)
-                try {
-                    ZipFile(tempFile).use { zip ->
-                        extractMetadataFromZip(context, fileKey, zip, fallbackFileName)
-                    }
-                } finally {
-                    tempFile.delete()
-                }
-            }
-        } catch (_: Exception) {
-            defaultMetadata(fallbackFileName)
+        return when (val result = indexEpubForLibrary(context, fileKey, isDirectPath, fallbackFileName)) {
+            is EpubIndexResult.Valid -> result.metadata
+            is EpubIndexResult.Invalid, is EpubIndexResult.Unavailable -> defaultMetadata(fallbackFileName)
         }
-    }
-
-    private fun extractMetadataFromZip(
-        context: Context,
-        fileKey: String,
-        zip: ZipFile,
-        fallbackFileName: String
-    ): EpubIndexedMetadata {
-        val opfPath = findOpfPath(zip) ?: return defaultMetadata(fallbackFileName)
-        val opfEntry = getZipEntryIgnoreCase(zip, opfPath) ?: return defaultMetadata(fallbackFileName)
-        val opf = zip.getInputStream(opfEntry).use { parseOpf(it, opfPath) }
-
-        val coverPath = opf.coverHref?.let { href ->
-            val resolved = resolvePath(opf.opfDir, href)
-            saveCoverThumbnail(context, zip, resolved, fileKey)
-        }
-
-        val cleanTitle = opf.title.ifBlank {
-            fallbackFileName.removeSuffix(".epub").removeSuffix(".EPUB").trim()
-        }
-        val cleanAuthor = opf.author.ifBlank { "Unknown Author" }
-
-        return EpubIndexedMetadata(
-            title = cleanTitle,
-            author = cleanAuthor,
-            language = opf.language,
-            coverPath = coverPath,
-            chapterCount = opf.spineEntries.size
-        )
     }
 
     fun parseBookStructure(
@@ -137,19 +262,26 @@ object EpubParser {
         val shouldDelete = !isDirectPath
         return try {
             ZipFile(localZipFile).use { zip ->
-                val opfPath = findOpfPath(zip)
-                val opfEntry = opfPath?.let { getZipEntryIgnoreCase(zip, it) }
-                if (opfPath == null || opfEntry == null) {
-                    // No container.xml or no package document: read the archive as a
-                    // flat list of documents rather than refusing the book.
-                    return EpubBookStructure(
-                        fallbackTitle, "Unknown Author", "", null, fallbackChaptersFromZip(zip)
-                    )
+                val inspection = inspectPackageContainer(zip)
+                val (opfPath, opfEntry) = when (inspection) {
+                    is PackageInspection.Absent -> {
+                        // No container.xml or package document: read the archive as a flat list of documents.
+                        return EpubBookStructure(
+                            fallbackTitle, "Unknown Author", "", null, fallbackChaptersFromZip(zip)
+                        )
+                    }
+                    is PackageInspection.Invalid -> {
+                        return EpubBookStructure(fallbackTitle, "Unknown Author", "", null, emptyList())
+                    }
+                    is PackageInspection.Found -> inspection.opfPath to inspection.opfEntry
                 }
                 val opf = zip.getInputStream(opfEntry).use { parseOpf(it, opfPath) }
 
                 val tocMap = buildTocTitleMap(zip, opf)
-                val spineEntries = opf.spineEntries.ifEmpty { fallbackSpineFromZip(zip) }
+                val spineEntries = opf.spineEntries
+                if (spineEntries.none { (_, path) -> getZipEntryIgnoreCase(zip, path)?.isDirectory == false }) {
+                    return EpubBookStructure(fallbackTitle, "Unknown Author", "", null, emptyList())
+                }
                 // The first document the table of contents calls a chapter. Everything before it is
                 // front matter (cover, information, synopsis); everything after it that the contents
                 // do not list is a continuation of the chapter before it, because converters split
@@ -1256,8 +1388,344 @@ object EpubParser {
                         var row = Math.max(0, Math.min(2, Math.floor(y * 3 / height)));
                         return row * 3 + col;
                       };
+                      (function() {
+                        var MAX_NOTE_CHARS = 2400;
+                        function getAttr(el, name) {
+                          return (el && el.getAttribute) ? (el.getAttribute(name) || '') : '';
+                        }
+                        function getTypeTokens(el) {
+                          if (!el || el.nodeType !== 1) return [];
+                          var out = [];
+                          var epubType = getAttr(el, 'epub:type');
+                          if (!epubType && el.getAttributeNS) {
+                            try { epubType = el.getAttributeNS('http://www.idpf.org/2007/ops', 'type') || ''; } catch (e0) {}
+                          }
+                          var role = getAttr(el, 'role');
+                          var combined = (epubType + ' ' + role).toLowerCase().trim();
+                          if (combined) {
+                            var parts = combined.split(/\s+/);
+                            for (var i = 0; i < parts.length; i++) {
+                              if (parts[i]) out.push(parts[i]);
+                            }
+                          }
+                          return out;
+                        }
+                        function hasToken(tokens, list) {
+                          for (var i = 0; i < tokens.length; i++) {
+                            if (list.indexOf(tokens[i]) >= 0) return true;
+                          }
+                          return false;
+                        }
+                        function getClassTokens(el) {
+                          var cls = getAttr(el, 'class').toLowerCase().trim();
+                          return cls ? cls.split(/\s+/) : [];
+                        }
+                        function isInTocOrNav(el) {
+                          var cur = el;
+                          while (cur && cur.nodeType === 1) {
+                            var tag = (cur.tagName || '').toUpperCase();
+                            if (tag === 'NAV') return true;
+                            var toks = getTypeTokens(cur);
+                            if (hasToken(toks, ['toc', 'doc-toc', 'landmarks', 'page-list'])) return true;
+                            var cls = getClassTokens(cur);
+                            if (cls.indexOf('toc') >= 0 || cls.indexOf('table-of-contents') >= 0) return true;
+                            cur = cur.parentNode;
+                          }
+                          return false;
+                        }
+                        function isNoteContainerHint(el) {
+                          if (!el || el.nodeType !== 1) return false;
+                          var tag = (el.tagName || '').toUpperCase();
+                          if (tag === 'NAV') return false;
+                          var toks = getTypeTokens(el);
+                          if (hasToken(toks, ['footnote', 'endnote', 'rearnote', 'footnotes', 'endnotes', 'rearnotes', 'doc-footnote', 'doc-endnote', 'doc-endnotes', 'doc-rearnote'])) return true;
+                          var cls = getClassTokens(el);
+                          var noteCls = ['footnote', 'footnotes', 'endnote', 'endnotes', 'rearnote', 'rearnotes', 'footnotetext', 'endnotetext', 'fn', 'note-text', 'footnote-item', 'endnote-item'];
+                          for (var i = 0; i < cls.length; i++) {
+                            if (noteCls.indexOf(cls[i]) >= 0 || /^(?:fn|en|footnote|endnote|rearnote)(?:[_-]?\d+)?$/.test(cls[i])) return true;
+                          }
+                          var id = getAttr(el, 'id').toLowerCase();
+                          if (id && /^(?:fn|en|footnote|endnote|rearnote)[_-]?\d+[a-z0-9_-]*$/.test(id)) return true;
+                          if (tag === 'ASIDE' && (hasToken(toks, ['note']) || cls.indexOf('note') >= 0)) return true;
+                          return false;
+                        }
+                        function isSingleNoteBlockHint(el) {
+                          if (!el || el.nodeType !== 1) return false;
+                          var tag = (el.tagName || '').toUpperCase();
+                          if (tag === 'BODY' || tag === 'HTML' || tag === 'NAV') return false;
+                          var toks = getTypeTokens(el);
+                          if (hasToken(toks, ['footnote', 'endnote', 'rearnote', 'doc-footnote', 'doc-endnote', 'doc-rearnote'])) return true;
+                          var cls = getClassTokens(el);
+                          var itemCls = ['footnote', 'endnote', 'rearnote', 'footnotetext', 'endnotetext', 'fn', 'note-text', 'footnote-item', 'endnote-item'];
+                          for (var i = 0; i < cls.length; i++) {
+                            if (itemCls.indexOf(cls[i]) >= 0 || /^(?:fn|en|footnote|endnote|rearnote)[_-]?\d+$/.test(cls[i])) return true;
+                          }
+                          var id = getAttr(el, 'id').toLowerCase();
+                          if (id && /^(?:fn|en|footnote|endnote|rearnote)[_-]?\d+[a-z0-9_-]*$/.test(id)) return true;
+                          return false;
+                        }
+                        function findEnclosingBlock(el) {
+                          var cur = el;
+                          var inlineTags = { A: 1, SPAN: 1, SUP: 1, SUB: 1, EM: 1, STRONG: 1, I: 1, B: 1, SMALL: 1, FONT: 1, LABEL: 1, ABBR: 1, CITE: 1, Q: 1 };
+                          while (cur && cur.nodeType === 1) {
+                            var tag = (cur.tagName || '').toUpperCase();
+                            if (!inlineTags[tag]) return cur;
+                            cur = cur.parentNode;
+                          }
+                          return el;
+                        }
+                        function isInsideNoteBlock(el) {
+                          var block = findEnclosingBlock(el ? el.parentNode : null);
+                          var cur = block;
+                          while (cur && cur.nodeType === 1 && cur !== document.body) {
+                            if (isNoteContainerHint(cur)) return cur;
+                            cur = cur.parentNode;
+                          }
+                          return null;
+                        }
+                        function decodeSafe(str) {
+                          try { return decodeURIComponent(str); } catch (e) { return str; }
+                        }
+                        function findTargetById(id) {
+                          if (!id) return null;
+                          var el = document.getElementById ? document.getElementById(id) : null;
+                          if (el) return el;
+                          if (document.getElementsByName) {
+                            var byName = document.getElementsByName(id);
+                            if (byName && byName.length > 0) return byName[0];
+                          }
+                          return null;
+                        }
+                        function resolveNoteBlockForTarget(target) {
+                          if (!target || target.nodeType !== 1) return null;
+                          var cur = target;
+                          var blockTags = { ASIDE: 1, LI: 1, P: 1, DD: 1, DIV: 1, SECTION: 1, BLOCKQUOTE: 1, ARTICLE: 1, FOOTER: 1 };
+                          var inlineTags = { A: 1, SPAN: 1, SUP: 1, SUB: 1, EM: 1, STRONG: 1, I: 1, B: 1, SMALL: 1 };
+                          var tag = (cur.tagName || '').toUpperCase();
+                          if (inlineTags[tag]) {
+                            cur = findEnclosingBlock(cur.parentNode);
+                          }
+                          var candidate = cur;
+                          while (cur && cur.nodeType === 1 && cur !== document.body) {
+                            var cTag = (cur.tagName || '').toUpperCase();
+                            if (cTag === 'ASIDE' || cTag === 'LI' || cTag === 'DD' || cTag === 'P') {
+                              candidate = cur;
+                              break;
+                            }
+                            if (blockTags[cTag] && isSingleNoteBlockHint(cur)) {
+                              candidate = cur;
+                              break;
+                            }
+                            if (cTag === 'DIV' && cur.children && cur.children.length <= 4) {
+                              candidate = cur;
+                              break;
+                            }
+                            cur = cur.parentNode;
+                          }
+                          return candidate;
+                        }
+                        function isTargetCredibleNote(target, noteBlock, markerText) {
+                          if (!target || !noteBlock || noteBlock === document.body) return false;
+                          var p = noteBlock;
+                          while (p && p.nodeType === 1 && p !== document.body) {
+                            if (isNoteContainerHint(p)) return true;
+                            p = p.parentNode;
+                          }
+                          var txt = (noteBlock.textContent || '').trim();
+                          if (!txt || txt.length > 6000) return false;
+                          if (markerText) {
+                            var cleanMarker = markerText.replace(/[\[\]()]/g, '').trim();
+                            if (cleanMarker && txt.indexOf(cleanMarker) === 0) {
+                              var bTag = (noteBlock.tagName || '').toUpperCase();
+                              if (bTag === 'LI' || bTag === 'ASIDE' || bTag === 'DD' || (bTag === 'P' && txt.length < 1800)) {
+                                return true;
+                              }
+                            }
+                          }
+                          return false;
+                        }
+                        function isUnambiguousBacklinkElement(a) {
+                          if (!a || a.nodeType !== 1) return false;
+                          var toks = getTypeTokens(a);
+                          if (hasToken(toks, ['backlink', 'doc-backlink'])) return true;
+                          var cls = getClassTokens(a);
+                          for (var i = 0; i < cls.length; i++) {
+                            if (cls[i] === 'backlink' || cls[i] === 'footnote-back' || cls[i] === 'footnote-backref' || cls[i] === 'reversefootnote') return true;
+                          }
+                          var t = (a.textContent || '').replace(/[\ufe0e\ufe0f]/g, '').trim();
+                          if (/^(?:\u21a9|\u2191|\u2190|\^|\[?\u21a9\]?|back|return)$/i.test(t)) return true;
+                          return false;
+                        }
+                        function extractNoteDetails(noteBlock, fallbackTitle) {
+                          var isComplex = false;
+                          if (noteBlock && noteBlock.querySelector) {
+                            if (noteBlock.querySelector('table, svg, audio, video, math')) isComplex = true;
+                            var imgs = noteBlock.querySelectorAll('img');
+                            if (imgs && imgs.length > 0) isComplex = true;
+                          }
+                          var parts = [];
+                          var totalLen = 0;
+                          var truncated = false;
+                          function walk(node, isFirstBlock) {
+                            if (!node || truncated) return;
+                            if (node.nodeType === 3) {
+                              var raw = (node.textContent || '').replace(/\s+/g, ' ');
+                              if (raw) {
+                                parts.push(raw);
+                                totalLen += raw.length;
+                              }
+                              return;
+                            }
+                            if (node.nodeType !== 1) return;
+                            var tag = (node.tagName || '').toUpperCase();
+                            if (tag === 'SCRIPT' || tag === 'STYLE') return;
+                            if (tag === 'A' && isUnambiguousBacklinkElement(node)) return;
+                            if (tag === 'BR') {
+                              parts.push('\n');
+                              return;
+                            }
+                            var isBlock = (tag === 'P' || tag === 'DIV' || tag === 'LI' || tag === 'BLOCKQUOTE' || tag === 'PRE');
+                            if (isBlock && !isFirstBlock && parts.length > 0) {
+                              parts.push('\n\n');
+                            }
+                            var kids = node.childNodes || [];
+                            for (var i = 0; i < kids.length; i++) {
+                              walk(kids[i], false);
+                              if (totalLen > MAX_NOTE_CHARS + 200) {
+                                truncated = true;
+                                break;
+                              }
+                            }
+                          }
+                          walk(noteBlock, true);
+                          var joined = parts.join('').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+                          if (joined.length > MAX_NOTE_CHARS) {
+                            joined = joined.substring(0, MAX_NOTE_CHARS).replace(/\s+\S*$/, '').trim() + '\u2026';
+                            truncated = true;
+                          }
+                          var cleanLabel = (fallbackTitle || '').trim();
+                          if (!cleanLabel) cleanLabel = 'Footnote';
+                          else if (/^\d{1,4}$/.test(cleanLabel)) cleanLabel = 'Note ' + cleanLabel;
+                          else cleanLabel = 'Note ' + cleanLabel;
+                          return {
+                            label: cleanLabel,
+                            bodyText: joined,
+                            isTruncated: truncated,
+                            isComplex: isComplex || (joined.length === 0)
+                          };
+                        }
+                        function hasPlausibleNoteMarker(link) {
+                          var txt = (link.textContent || '').replace(/\s+/g, ' ').trim();
+                          if (!txt || txt.length > 12) return false;
+                          var markerShape = /^(?:\[?\d{1,4}\]?|\(\d{1,4}\)|[*†‡§¶#]+|[ivxlcdm]{1,5}\)?|[a-z]\))$/i.test(txt);
+                          var tag = (link.tagName || '').toUpperCase();
+                          var parent = link.parentNode && link.parentNode.nodeType === 1 ? link.parentNode : null;
+                          var pTag = parent ? (parent.tagName || '').toUpperCase() : '';
+                          var isSupTag = (tag === 'SUP' || pTag === 'SUP');
+                          var childSup = !!(link.querySelector && link.querySelector('sup'));
+                          if (isSupTag || childSup) return true;
+                          if (window.getComputedStyle) {
+                            try {
+                              var cs = window.getComputedStyle(link);
+                              if (cs && cs.verticalAlign === 'super') return true;
+                              if (parent) {
+                                var pcs = window.getComputedStyle(parent);
+                                var fs = parseFloat(cs.fontSize);
+                                var pfs = parseFloat(pcs.fontSize);
+                                if (isFinite(fs) && isFinite(pfs) && pfs > 0 && fs < pfs * 0.88) return true;
+                              }
+                            } catch (e1) {}
+                          }
+                          return markerShape && /^[\[(*†‡§¶#]/.test(txt);
+                        }
+                        window.lexiClassifyLocalLink = function(link, href, resolvedHref) {
+                          if (!link) return { kind: 'none' };
+                          var raw = (href || '').trim();
+                          if (!raw || raw.indexOf('javascript:') === 0) return { kind: 'none' };
+                          var resolved = (resolvedHref || raw).trim();
+                          var hashPos = raw.indexOf('#');
+                          var rawPath = hashPos >= 0 ? raw.substring(0, hashPos) : raw;
+                          var rawFrag = hashPos >= 0 ? decodeSafe(raw.substring(hashPos + 1).trim()) : '';
+                          var isSameDocHashOnly = raw.indexOf('#') === 0;
+                          if (!isSameDocHashOnly && window.location && window.location.href) {
+                            var baseNoHash = window.location.href.split('#')[0];
+                            var resNoHash = resolved.split('#')[0];
+                            if (baseNoHash && resNoHash && baseNoHash === resNoHash) isSameDocHashOnly = true;
+                          }
+                          var linkToks = getTypeTokens(link);
+                          var parentToks = link.parentNode ? getTypeTokens(link.parentNode) : [];
+                          var hasStrongNoteref = hasToken(linkToks, ['noteref', 'doc-noteref']) || hasToken(parentToks, ['noteref', 'doc-noteref']);
+                          var hasExplicitBacklink = hasToken(linkToks, ['backlink', 'doc-backlink']) || hasToken(parentToks, ['backlink', 'doc-backlink']);
+                          var enclosingNoteBlock = isInsideNoteBlock(link);
+                          if (!hasStrongNoteref && hasExplicitBacklink) {
+                            return { kind: 'noteBacklink', rawHref: resolved || raw, targetAnchor: rawFrag };
+                          }
+                          if (!hasStrongNoteref && enclosingNoteBlock) {
+                            var targetOut = isSameDocHashOnly && rawFrag ? findTargetById(rawFrag) : null;
+                            var targetOutInNote = targetOut ? isInsideNoteBlock(targetOut) : false;
+                            var aria = (getAttr(link, 'aria-label') + ' ' + getAttr(link, 'title')).toLowerCase();
+                            var credibleReturn = isUnambiguousBacklinkElement(link) || /\b(?:back|return)\b/.test(aria) ||
+                              (/^\s*\[?\d{1,4}\]?\s*$/.test(link.textContent || '') && !targetOutInNote);
+                            if (credibleReturn && !targetOutInNote) {
+                              return { kind: 'noteBacklink', rawHref: resolved || raw, targetAnchor: rawFrag };
+                            }
+                            return { kind: 'internal', rawHref: resolved || raw, targetAnchor: rawFrag };
+                          }
+                          if (isInTocOrNav(link)) {
+                            return { kind: 'internal', rawHref: resolved || raw, targetAnchor: rawFrag };
+                          }
+                          var linkText = (link.textContent || '').replace(/\s+/g, ' ').trim();
+                          var hasMarker = hasPlausibleNoteMarker(link);
+                          if (isSameDocHashOnly) {
+                            if (!rawFrag) return { kind: 'internal', rawHref: resolved || raw, targetAnchor: '' };
+                            var targetEl = findTargetById(rawFrag);
+                            var noteBlock = targetEl ? resolveNoteBlockForTarget(targetEl) : null;
+                            var credibleTarget = isTargetCredibleNote(targetEl, noteBlock, linkText);
+                            if ((hasStrongNoteref && noteBlock) || (hasMarker && credibleTarget)) {
+                              var details = extractNoteDetails(noteBlock, linkText);
+                              var originSpan = link.closest ? link.closest('.lexi-s') : null;
+                              var originSent = originSpan ? parseInt(originSpan.getAttribute('data-idx'), 10) : -1;
+                              return {
+                                kind: 'note',
+                                sameDocResolved: true,
+                                sameDocFound: true,
+                                label: details.label,
+                                bodyText: details.bodyText,
+                                isTruncated: details.isTruncated,
+                                isComplex: details.isComplex,
+                                rawHref: resolved || raw,
+                                targetAnchor: rawFrag,
+                                originAnchorId: getAttr(link, 'id') || (link.parentNode && getAttr(link.parentNode, 'id')) || '',
+                                originSentenceIndex: isNaN(originSent) ? -1 : originSent
+                              };
+                            }
+                            return { kind: 'internal', rawHref: resolved || raw, targetAnchor: rawFrag };
+                          }
+                          var fragNoteHint = /(?:^|[_-])(?:fn|en|note|footnote|endnote|rearnote)\d*/i.test(rawFrag);
+                          var pathNoteHint = /(?:footnote|endnote|rearnote|notes)/i.test(rawPath);
+                          if (hasStrongNoteref || (hasMarker && (fragNoteHint || pathNoteHint))) {
+                            var originSpan2 = link.closest ? link.closest('.lexi-s') : null;
+                            var originSent2 = originSpan2 ? parseInt(originSpan2.getAttribute('data-idx'), 10) : -1;
+                            return {
+                              kind: 'note',
+                              sameDocResolved: false,
+                              sameDocFound: false,
+                              label: (linkText && /^\d{1,4}$/.test(linkText)) ? ('Note ' + linkText) : (linkText ? ('Note ' + linkText) : 'Endnote'),
+                              bodyText: '',
+                              isTruncated: false,
+                              isComplex: false,
+                              rawHref: resolved || raw,
+                              targetAnchor: rawFrag,
+                              originAnchorId: getAttr(link, 'id') || (link.parentNode && getAttr(link.parentNode, 'id')) || '',
+                              originSentenceIndex: isNaN(originSent2) ? -1 : originSent2
+                            };
+                          }
+                          return { kind: 'internal', rawHref: resolved || raw, targetAnchor: rawFrag };
+                        };
+                      })();
                       document.addEventListener('click', function(ev) {
                         try {
+                          if (ev.target && ev.target.closest && ev.target.closest('#lexi-turn-stage, .lexi-clone')) return;
                           var selText = window.getSelection ? window.getSelection().toString().trim() : '';
                           if (selText.length > 0) return;
                           var link = ev.target && ev.target.closest ? ev.target.closest('a') : null;
@@ -1274,15 +1742,28 @@ object EpubParser {
                                 return;
                               }
                             }
-                            if (href.indexOf('#') === 0) {
-                              ev.preventDefault();
-                              ev.stopPropagation();
-                              if (href.length > 1) {
-                                window.lexiScrollToAnchor && window.lexiScrollToAnchor(href.substring(1));
-                              }
-                              return;
-                            }
                             if (href.length > 0 && href.indexOf('javascript:') !== 0) {
+                              var action = window.lexiClassifyLocalLink ? window.lexiClassifyLocalLink(link, href, resolvedHref) : null;
+                              if (action && action.kind === 'note' && window.LexiBridge && window.LexiBridge.onFootnoteLinkClicked) {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                window.LexiBridge.onFootnoteLinkClicked(JSON.stringify(action));
+                                return;
+                              }
+                              if (action && action.kind === 'noteBacklink' && window.LexiBridge && window.LexiBridge.onFootnoteBacklinkClicked) {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                window.LexiBridge.onFootnoteBacklinkClicked(action.rawHref || resolvedHref || href);
+                                return;
+                              }
+                              if (href.indexOf('#') === 0) {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                if (href.length > 1) {
+                                  window.lexiScrollToAnchor && window.lexiScrollToAnchor(href.substring(1));
+                                }
+                                return;
+                              }
                               ev.preventDefault();
                               ev.stopPropagation();
                               if (window.LexiBridge && window.LexiBridge.onInternalLinkClicked) {
@@ -1332,11 +1813,61 @@ var lexiEmitSelection = function() {
     var sel = selection ? selection.toString().trim() : '';
     if (sel.length > 0 && selection && selection.rangeCount > 0) {
       var range = selection.getRangeAt(0);
-      var rect = range.getBoundingClientRect ? range.getBoundingClientRect() : null;
-      if (!rect || (rect.width <= 0 && rect.height <= 0)) {
-        var rects = range.getClientRects ? range.getClientRects() : null;
-        if (rects && rects.length > 0) rect = rects[0];
-      }
+      var vv = window.visualViewport || null;
+      var vvLeft = (vv && isFinite(vv.offsetLeft)) ? vv.offsetLeft : 0;
+      var vvTop = (vv && isFinite(vv.offsetTop)) ? vv.offsetTop : 0;
+      var vw = Math.max(1, (vv && vv.width) || window.innerWidth || document.documentElement.clientWidth || 1);
+      var vh = Math.max(1, (vv && vv.height) || window.innerHeight || document.documentElement.clientHeight || 1);
+      var pickVisibleRect = function(r) {
+        var rawRects = r.getClientRects ? r.getClientRects() : null;
+        var vis = [];
+        if (rawRects && rawRects.length > 0) {
+          for (var ri = 0; ri < rawRects.length; ri++) {
+            var cr = rawRects[ri];
+            if (!cr || cr.width <= 0.5 || cr.height <= 0.5) continue;
+            var l = cr.left - vvLeft;
+            var t = cr.top - vvTop;
+            var rt = cr.right - vvLeft;
+            var bt = cr.bottom - vvTop;
+            if (rt <= 0 || l >= vw || bt <= 0 || t >= vh) continue;
+            vis.push({
+              left: Math.max(0, l),
+              top: Math.max(0, t),
+              right: Math.min(vw, rt),
+              bottom: Math.min(vh, bt),
+              height: Math.max(1, Math.min(vh, bt) - Math.max(0, t))
+            });
+          }
+        }
+        if (vis.length > 0) {
+          var first = vis[0];
+          var firstMidY = (first.top + first.bottom) / 2;
+          var lineTol = Math.max(6, first.height * 0.65);
+          var outL = first.left, outT = first.top, outR = first.right, outB = first.bottom;
+          for (var vi = 1; vi < vis.length; vi++) {
+            var c = vis[vi];
+            var cMidY = (c.top + c.bottom) / 2;
+            if (Math.abs(cMidY - firstMidY) <= lineTol && Math.abs(c.left - outL) < vw * 0.9 && c.left >= outL - 16) {
+              if (c.left < outL) outL = c.left;
+              if (c.top < outT) outT = c.top;
+              if (c.right > outR) outR = c.right;
+              if (c.bottom > outB) outB = c.bottom;
+            }
+          }
+          return { left: outL, top: outT, right: outR, bottom: outB, width: outR - outL, height: outB - outT };
+        }
+        var fb = r.getBoundingClientRect ? r.getBoundingClientRect() : null;
+        if (!fb || (fb.width <= 0 && fb.height <= 0)) return null;
+        return {
+          left: Math.max(0, Math.min(vw, fb.left - vvLeft)),
+          top: Math.max(0, Math.min(vh, fb.top - vvTop)),
+          right: Math.max(0, Math.min(vw, fb.right - vvLeft)),
+          bottom: Math.max(0, Math.min(vh, fb.bottom - vvTop)),
+          width: fb.width,
+          height: fb.height
+        };
+      };
+      var rect = pickVisibleRect(range);
       var tryFindSpan = function(n) {
         if (!n) return null;
         var el = n.nodeType === 1 ? n : n.parentElement;
@@ -1358,8 +1889,6 @@ var lexiEmitSelection = function() {
       window.__lexiLastSelectedSentIdx = sentIdx;
       window.__lexiLastSelectedSpan = span || null;
       lexiHadSelection = true;
-      var vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
-      var vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
       if (window.LexiBridge && window.LexiBridge.onTextSelectedWithRect) {
         var offsetStart = -1;
         var offsetEnd = -1;
@@ -1603,28 +2132,260 @@ document.addEventListener('selectionchange', function() {
         }
     }
 
+    sealed class ExportChapterLoadResult {
+        data class ReadableSentences(
+            val chapterIndex: Int,
+            val sentences: List<ReaderSentence>
+        ) : ExportChapterLoadResult()
+
+        data class ReadablePlainText(
+            val chapterIndex: Int,
+            val plainText: String
+        ) : ExportChapterLoadResult()
+
+        data class BlankNoSpeakableText(
+            val chapterIndex: Int,
+            val reason: String
+        ) : ExportChapterLoadResult()
+
+        data class Failed(
+            val chapterIndex: Int,
+            val stage: com.example.export.FailureStage,
+            val code: com.example.export.FailureCode,
+            val reason: String
+        ) : ExportChapterLoadResult()
+    }
+
+    /**
+     * Bounded single-open ZIP session for MP3 export (E1/E7).
+     * Opens the EPUB archive once per run and loads one chapter at a time so heap usage
+     * stays bounded regardless of book size (e.g., 1,000+ chapters).
+     * Never silently falls back to the chapter title or drops missing continuation fragments.
+     */
+    class ExportZipSession internal constructor(
+        private val zipFile: ZipFile,
+        private val backingFile: File,
+        private val deleteBackingOnClose: Boolean
+    ) : java.io.Closeable {
+
+        fun loadChapter(
+            chapter: EpubChapterSummary,
+            needSentences: Boolean
+        ): ExportChapterLoadResult {
+            val htmlResult = readChapterHtmlStrict(zipFile, chapter.href, chapter.continuationHrefs)
+            if (htmlResult is StrictHtmlResult.Error) {
+                return ExportChapterLoadResult.Failed(
+                    chapterIndex = chapter.index,
+                    stage = com.example.export.FailureStage.SOURCE_READ,
+                    code = htmlResult.code,
+                    reason = htmlResult.reason
+                )
+            }
+            val html = (htmlResult as StrictHtmlResult.Success).html
+            return try {
+                if (needSentences) {
+                    val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, html)
+                    val hasSpeakable = payload.sentences.any { s ->
+                        s.text.any { it.isLetterOrDigit() }
+                    }
+                    if (!hasSpeakable) {
+                        ExportChapterLoadResult.BlankNoSpeakableText(
+                            chapterIndex = chapter.index,
+                            reason = "No speakable text found in chapter '${chapter.title}'."
+                        )
+                    } else {
+                        ExportChapterLoadResult.ReadableSentences(
+                            chapterIndex = chapter.index,
+                            sentences = payload.sentences
+                        )
+                    }
+                } else {
+                    val bodyText = Jsoup.parse(html).body()?.text().orEmpty().trim()
+                    val hasSpeakable = bodyText.any { it.isLetterOrDigit() }
+                    if (!hasSpeakable) {
+                        ExportChapterLoadResult.BlankNoSpeakableText(
+                            chapterIndex = chapter.index,
+                            reason = "No speakable text found in chapter '${chapter.title}'."
+                        )
+                    } else {
+                        ExportChapterLoadResult.ReadablePlainText(
+                            chapterIndex = chapter.index,
+                            plainText = bodyText
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                ExportChapterLoadResult.Failed(
+                    chapterIndex = chapter.index,
+                    stage = com.example.export.FailureStage.SOURCE_READ,
+                    code = com.example.export.FailureCode.MALFORMED_HTML,
+                    reason = "Failed to parse chapter '${chapter.title}': ${e.message ?: "malformed HTML"}"
+                )
+            }
+        }
+
+        override fun close() {
+            runCatching { zipFile.close() }
+            if (deleteBackingOnClose) {
+                runCatching { backingFile.delete() }
+            }
+        }
+    }
+
+    sealed class OpenExportSessionResult {
+        data class Opened(val session: ExportZipSession) : OpenExportSessionResult()
+        data class Failed(
+            val code: com.example.export.FailureCode,
+            val reason: String
+        ) : OpenExportSessionResult()
+    }
+
+    private sealed class StrictHtmlResult {
+        data class Success(val html: String) : StrictHtmlResult()
+        data class Error(val code: com.example.export.FailureCode, val reason: String) : StrictHtmlResult()
+    }
+
+    private fun readChapterHtmlStrict(
+        zip: ZipFile,
+        chapterHref: String,
+        continuationHrefs: List<String>
+    ): StrictHtmlResult {
+        if (chapterHref.isBlank()) {
+            return StrictHtmlResult.Error(
+                com.example.export.FailureCode.CHAPTER_ENTRY_MISSING,
+                "Chapter has an empty source path."
+            )
+        }
+        val entry = getZipEntryIgnoreCase(zip, chapterHref)
+            ?: return StrictHtmlResult.Error(
+                com.example.export.FailureCode.CHAPTER_ENTRY_MISSING,
+                "Chapter file '$chapterHref' is missing from the EPUB."
+            )
+        val raw = runCatching {
+            zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        }.getOrElse { err ->
+            return StrictHtmlResult.Error(
+                com.example.export.FailureCode.MALFORMED_HTML,
+                "Could not read chapter '$chapterHref': ${err.message ?: "read error"}"
+            )
+        }
+        if (continuationHrefs.isEmpty()) return StrictHtmlResult.Success(raw)
+
+        val doc = runCatching {
+            Jsoup.parse(raw).also { it.outputSettings().prettyPrint(false) }
+        }.getOrElse { err ->
+            return StrictHtmlResult.Error(
+                com.example.export.FailureCode.MALFORMED_HTML,
+                "Could not parse chapter '$chapterHref': ${err.message ?: "invalid HTML"}"
+            )
+        }
+        val body = doc.body()
+            ?: return StrictHtmlResult.Error(
+                com.example.export.FailureCode.MALFORMED_HTML,
+                "Chapter '$chapterHref' has no HTML body."
+            )
+        val chapterDir = directoryOf(chapterHref)
+        val ownHeading = normalizeHeadingText(body.selectFirst("h1, h2, h3")?.text())
+
+        for ((offset, path) in continuationHrefs.withIndex()) {
+            if (normalizePath(path) == normalizePath(chapterHref)) continue
+            val contEntry = getZipEntryIgnoreCase(zip, path)
+                ?: return StrictHtmlResult.Error(
+                    com.example.export.FailureCode.MISSING_CONTINUATION_FRAGMENT,
+                    "Missing continuation fragment '$path' required by chapter '$chapterHref'."
+                )
+            val contRaw = runCatching {
+                zip.getInputStream(contEntry).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            }.getOrElse { err ->
+                return StrictHtmlResult.Error(
+                    com.example.export.FailureCode.MISSING_CONTINUATION_FRAGMENT,
+                    "Unreadable continuation fragment '$path': ${err.message ?: "read error"}"
+                )
+            }
+            val continuation = runCatching {
+                Jsoup.parse(contRaw).also { it.outputSettings().prettyPrint(false) }
+            }.getOrElse { err ->
+                return StrictHtmlResult.Error(
+                    com.example.export.FailureCode.MALFORMED_HTML,
+                    "Could not parse continuation fragment '$path': ${err.message ?: "invalid HTML"}"
+                )
+            }
+            val continuationBody = continuation.body() ?: continue
+            val continuationDir = directoryOf(path)
+
+            continuationBody.select("[src], [href], [poster]").forEach { element ->
+                listOf("src", "href", "poster").forEach { attribute ->
+                    if (element.hasAttr(attribute)) {
+                        rebaseResourcePath(element.attr(attribute), continuationDir, chapterDir)
+                            ?.let { element.attr(attribute, it) }
+                    }
+                }
+            }
+
+            val children = continuationBody.childNodes().toList()
+            val firstBlock = children.firstOrNull { node ->
+                node is Element && node.text().isNotBlank()
+            } as? Element
+            val dropHeading = firstBlock != null &&
+                firstBlock.tagName().lowercase(Locale.ROOT) in setOf("h1", "h2") &&
+                ownHeading.isNotEmpty() &&
+                normalizeHeadingText(firstBlock.text()) == ownHeading
+
+            var anchorAssigned = false
+            children.forEach { node ->
+                if (dropHeading && node === firstBlock) return@forEach
+                body.appendChild(node)
+                if (!anchorAssigned && node is Element && node.text().isNotBlank()) {
+                    if (!node.hasAttr("id")) node.attr("id", continuationAnchorId(offset + 1))
+                    anchorAssigned = true
+                }
+            }
+        }
+        return StrictHtmlResult.Success(doc.outerHtml())
+    }
+
+    fun openExportZipSession(
+        context: Context,
+        fileKey: String,
+        isDirectPath: Boolean
+    ): OpenExportSessionResult {
+        val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath)
+            ?: return OpenExportSessionResult.Failed(
+                com.example.export.FailureCode.SOURCE_FILE_MISSING,
+                "Original EPUB source could not be opened."
+            )
+        val deleteOnClose = !isDirectPath
+        return try {
+            val zip = ZipFile(localZipFile)
+            OpenExportSessionResult.Opened(ExportZipSession(zip, localZipFile, deleteOnClose))
+        } catch (e: Exception) {
+            if (deleteOnClose) runCatching { localZipFile.delete() }
+            OpenExportSessionResult.Failed(
+                com.example.export.FailureCode.SOURCE_FILE_MISSING,
+                "EPUB archive is unreadable or corrupted: ${e.message ?: "zip error"}"
+            )
+        }
+    }
+
     fun loadAllChapterSentencesForExport(
         context: Context,
         fileKey: String,
         isDirectPath: Boolean,
         chapters: List<EpubChapterSummary>
     ): Map<Int, List<ReaderSentence>> {
-        val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return emptyMap()
-        val shouldDelete = !isDirectPath
-        return try {
-            ZipFile(localZipFile).use { zip ->
-                val result = linkedMapOf<Int, List<ReaderSentence>>()
-                for (chapter in chapters) {
-                    val html = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
-                    val payload = buildWebChapterPayload(chapter.index, chapter.title, chapter.href, html)
-                    result[chapter.index] = payload.sentences
+        val sessionResult = openExportZipSession(context, fileKey, isDirectPath)
+        if (sessionResult !is OpenExportSessionResult.Opened) return emptyMap()
+        return sessionResult.session.use { session ->
+            val result = linkedMapOf<Int, List<ReaderSentence>>()
+            for (chapter in chapters) {
+                val loaded = session.loadChapter(chapter, needSentences = true)
+                if (loaded is ExportChapterLoadResult.ReadableSentences) {
+                    result[chapter.index] = loaded.sentences
+                } else if (loaded is ExportChapterLoadResult.BlankNoSpeakableText) {
+                    result[chapter.index] = emptyList()
                 }
-                result
             }
-        } catch (_: Exception) {
-            emptyMap()
-        } finally {
-            if (shouldDelete) localZipFile.delete()
+            result
         }
     }
 
@@ -1634,21 +2395,19 @@ document.addEventListener('selectionchange', function() {
         isDirectPath: Boolean,
         chapters: List<EpubChapterSummary>
     ): Map<Int, String> {
-        val localZipFile = resolveReadableZipFile(context, fileKey, isDirectPath) ?: return emptyMap()
-        val shouldDelete = !isDirectPath
-        return try {
-            ZipFile(localZipFile).use { zip ->
-                val result = linkedMapOf<Int, String>()
-                for (chapter in chapters) {
-                    val html = readChapterHtml(zip, chapter.href, chapter.continuationHrefs) ?: continue
-                    result[chapter.index] = Jsoup.parse(html).body().text()
+        val sessionResult = openExportZipSession(context, fileKey, isDirectPath)
+        if (sessionResult !is OpenExportSessionResult.Opened) return emptyMap()
+        return sessionResult.session.use { session ->
+            val result = linkedMapOf<Int, String>()
+            for (chapter in chapters) {
+                val loaded = session.loadChapter(chapter, needSentences = false)
+                if (loaded is ExportChapterLoadResult.ReadablePlainText) {
+                    result[chapter.index] = loaded.plainText
+                } else if (loaded is ExportChapterLoadResult.BlankNoSpeakableText) {
+                    result[chapter.index] = ""
                 }
-                result
             }
-        } catch (_: Exception) {
-            emptyMap()
-        } finally {
-            if (shouldDelete) localZipFile.delete()
+            result
         }
     }
 
@@ -1828,6 +2587,196 @@ document.addEventListener('selectionchange', function() {
         }.getOrNull()
     }
 
+    /**
+     * Bounded R5 cross-chapter footnote/endnote resolver.
+     * Enforces normalized archive paths and a strict uncompressed entry read cap (default 256 KiB)
+     * so oversized files return cleanly for explicit full-chapter navigation instead of blocking/OOM.
+     */
+    fun resolveCrossChapterNote(
+        context: Context,
+        fileKey: String,
+        isDirectPath: Boolean,
+        candidatePaths: List<String>,
+        rawHref: String,
+        anchorId: String?,
+        defaultLabel: String = "Note",
+        maxEntryBytes: Int = 256 * 1024
+    ): EpubNoteResolution {
+        val sanitizedCandidates = candidatePaths
+            .asSequence()
+            .map { it.trim() }
+            .filter { path ->
+                path.isNotBlank() &&
+                    !path.contains("://") &&
+                    !path.startsWith("javascript:", ignoreCase = true)
+            }
+            .map { normalizePath(it) }
+            .filter { it.isNotBlank() && !it.startsWith("..") }
+            .distinct()
+            .toList()
+        if (sanitizedCandidates.isEmpty()) {
+            return EpubNoteResolution(found = false, rawHref = rawHref, targetAnchor = anchorId)
+        }
+        val opened = openReadableZip(context, fileKey, isDirectPath)
+            ?: return EpubNoteResolution(found = false, rawHref = rawHref, targetAnchor = anchorId)
+        val (zip, tempFile) = opened
+        return try {
+            var matchedEntry: ZipEntry? = null
+            var matchedPath: String? = null
+            for (path in sanitizedCandidates) {
+                val entry = getZipEntryIgnoreCase(zip, path)
+                if (entry != null && !entry.isDirectory) {
+                    matchedEntry = entry
+                    matchedPath = path
+                    break
+                }
+            }
+            val entry = matchedEntry
+                ?: return EpubNoteResolution(found = false, rawHref = rawHref, targetAnchor = anchorId)
+            if (entry.size > maxEntryBytes.toLong()) {
+                return EpubNoteResolution(
+                    found = false,
+                    isComplexMediaOrLong = true,
+                    rawHref = rawHref,
+                    targetAnchor = anchorId,
+                    matchedChapterHref = matchedPath
+                )
+            }
+            val bytes = zip.getInputStream(entry).use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxEntryBytes) {
+                        return@use null
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: return EpubNoteResolution(
+                found = false,
+                isComplexMediaOrLong = true,
+                rawHref = rawHref,
+                targetAnchor = anchorId,
+                matchedChapterHref = matchedPath
+            )
+            extractNoteFromHtml(
+                html = String(bytes, StandardCharsets.UTF_8),
+                anchorId = anchorId,
+                rawHref = rawHref,
+                defaultLabel = defaultLabel,
+                matchedChapterHref = matchedPath
+            )
+        } catch (_: Exception) {
+            EpubNoteResolution(found = false, rawHref = rawHref, targetAnchor = anchorId)
+        } finally {
+            runCatching { zip.close() }
+            tempFile?.delete()
+        }
+    }
+
+    internal fun extractNoteFromHtml(
+        html: String,
+        anchorId: String?,
+        rawHref: String = "",
+        defaultLabel: String = "Note",
+        matchedChapterHref: String? = null,
+        maxTextChars: Int = 2400
+    ): EpubNoteResolution {
+        val doc = Jsoup.parse(html)
+        val target: Element = (if (!anchorId.isNullOrBlank()) {
+            doc.getElementsByAttributeValue("id", anchorId).firstOrNull()
+                ?: doc.getElementsByAttributeValue("name", anchorId).firstOrNull()
+        } else {
+            doc.body()?.selectFirst("[epub\\:type~=footnote|endnote|rearnote], [role=doc-footnote], [role=doc-endnote], aside, p, li")
+        }) ?: return EpubNoteResolution(found = false, rawHref = rawHref, targetAnchor = anchorId, matchedChapterHref = matchedChapterHref)
+
+        val inlineTags = setOf("a", "span", "sup", "sub", "em", "strong", "i", "b", "small", "font", "label")
+        val blockTags = setOf("aside", "li", "p", "dd", "div", "section", "blockquote", "article", "footer")
+        var cur: Element? = if (target.tagName().lowercase(Locale.ROOT) in inlineTags) target.parent() else target
+        var noteBlock: Element = target
+        while (cur != null && cur.tagName().lowercase(Locale.ROOT) != "body" && cur.tagName().lowercase(Locale.ROOT) != "html") {
+            val tag = cur.tagName().lowercase(Locale.ROOT)
+            if (tag in setOf("aside", "li", "dd", "p")) {
+                noteBlock = cur
+                break
+            }
+            val typeRole = (cur.attr("epub:type") + " " + cur.attr("role")).lowercase(Locale.ROOT)
+            val clsTokens = cur.classNames().map { it.lowercase(Locale.ROOT) }
+            val hasSingleHint = typeRole.contains("footnote") || typeRole.contains("endnote") || typeRole.contains("rearnote") ||
+                clsTokens.any { it in setOf("footnote", "endnote", "rearnote", "footnotetext", "endnotetext", "fn") }
+            if (tag in blockTags && hasSingleHint && cur.childrenSize() <= 6) {
+                noteBlock = cur
+                break
+            }
+            cur = cur.parent()
+        }
+
+        val hasComplexMedia = noteBlock.selectFirst("table, svg, img, audio, video, math") != null
+        val sb = StringBuilder()
+        var truncated = false
+        fun isBacklinkEl(el: Element): Boolean {
+            if (!el.tagName().equals("a", ignoreCase = true)) return false
+            val tr = (el.attr("epub:type") + " " + el.attr("role") + " " + el.className()).lowercase(Locale.ROOT)
+            if (tr.contains("backlink") || tr.contains("footnote-back") || tr.contains("reversefootnote")) return true
+            val txt = el.text().replace("\uFE0E", "").replace("\uFE0F", "").trim()
+            return Regex("^(?:↩|↑|←|\\^|\\[?↩\\]?|back|return)$", RegexOption.IGNORE_CASE).matches(txt)
+        }
+        fun walk(node: Node, first: Boolean) {
+            if (truncated) return
+            when (node) {
+                is TextNode -> {
+                    val clean = node.wholeText.replace(Regex("\\s+"), " ")
+                    if (clean.isNotEmpty()) sb.append(clean)
+                }
+                is Element -> {
+                    val tag = node.tagName().lowercase(Locale.ROOT)
+                    if (tag == "script" || tag == "style" || isBacklinkEl(node)) return
+                    if (tag == "br") {
+                        sb.append('\n')
+                        return
+                    }
+                    val isBlock = tag in setOf("p", "div", "li", "blockquote", "pre")
+                    if (isBlock && !first && sb.isNotEmpty()) sb.append("\n\n")
+                    for (child in node.childNodes()) {
+                        walk(child, false)
+                        if (sb.length > maxTextChars + 200) {
+                            truncated = true
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        walk(noteBlock, true)
+        var text = sb.toString()
+            .replace(Regex("[ \\t]+\\n"), "\n")
+            .replace(Regex("\\n[ \\t]+"), "\n")
+            .replace(Regex("[ \\t]{2,}"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+        if (text.length > maxTextChars) {
+            text = text.substring(0, maxTextChars).replace(Regex("\\s+\\S*$"), "").trim() + "…"
+            truncated = true
+        }
+        if (text.isBlank() && !hasComplexMedia) {
+            return EpubNoteResolution(found = false, rawHref = rawHref, targetAnchor = anchorId, matchedChapterHref = matchedChapterHref)
+        }
+        return EpubNoteResolution(
+            found = true,
+            label = defaultLabel.ifBlank { "Footnote" },
+            bodyText = text,
+            isTruncated = truncated,
+            isComplexMediaOrLong = hasComplexMedia || text.isBlank(),
+            rawHref = rawHref,
+            targetAnchor = anchorId,
+            matchedChapterHref = matchedChapterHref
+        )
+    }
+
     private fun emptyWebPayload(chapterIndex: Int, chapterTitle: String, chapterHref: String): WebChapterPayload {
         return WebChapterPayload(
             chapterIndex = chapterIndex,
@@ -1840,85 +2789,239 @@ document.addEventListener('selectionchange', function() {
         )
     }
 
-    private fun findOpfPath(zip: ZipFile): String? {
+    private sealed class PackageInspection {
+        data class Found(val opfPath: String, val opfEntry: ZipEntry) : PackageInspection()
+        data object Absent : PackageInspection()
+        data class Invalid(val reason: String) : PackageInspection()
+    }
+
+    private fun inspectPackageContainer(zip: ZipFile): PackageInspection {
         val containerEntry = getZipEntryIgnoreCase(zip, "META-INF/container.xml")
         if (containerEntry != null) {
-            zip.getInputStream(containerEntry).use { stream ->
-                val parser = Xml.newPullParser()
-                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                parser.setInput(stream, "UTF-8")
-                var event = parser.eventType
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name.equals("rootfile", ignoreCase = true)) {
-                        val fullPath = parser.getAttributeValue(null, "full-path")
-                        if (!fullPath.isNullOrBlank()) return fullPath
-                    }
-                    event = parser.next()
+            val rootfiles = mutableListOf<String>()
+            try {
+                zip.getInputStream(containerEntry).use { stream ->
+                    parsePackageXml(stream) { bytes ->
+                        val parsedRootfiles = mutableListOf<String>()
+                        val parser = Xml.newPullParser()
+                        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                        runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
+                        parser.setInput(bytes.inputStream(), "UTF-8")
+                        var depth = 0
+                        var rootCount = 0
+                        var rootName = ""
+                        var event = parser.eventType
+                        while (event != XmlPullParser.END_DOCUMENT) {
+                            when (event) {
+                                XmlPullParser.START_TAG -> {
+                                    val local = parser.name.substringAfter(':').lowercase(Locale.ROOT)
+                                    if (depth == 0) {
+                                        rootCount++
+                                        rootName = local
+                                    }
+                                    depth++
+                                    if (local == "rootfile") {
+                                        val fullPath = parser.getAttributeValue(null, "full-path")
+                                        if (!fullPath.isNullOrBlank()) {
+                                            parsedRootfiles += decodeHref(fullPath.trim())
+                                        }
+                                    }
+                                }
+                                XmlPullParser.END_TAG -> {
+                                    depth--
+                                }
+                            }
+                            event = parser.next()
+                        }
+                        check(rootCount == 1 && rootName == "container" && depth == 0) {
+                            "META-INF/container.xml does not have a valid closed container root element."
+                        }
+                        parsedRootfiles
+                    }.also { rootfiles.addAll(it) }
                 }
+            } catch (e: Exception) {
+                return PackageInspection.Invalid(
+                    "META-INF/container.xml is not well-formed XML: ${e.message ?: e.javaClass.simpleName}"
+                )
             }
+            val opfPath = rootfiles.firstOrNull()
+                ?: return PackageInspection.Invalid("META-INF/container.xml names no rootfile.")
+            val opfEntry = getZipEntryIgnoreCase(zip, opfPath)
+                ?: return PackageInspection.Invalid("The EPUB package document ($opfPath) named in container.xml is missing.")
+            return PackageInspection.Found(opfPath, opfEntry)
         }
+
         val entries = zip.entries()
         while (entries.hasMoreElements()) {
             val entry = entries.nextElement()
             if (!entry.isDirectory && entry.name.endsWith(".opf", ignoreCase = true)) {
-                return entry.name
+                return PackageInspection.Found(entry.name, entry)
             }
         }
-        return null
+        return PackageInspection.Absent
     }
 
-    private fun parseOpf(stream: InputStream, opfPath: String): OpfInfo {
+    private fun findOpfPath(zip: ZipFile): String? =
+        (inspectPackageContainer(zip) as? PackageInspection.Found)?.opfPath
+
+    private fun parseOpf(stream: InputStream, opfPath: String): OpfInfo =
+        parsePackageXml(stream) { bytes -> parseOpfOnce(bytes.inputStream(), opfPath) }
+
+    /**
+     * Narrow in-memory XML recovery for common publisher metadata mistakes.
+     * Never repair element structure, guess a spine, resolve external entities, or rewrite a ZIP.
+     */
+    private fun <T> parsePackageXml(stream: InputStream, parse: (ByteArray) -> T): T {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            check(output.size().toLong() + count <= 16L * 1024 * 1024) {
+                "EPUB package metadata exceeds the 16 MiB parsing limit."
+            }
+            output.write(buffer, 0, count)
+        }
+        val bytes = output.toByteArray()
+        return try {
+            parse(bytes)
+        } catch (first: Exception) {
+            val original = bytes.toString(Charsets.UTF_8)
+            val repaired = repairPackageXmlText(original)
+            if (repaired == original) throw first
+            try {
+                parse(repaired.toByteArray(Charsets.UTF_8))
+            } catch (_: Exception) {
+                throw first
+            }
+        }
+    }
+
+    internal fun repairPackageXmlText(xml: String): String {
+        // Leave declarations (and possible custom entity semantics) alone. Normal well-formed
+        // DOCTYPE documents already take the first parse path.
+        if (xml.contains("<!DOCTYPE", ignoreCase = true)) return xml
+        val named = mapOf(
+            "nbsp" to "160", "ndash" to "8211", "mdash" to "8212",
+            "lsquo" to "8216", "rsquo" to "8217", "ldquo" to "8220", "rdquo" to "8221",
+            "hellip" to "8230", "copy" to "169", "reg" to "174", "trade" to "8482"
+        )
+        val pattern = Regex("""(?s)<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|&(?:[A-Za-z][A-Za-z0-9._:-]*;|#[0-9]+;|#x[0-9a-fA-F]+;)?""")
+        return pattern.replace(xml.removePrefix("\uFEFF")) { token ->
+            val value = token.value
+            if (value == "&") "&amp;"
+            else if (value.startsWith("&")) {
+                val numeric = named[value.drop(1).dropLast(1)]
+                if (numeric != null) "&#$numeric;" else value
+            } else value
+        }
+    }
+
+    private fun parseOpfOnce(stream: InputStream, opfPath: String): OpfInfo {
         val opfDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
         parser.setInput(stream, "UTF-8")
 
-        var title = ""
+        data class TitleCandidate(val id: String, val text: String)
+        val titleCandidates = mutableListOf<TitleCandidate>()
+        val titleTypes = mutableMapOf<String, String>()
         var author = ""
         var language = ""
         var coverIdMeta = ""
         val manifest = linkedMapOf<String, ManifestItem>()
         val spineIds = mutableListOf<String>()
         var tocAttrId = ""
+        var depth = 0
+        var rootCount = 0
+        var rootTag = ""
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG) {
-                val tag = parser.name.substringAfter(':').lowercase(Locale.ROOT)
-                when (tag) {
-                    "title" -> if (title.isBlank()) title = readTextSafe(parser)
-                    "creator" -> if (author.isBlank()) author = readTextSafe(parser)
-                    "language" -> if (language.isBlank()) language = readTextSafe(parser)
-                    "meta" -> {
-                        val name = parser.getAttributeValue(null, "name")
-                        val content = parser.getAttributeValue(null, "content")
-                        if (name.equals("cover", ignoreCase = true) && !content.isNullOrBlank()) {
-                            coverIdMeta = content
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    val tag = parser.name.substringAfter(':').lowercase(Locale.ROOT)
+                    if (depth == 0) {
+                        rootCount++
+                        rootTag = tag
+                    }
+                    depth++
+                    when (tag) {
+                        "title" -> {
+                            val id = parser.getAttributeValue(null, "id").orEmpty().trim()
+                            val value = readTextSafe(parser, requireClosed = true)
+                            depth-- // readTextSafe consumes matching END_TAG
+                            if (value.isNotBlank()) {
+                                titleCandidates += TitleCandidate(id, value)
+                            }
+                        }
+                        "creator" -> {
+                            val value = readTextSafe(parser, requireClosed = true)
+                            depth--
+                            if (author.isBlank()) author = value
+                        }
+                        "language" -> {
+                            val value = readTextSafe(parser, requireClosed = true)
+                            depth--
+                            if (language.isBlank()) language = value
+                        }
+                        "meta" -> {
+                            val name = parser.getAttributeValue(null, "name")
+                            val content = parser.getAttributeValue(null, "content")
+                            if (name.equals("cover", ignoreCase = true) && !content.isNullOrBlank()) {
+                                coverIdMeta = content
+                            }
+                            val refines = parser.getAttributeValue(null, "refines")
+                                ?.trim()
+                                ?.removePrefix("#")
+                                .orEmpty()
+                            val prop = parser.getAttributeValue(null, "property")?.trim().orEmpty()
+                            if (refines.isNotBlank() && prop.equals("title-type", ignoreCase = true)) {
+                                val metaText = readTextSafe(parser, requireClosed = true).lowercase(Locale.ROOT)
+                                depth--
+                                if (metaText.isNotBlank()) {
+                                    titleTypes[refines] = metaText
+                                }
+                            }
+                        }
+                        "item" -> {
+                            val id = parser.getAttributeValue(null, "id").orEmpty()
+                            val href = parser.getAttributeValue(null, "href").orEmpty().trim()
+                            val mediaType = parser.getAttributeValue(null, "media-type").orEmpty()
+                            val props = parser.getAttributeValue(null, "properties").orEmpty()
+                            if (id.isNotBlank() && href.isNotBlank()) {
+                                manifest[id] = ManifestItem(id, href, mediaType, props)
+                            }
+                        }
+                        "spine" -> {
+                            tocAttrId = parser.getAttributeValue(null, "toc").orEmpty()
+                        }
+                        "itemref" -> {
+                            val linear = parser.getAttributeValue(null, "linear")
+                            val idref = parser.getAttributeValue(null, "idref").orEmpty()
+                            if (idref.isNotBlank() && !linear.equals("no", ignoreCase = true)) {
+                                spineIds.add(idref)
+                            }
                         }
                     }
-                    "item" -> {
-                        val id = parser.getAttributeValue(null, "id").orEmpty()
-                        val href = decodeHref(parser.getAttributeValue(null, "href").orEmpty())
-                        val mediaType = parser.getAttributeValue(null, "media-type").orEmpty()
-                        val props = parser.getAttributeValue(null, "properties").orEmpty()
-                        if (id.isNotBlank() && href.isNotBlank()) {
-                            manifest[id] = ManifestItem(id, href, mediaType, props)
-                        }
-                    }
-                    "spine" -> {
-                        tocAttrId = parser.getAttributeValue(null, "toc").orEmpty()
-                    }
-                    "itemref" -> {
-                        val linear = parser.getAttributeValue(null, "linear")
-                        val idref = parser.getAttributeValue(null, "idref").orEmpty()
-                        if (idref.isNotBlank() && !linear.equals("no", ignoreCase = true)) {
-                            spineIds.add(idref)
-                        }
-                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    depth--
                 }
             }
             event = parser.next()
         }
+        check(rootCount == 1 && rootTag == "package" && depth == 0) {
+            "EPUB package document has an invalid or unclosed root element."
+        }
+
+        val title = titleCandidates.firstOrNull { cand ->
+            cand.id.isNotBlank() && titleTypes[cand.id] == "main"
+        }?.text ?: titleCandidates.firstOrNull { cand ->
+            val titleType = if (cand.id.isNotBlank()) titleTypes[cand.id] else null
+            titleType == null || titleType !in setOf("subtitle", "collection", "edition", "short", "expanded")
+        }?.text ?: titleCandidates.firstOrNull()?.text.orEmpty()
 
         val coverHref = manifest.values.firstOrNull {
             it.properties.split(" ").any { p -> p.equals("cover-image", ignoreCase = true) }
@@ -2043,10 +3146,10 @@ document.addEventListener('selectionchange', function() {
                     val tocNav = doc.select("nav[epub\\:type=toc], nav[role=doc-toc], nav#toc").firstOrNull()
                         ?: doc.select("nav").firstOrNull()
                     tocNav?.select("a[href]")?.forEach { a ->
-                        val href = decodeHref(a.attr("href")).substringBefore('#')
+                        val rawHref = a.attr("href").trim()
                         val label = a.text().trim()
-                        if (href.isNotBlank() && label.isNotBlank()) {
-                            val resolved = normalizePath(resolvePath(navDir, href))
+                        if (rawHref.substringBefore('#').substringBefore('?').isNotBlank() && label.isNotBlank()) {
+                            val resolved = normalizePath(resolvePath(navDir, rawHref))
                             map.putIfAbsent(resolved, label)
                         }
                     }
@@ -2073,10 +3176,9 @@ document.addEventListener('selectionchange', function() {
                                         "navlabel" -> inNavLabel = true
                                         "text" -> if (inNavLabel) currentLabel = readTextSafe(parser)
                                         "content" -> {
-                                            val src = decodeHref(parser.getAttributeValue(null, "src").orEmpty())
-                                                .substringBefore('#')
-                                            if (src.isNotBlank() && currentLabel.isNotBlank()) {
-                                                val resolved = normalizePath(resolvePath(ncxDir, src))
+                                            val rawSrc = parser.getAttributeValue(null, "src").orEmpty().trim()
+                                            if (rawSrc.substringBefore('#').substringBefore('?').isNotBlank() && currentLabel.isNotBlank()) {
+                                                val resolved = normalizePath(resolvePath(ncxDir, rawSrc))
                                                 map.putIfAbsent(resolved, currentLabel.trim())
                                             }
                                         }
@@ -2118,13 +3220,14 @@ document.addEventListener('selectionchange', function() {
         context: Context,
         zip: ZipFile,
         coverEntryPath: String,
-        fileKey: String
+        fileKey: String,
+        overwriteIfPresent: Boolean = false
     ): String? {
         return runCatching {
             val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
             val hash = sha256(fileKey)
             val target = File(coversDir, "$hash.jpg")
-            if (target.exists() && target.length() > 0L) return target.absolutePath
+            if (!overwriteIfPresent && target.exists() && target.length() > 0L) return target.absolutePath
 
             val entry = getZipEntryIgnoreCase(zip, coverEntryPath) ?: return null
             val rawBytes = zip.getInputStream(entry).use { it.readBytes() }
@@ -2193,18 +3296,27 @@ document.addEventListener('selectionchange', function() {
     }
 
     private fun copyUriToTemp(context: Context, uri: Uri): File? {
-        return runCatching {
-            val temp = File.createTempFile("lexi_epub_", ".epub", context.cacheDir)
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(temp).use { output ->
+        if (com.example.export.StoragePreflight.preflightTempEpubStaging(context, uri) is com.example.export.PreflightVerdict.Insufficient) {
+            return null
+        }
+        var temp: File? = null
+        return try {
+            val file = File.createTempFile("lexi_epub_", ".epub", context.cacheDir)
+            temp = file
+            val opened = context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(file).use { output ->
                     input.copyTo(output, bufferSize = 32 * 1024)
                 }
-            } ?: run {
-                temp.delete()
-                return null
+                true
+            } ?: false
+            if (opened) file else {
+                file.delete()
+                null
             }
-            temp
-        }.getOrNull()
+        } catch (_: Throwable) {
+            runCatching { temp?.delete() }
+            null
+        }
     }
 
     private fun getZipEntryIgnoreCase(zip: ZipFile, targetPath: String): ZipEntry? {
@@ -2219,8 +3331,10 @@ document.addEventListener('selectionchange', function() {
     }
 
     private fun resolvePath(baseDir: String, relative: String): String {
-        val cleanRel = relative.substringBefore('#').trimStart('/')
-        if (relative.startsWith("/")) return normalizePath(cleanRel)
+        val rawPart = relative.substringBefore('#').substringBefore('?')
+        val decoded = decodeHref(rawPart)
+        val cleanRel = decoded.trimStart('/')
+        if (decoded.startsWith("/")) return normalizePath(cleanRel)
         return normalizePath("$baseDir$cleanRel")
     }
 
@@ -2240,10 +3354,10 @@ document.addEventListener('selectionchange', function() {
     fun normalizeZipPath(path: String): String = normalizePath(path)
 
     private fun decodeHref(raw: String): String {
-        return runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }.getOrDefault(raw)
+        return CanonicalMediaIdentity.percentDecode(raw)
     }
 
-    private fun readTextSafe(parser: XmlPullParser): String {
+    private fun readTextSafe(parser: XmlPullParser, requireClosed: Boolean = false): String {
         val sb = StringBuilder()
         var depth = 1
         while (depth > 0) {
@@ -2254,6 +3368,7 @@ document.addEventListener('selectionchange', function() {
                 XmlPullParser.END_DOCUMENT -> break
             }
         }
+        check(!requireClosed || depth == 0) { "Unclosed EPUB metadata element." }
         return sb.toString().trim()
     }
 

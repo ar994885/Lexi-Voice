@@ -16,17 +16,13 @@ import androidx.compose.ui.semantics.Role
 import com.example.data.prefs.AppUiDensity
 import com.example.ui.theme.LocalAppUiDensity
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,7 +74,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -100,12 +95,10 @@ import com.example.ui.LibraryViewModel
 import com.example.ui.ReaderViewModel
 import com.example.ui.components.InAppFloatingTtsPopup
 import com.example.ui.components.MiniPlayerBar
-import com.example.ui.components.SessionExportRecorder
 import com.example.ui.screens.AudiobooksScreen
 import com.example.ui.screens.BookScreen
 import com.example.ui.screens.FoldersAndPermissionsScreen
 import com.example.ui.screens.LibraryScreen
-import com.example.ui.screens.M4bBuilderScreen
 import com.example.ui.screens.M4bPlayerScreen
 import com.example.ui.screens.RecentExportsScreen
 import com.example.ui.screens.PasteAndSpeakScreen
@@ -124,6 +117,7 @@ object Routes {
     const val M4B_BUILDER = "m4b_builder"
     const val PASTE_SPEAK = "paste_speak"
     const val FOLDERS = "folders"
+    const val AUDIO_FOLDERS = "audio_folders"
     const val SETTINGS = "settings"
     const val STUDIO = "studio"
     const val RECENT_EXPORTS = "recent_exports"
@@ -224,6 +218,7 @@ private val BAR_HIDDEN_ROUTES = setOf(
 private val MINI_BAR_ROUTES = setOf(
     Routes.LIBRARY,
     Routes.AUDIOBOOKS,
+    Routes.AUDIO_FOLDERS,
     Routes.STUDIO,
     Routes.FOLDERS,
     Routes.SETTINGS,
@@ -237,7 +232,7 @@ private val MINI_BAR_ROUTES = setOf(
  */
 private fun selectedTabFor(route: String?): String? = when (route) {
     Routes.LIBRARY, Routes.FOLDERS -> Routes.LIBRARY
-    Routes.AUDIOBOOKS, Routes.PASTE_SPEAK -> Routes.AUDIOBOOKS
+    Routes.AUDIOBOOKS, Routes.AUDIO_FOLDERS, Routes.PASTE_SPEAK -> Routes.AUDIOBOOKS
     Routes.STUDIO, Routes.M4B_BUILDER, Routes.RECENT_EXPORTS -> Routes.STUDIO
     Routes.SETTINGS -> Routes.SETTINGS
     else -> null
@@ -245,6 +240,8 @@ private fun selectedTabFor(route: String?): String? = when (route) {
 
 class MainActivity : ComponentActivity() {
     private val deepLinkFlow = MutableStateFlow<OverlayDeepLinkRequest?>(null)
+    private val openRecentExportsFlow = MutableStateFlow(false)
+    private val openEpubUriFlow = MutableStateFlow<android.net.Uri?>(null)
     private var volumeKeyHandler: ((Int) -> Boolean)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -252,6 +249,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         TtsPlaybackService.sendAction(this, TtsPlaybackService.ACTION_INIT_ENGINES)
         handleOverlayIntent(intent)
+        handleViewEpubIntent(intent)
+        if (intent?.getBooleanExtra(com.example.export.AudioExportService.EXTRA_OPEN_RECENT_EXPORTS, false) == true) {
+            openRecentExportsFlow.value = true
+        }
 
         setContent {
             // The app's colour scheme: the phone's own dark mode unless the user chose one
@@ -273,6 +274,10 @@ class MainActivity : ComponentActivity() {
                 LexiVoiceAppRoot(
                     deepLinkFlow = deepLinkFlow,
                     onConsumeDeepLink = { deepLinkFlow.value = null },
+                    openRecentExportsFlow = openRecentExportsFlow,
+                    onConsumeOpenRecentExports = { openRecentExportsFlow.value = false },
+                    openEpubUriFlow = openEpubUriFlow,
+                    onConsumeOpenEpubUri = { openEpubUriFlow.value = null },
                     onRegisterVolumeKeyHandler = { handler -> volumeKeyHandler = handler }
                 )
             }
@@ -301,6 +306,21 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleOverlayIntent(intent)
+        handleViewEpubIntent(intent)
+        if (intent.getBooleanExtra(com.example.export.AudioExportService.EXTRA_OPEN_RECENT_EXPORTS, false)) {
+            openRecentExportsFlow.value = true
+        }
+    }
+
+    private fun handleViewEpubIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data
+        // Clear immediately so rotation never replays the import.
+        intent.action = null
+        intent.data = null
+        if (uri != null) {
+            openEpubUriFlow.value = uri
+        }
     }
 
     private fun handleOverlayIntent(intent: Intent?) {
@@ -322,6 +342,10 @@ class MainActivity : ComponentActivity() {
 private fun LexiVoiceAppRoot(
     deepLinkFlow: MutableStateFlow<OverlayDeepLinkRequest?>,
     onConsumeDeepLink: () -> Unit,
+    openRecentExportsFlow: MutableStateFlow<Boolean>,
+    onConsumeOpenRecentExports: () -> Unit,
+    openEpubUriFlow: MutableStateFlow<android.net.Uri?>,
+    onConsumeOpenEpubUri: () -> Unit,
     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit
 ) {
     val context = LocalContext.current
@@ -332,7 +356,17 @@ private fun LexiVoiceAppRoot(
     val audiobooksViewModel: AudiobooksViewModel = viewModel()
     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
     val pendingDeepLink by deepLinkFlow.collectAsStateWithLifecycle()
+    val pendingOpenRecent by openRecentExportsFlow.collectAsStateWithLifecycle()
     var forceReadAlongTrigger by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(pendingOpenRecent) {
+        if (pendingOpenRecent) {
+            onConsumeOpenRecentExports()
+            navController.navigate(Routes.RECENT_EXPORTS) {
+                launchSingleTop = true
+            }
+        }
+    }
 
     // Phase 1 keeps the old hamburger on every existing screen alive by pointing it at a
     // small sheet, because the drawer is gone and Quick Listen and Book folders have no
@@ -352,52 +386,48 @@ private fun LexiVoiceAppRoot(
     // Which Studio tile sent the user to the Book screen ("create" or "export-epub").
     // Cleared as soon as the Book screen acts on it, so rotation cannot replay it.
     var pendingBookAction by remember { mutableStateOf<String?>(null) }
-    // An .epub opened from a file manager or a share sheet arrives as a VIEW
-    // intent. Import it into the library and go straight into the reader.
-    LaunchedEffect(Unit) {
-        val intent = (context as? android.app.Activity)?.intent
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val uri = intent.data
-            // Clear it first so a rotation does not import the same file twice.
-            intent.action = null
-            intent.data = null
-            if (uri != null) {
-                libraryViewModel.importSingleEpub(uri) { bookId ->
-                    if (bookId > 0L) {
-                        navController.navigate("reader/$bookId")
+    val pendingOpenEpubUri by openEpubUriFlow.collectAsStateWithLifecycle()
+    // An .epub opened from a file manager or a share sheet (cold or warm) arrives as a VIEW
+    // intent. Import it with full content validation and open the reader only on success.
+    LaunchedEffect(pendingOpenEpubUri) {
+        val uri = pendingOpenEpubUri ?: return@LaunchedEffect
+        onConsumeOpenEpubUri()
+        libraryViewModel.importSingleEpub(
+            uri = uri,
+            onRejected = { reason ->
+                android.widget.Toast.makeText(
+                    context,
+                    reason,
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            },
+            onImported = { bookId ->
+                if (bookId > 0L) {
+                    navController.navigate(Routes.readerRoute(bookId)) {
+                        launchSingleTop = true
                     }
                 }
             }
-        }
+        )
     }
 
-    val notifLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { _ -> }
-
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
+    // Notification permission is requested from Settings → Storage & permissions
+    // instead of unconditionally on first launch.
 
     fun executeJump(
         source: UnifiedOverlaySource,
         bookId: Long,
         audiobookId: Long,
         chapterIndex: Int,
-        sentenceIndex: Int
+        sentenceIndex: Int,
+        forceReadAlong: Boolean = true
     ) {
         when (source) {
             UnifiedOverlaySource.AUDIOBOOK -> {
                 if (audiobookId > 0L) {
-                    forceReadAlongTrigger = System.currentTimeMillis()
+                    if (forceReadAlong) {
+                        forceReadAlongTrigger = System.currentTimeMillis()
+                    }
                     navController.navigate(Routes.m4bPlayerRoute(audiobookId)) {
                         launchSingleTop = true
                     }
@@ -502,9 +532,7 @@ private fun LexiVoiceAppRoot(
     // restyles its top bar, that callback opens the temporary More sheet.
     val openMoreAction: () -> Unit = { showMoreSheet = true }
 
-    // Records finished exports for S19. Mounted at the root rather than in a screen,
-    // because the export outlives whatever screen started it.
-    SessionExportRecorder()
+    // Export state recording runs once at process scope in LexiVoiceApplication.onCreate().
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -514,11 +542,15 @@ private fun LexiVoiceAppRoot(
             Column {
                 if (showMiniBar) {
                     MiniPlayerBar(
-                        onOpenAudiobook = { audiobookId ->
-                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
-                        },
-                        onOpenReader = { bookId ->
-                            navController.navigate(Routes.readerRoute(bookId))
+                        onOpen = { snapshot ->
+                            executeJump(
+                                source = snapshot.activeSource,
+                                bookId = snapshot.bookId,
+                                audiobookId = snapshot.audiobookId,
+                                chapterIndex = snapshot.chapterIndex,
+                                sentenceIndex = snapshot.sentenceIndex,
+                                forceReadAlong = false
+                            )
                         }
                     )
                 }
@@ -592,6 +624,11 @@ private fun LexiVoiceAppRoot(
                                 navController.navigate(Routes.bookRoute(bookId)) {
                                     launchSingleTop = true
                                 }
+                            },
+                            onOpenAudioFolders = {
+                                navController.navigate(Routes.AUDIO_FOLDERS) {
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -607,7 +644,6 @@ private fun LexiVoiceAppRoot(
                                     launchSingleTop = true
                                 }
                             },
-                            onBuildFromAudio = { navigateTopLevel(Routes.M4B_BUILDER) },
                             onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
                             onOpenRecentExports = {
                                 navController.navigate(Routes.RECENT_EXPORTS) {
@@ -616,6 +652,16 @@ private fun LexiVoiceAppRoot(
                             },
                             onOpenPlayer = { audiobookId ->
                                 navController.navigate(Routes.m4bPlayerRoute(audiobookId))
+                            },
+                            onOpenPronunciationRules = {
+                                navController.navigate(Routes.pronunciationRulesRoute()) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onExportEditedBook = { bookId ->
+                                navController.navigate(Routes.exportEpubRoute(bookId)) {
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -637,21 +683,10 @@ private fun LexiVoiceAppRoot(
                 }
 
                 composable(Routes.M4B_BUILDER) {
-                    M4bBuilderScreen(
-                        viewModel = audiobooksViewModel,
-                        // S14 walks back through its own steps first; once on step 1 the
-                        // back arrow leaves the flow. popBackStack returns false when the
-                        // builder was opened as the start of the stack, so fall back to
-                        // Studio rather than leaving the user on a dead arrow.
-                        onBack = {
-                            if (!navController.popBackStack()) {
-                                navigateTopLevel(Routes.STUDIO)
-                            }
-                        },
-                        onOpenPlayer = { audiobookId ->
-                            navController.navigate(Routes.m4bPlayerRoute(audiobookId))
-                        }
-                    )
+                    // Legacy route retired along with M4B creation; bounce gracefully to Studio.
+                    LaunchedEffect(Unit) {
+                        navigateTopLevel(Routes.STUDIO)
+                    }
                 }
 
                 composable(Routes.PASTE_SPEAK) {
@@ -669,6 +704,20 @@ private fun LexiVoiceAppRoot(
                     }
                 }
 
+                composable(Routes.AUDIO_FOLDERS) {
+                    BarPaddedDestination(innerPadding) {
+                        com.example.ui.screens.AudioFoldersScreen(
+                            viewModel = audiobooksViewModel,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTopLevel(Routes.AUDIOBOOKS)
+                                }
+                            },
+                            onNavigateToSettings = { navigateTopLevel(Routes.SETTINGS) }
+                        )
+                    }
+                }
+
                 composable(Routes.SETTINGS) {
                     BarPaddedDestination(innerPadding) {
                         SettingsScreen(
@@ -676,7 +725,10 @@ private fun LexiVoiceAppRoot(
                                 navController.navigate(Routes.pronunciationRulesRoute()) {
                                     launchSingleTop = true
                                 }
-                            }
+                            },
+                            onOpenBookFolders = { navigateTopLevel(Routes.FOLDERS) },
+                            onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
+                            onOpenStudio = { navigateTopLevel(Routes.STUDIO) }
                         )
                     }
                 }

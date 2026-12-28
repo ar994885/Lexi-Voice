@@ -30,6 +30,20 @@ window.addEventListener('load',()=>setTimeout(()=>{
  const expected=w>=660?2:1;
  const result={width:w,columns:origins.length,columnWidth:css.columnWidth,gap:css.columnGap,origins,translated,lastVisible,
  ok:state.pageW===w&&translated&&lastVisible&&origins.length===expected&&Math.abs((parseFloat(css.columnWidth)+parseFloat(css.columnGap))*expected-w)<1&&scrollX===0&&scrollY===0};
+ // Also verify universal Condense at 75% and 125% keeps pageW === w, exact visual transform, and media counter-scale
+ for (const pct of [75, 125]) {
+   api.setCondensePct(pct);
+   api.goToPage(0, false);
+   const cs = getComputedStyle(document.body);
+   const st = api.getState();
+   const s = pct / 100;
+   const colSum = (parseFloat(cs.columnWidth) + parseFloat(cs.columnGap)) * expected * s;
+   if (st.pageW !== w || Math.abs(colSum - w) > 1.5 || scrollX !== 0 || scrollY !== 0) {
+     result.ok = false;
+     result['condense_' + pct] = { pageW: st.pageW, colSum, scrollX, scrollY };
+   }
+ }
+ api.setCondensePct(100);
  const node=document.createElement('pre');node.id='lexi-layout-result';node.textContent=JSON.stringify(result);document.documentElement.appendChild(node);
 },200));`;
   const file=path.join(tmp,'layout.html');

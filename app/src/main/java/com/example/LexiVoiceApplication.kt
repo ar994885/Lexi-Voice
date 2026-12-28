@@ -72,13 +72,40 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
     @Volatile
     var editedBookExportJob: Job? = null
 
+    /**
+     * App-scoped state machine for the single in-process edited EPUB export and its
+     * post-write validation lifecycle.
+     */
+    val editedBookExportCoordinator: com.example.export.EditedBookExportCoordinator by lazy {
+        com.example.export.EditedBookExportCoordinator(appScope)
+    }
+
+    /**
+     * Single process-lifetime observer for active and terminal export states across
+     * MP3 audio export and edited EPUB export.
+     */
+    val sessionExportObserver: com.example.export.SessionExportObserver by lazy {
+        com.example.export.SessionExportObserver(
+            scope = appScope,
+            audioStateFlow = com.example.export.ExportStateHolder.state,
+            epubStateFlow = editedBookExportCoordinator.state
+        )
+    }
+
     val database: LexiDatabase by lazy { LexiDatabase.getInstance(this) }
     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }
+    val mediaIdentityCoordinator: com.example.data.repo.MediaIdentityCoordinator by lazy {
+        com.example.data.repo.MediaIdentityCoordinator(database)
+    }
     val libraryRepository: LibraryRepository by lazy {
         LibraryRepository(
             context = this,
             bookDao = database.bookDao(),
-            folderDao = database.folderDao()
+            folderDao = database.folderDao(),
+            identityCoordinator = mediaIdentityCoordinator,
+            mediaAliasDao = database.mediaAliasDao(),
+            folderScopeDao = database.folderScopeDao(),
+            uriGrantDao = database.uriGrantDao()
         )
     }
     val audiobookRepository: AudiobookRepository by lazy {
@@ -87,7 +114,10 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
             audiobookDao = database.audiobookDao(),
             folderDao = database.folderDao(),
             preferencesRepository = preferencesRepository,
-            libraryRepository = libraryRepository
+            libraryRepository = libraryRepository,
+            identityCoordinator = mediaIdentityCoordinator,
+            folderScopeDao = database.folderScopeDao(),
+            uriGrantDao = database.uriGrantDao()
         )
     }
     val backupSyncRepository: BackupSyncRepository by lazy {
@@ -160,7 +190,37 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         createNotificationChannels()
         FloatingOverlayController.attachPreferences(preferencesRepository)
         runCatching {
+            val store = com.example.export.ExportRunStore.getInstance(this)
+            val reconciled = store.reconcileInterruptedRunsOnStartup()
+            val pendingIds = store.journalEntries.value.map { it.txId }.toSet()
+            com.example.export.SessionExportHistory.hydrateFromLedgers(reconciled)
+            if (pendingIds.isNotEmpty()) appScope.launch {
+                val recovered = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    store.reconcileStartupTransactions(com.example.export.AndroidSafFolderGateway(this@LexiVoiceApplication), pendingIds)
+                }
+                recovered.filterNot { it.isActive }.forEach {
+                    com.example.export.SessionExportHistory.attachRunLedger(it.runId, it)
+                }
+            }
+        }
+        sessionExportObserver.start()
+        runCatching {
             FolderSyncWorker.schedulePeriodic(this)
+        }
+        // Post-open idempotent B1–B3 backfill (mirrors DataStore export folders into
+        // folder_scopes + uri_grants and backfills provable canonical keys/aliases).
+        appScope.launch {
+            runCatching {
+                val report = mediaIdentityCoordinator.runPostOpenBackfill(preferencesRepository)
+                Log.i(
+                    TAG,
+                    "media identity backfill: books=${report.booksBackfilled}, " +
+                        "audiobooks=${report.audiobooksBackfilled}, " +
+                        "scopes=${report.folderScopesBackfilled}, " +
+                        "exports=${report.exportFoldersMirrored}, " +
+                        "aliases=${report.aliasesBackfilled}"
+                )
+            }.onFailure { Log.w(TAG, "media identity backfill failed", it) }
         }
         // One-time, and only once: chapters are now one entry per real chapter instead of one per
         // spine document, so every stored chapter index — reading position, bookmarks, cast
@@ -204,7 +264,7 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
                 getString(R.string.notification_channel_export),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Real-time dual progress notifications for MP3 and M4B audiobook export"
+                description = "Real-time progress notifications for MP3 audiobook export"
                 setShowBadge(false)
             }
 

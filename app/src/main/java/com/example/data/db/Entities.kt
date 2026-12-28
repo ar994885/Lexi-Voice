@@ -27,7 +27,9 @@ data class WatchedFolderEntity(
         Index(value = ["addedAt"]),
         Index(value = ["shelfId"]),
         Index(value = ["isHidden"]),
-        Index(value = ["isFinished"])
+        Index(value = ["isFinished"]),
+        Index(value = ["canonicalFileKey"]),
+        Index(value = ["canonicalFolderKey"])
     ]
 )
 data class BookEntity(
@@ -59,7 +61,18 @@ data class BookEntity(
     val progressPercent: Float = 0f,
     val shelfId: Long = 0L,
     val isHidden: Boolean = false,
-    val isFinished: Boolean = false
+    val isFinished: Boolean = false,
+    val canonicalFileKey: String? = null,
+    val canonicalFolderKey: String? = null,
+    @ColumnInfo(defaultValue = "'LEGACY_UNKNOWN'")
+    val provenance: String = "LEGACY_UNKNOWN",
+    @ColumnInfo(defaultValue = "0")
+    val isIntentionalDuplicate: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val isAliasHidden: Boolean = false,
+    val aliasOfId: Long? = null,
+    @ColumnInfo(defaultValue = "'AVAILABLE'")
+    val availabilityState: String = "AVAILABLE"
 )
 
 @Entity(
@@ -67,7 +80,9 @@ data class BookEntity(
     indices = [
         Index(value = ["fileUri"], unique = true),
         Index(value = ["lastPlayedAt"]),
-        Index(value = ["addedAt"])
+        Index(value = ["addedAt"]),
+        Index(value = ["canonicalFileKey"]),
+        Index(value = ["canonicalFolderKey"])
     ]
 )
 data class AudiobookEntity(
@@ -102,7 +117,21 @@ data class AudiobookEntity(
     val isFinished: Boolean = false,
     val lastPositionMs: Long = 0L,
     val lastPlayedAt: Long = 0L,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    val canonicalFileKey: String? = null,
+    val canonicalFolderKey: String? = null,
+    @ColumnInfo(defaultValue = "'LEGACY_UNKNOWN'")
+    val provenance: String = "LEGACY_UNKNOWN",
+    @ColumnInfo(defaultValue = "'UNSET'")
+    val epubLinkState: String = "UNSET",
+    val foreignSourceEpubHint: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val isIntentionalDuplicate: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val isAliasHidden: Boolean = false,
+    val aliasOfId: Long? = null,
+    @ColumnInfo(defaultValue = "'AVAILABLE'")
+    val availabilityState: String = "AVAILABLE"
 )
 
 @Entity(
@@ -238,4 +267,67 @@ data class ChapterSpeakerScriptEntity(
     /** JSON array of {"i": sentenceIndex, "s": canonicalSpeakerName, "c": deliveryCue}. */
     val assignmentsJson: String,
     val analyzedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Route-level alias pointing one discovered raw URI/path back to its canonical library row.
+ */
+@Entity(
+    tableName = "media_aliases",
+    indices = [
+        Index(value = ["mediaType", "rawUri"], unique = true),
+        Index(value = ["mediaType", "canonicalKey"]),
+        Index(value = ["targetEntityId"])
+    ]
+)
+data class MediaAliasEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val mediaType: String,
+    val targetEntityId: Long,
+    val canonicalKey: String?,
+    val rawUri: String,
+    val routeType: String,
+    val isDirectPath: Boolean,
+    val isReadable: Boolean = true,
+    val lastSeenAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Independent folder scope membership (EPUB watch, Audio watch, Audio export, Audio excluded).
+ * Physical folder identity is tracked via [canonicalFolderKey] without coupling media scopes.
+ */
+@Entity(
+    tableName = "folder_scopes",
+    indices = [
+        Index(value = ["scope", "rawUriOrPath"], unique = true),
+        Index(value = ["scope", "canonicalFolderKey"])
+    ]
+)
+data class FolderScopeEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val canonicalFolderKey: String?,
+    val rawUriOrPath: String,
+    val scope: String,
+    val displayName: String,
+    val isDirectPath: Boolean,
+    val addedAt: Long = System.currentTimeMillis(),
+    val lastSyncedAt: Long = 0L,
+    val cachedItemCount: Int = 0,
+    val provenance: String
+)
+
+/**
+ * Ownership tracking for persistable SAF URI grants so removing one scope never revokes a grant
+ * still needed by another scope, book, audiobook, or export destination.
+ */
+@Entity(
+    tableName = "uri_grants",
+    primaryKeys = ["treeOrDocUri", "ownerType", "ownerId"]
+)
+data class UriGrantEntity(
+    val treeOrDocUri: String,
+    val ownerType: String,
+    val ownerId: String
 )

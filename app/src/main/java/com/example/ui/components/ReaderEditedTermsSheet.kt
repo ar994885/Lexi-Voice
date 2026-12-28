@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.db.PronunciationRuleEntity
 import com.example.epub.ReaderParagraphEditAnchor
 import com.example.epub.ReaderParagraphEdits
+import kotlinx.coroutines.launch
 
 /** Captured at the moment the user taps Edit, not reconstructed after the selection disappears. */
 data class ReaderTermSelection(
@@ -268,4 +269,68 @@ private fun ReaderEditDialog(draft: ReaderEditDraft,onDismiss:()->Unit,onSave:(R
         confirmButton={TextButton(enabled=canSave,onClick={onSave(draft.copy(original=if(scope==ReaderParagraphEdits.RANGE_SCOPE)draft.anchor?.originalParagraph ?: original else original,replacement=replacement,scope=scope,
             matchCase=matchCase,anchor=if(scope=="BOOK")null else draft.anchor,wholeWordOnly=wholeWordOnly))},modifier=Modifier.testTag("edited_term_save")){Text("Save")}},
         dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+}
+
+/**
+ * Shared standalone host for managing one book's Edited terms from Studio or Book Details
+ * without launching the Reader, mutating ReaderViewModel, or interrupting active TTS.
+ */
+@Composable
+fun BookEditedTermsManagerSheet(
+    bookId: Long,
+    onExportCopy: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val app = remember(context) { context.applicationContext as com.example.LexiVoiceApplication }
+    val terms by remember(bookId) { app.pronunciationRepository.observeTermRulesForBook(bookId) }
+        .collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+
+    ReaderEditedTermsSheet(
+        terms = terms,
+        prefillText = "",
+        selection = null,
+        paragraphSelection = null,
+        onSave = { edit ->
+            scope.launch {
+                val saved = app.pronunciationRepository.saveEditedTermForBook(
+                    bookId = bookId,
+                    id = edit.id,
+                    original = edit.original,
+                    replacement = edit.replacement,
+                    termScope = edit.scope,
+                    matchCase = edit.matchCase,
+                    sentenceIndex = edit.anchor?.sentenceIndex ?: 0,
+                    startOffset = edit.anchor?.startOffset ?: 0,
+                    endOffset = edit.anchor?.endOffset ?: 0,
+                    chapterKey = edit.anchor?.chapterKey.orEmpty(),
+                    occurrenceIndex = edit.anchor?.occurrenceIndex ?: 0,
+                    enabled = edit.enabled,
+                    wholeWordOnly = edit.wholeWordOnly,
+                    allowNewLocationAnchor = false
+                )
+                if (saved) app.backupSyncRepository.scheduleAutoMirror()
+            }
+        },
+        onDelete = { id ->
+            scope.launch {
+                if (app.pronunciationRepository.deleteEditedTermForBook(bookId, id)) {
+                    app.backupSyncRepository.scheduleAutoMirror()
+                }
+            }
+        },
+        onEnabled = { id, enabled ->
+            scope.launch {
+                if (app.pronunciationRepository.setEditedTermEnabledForBook(bookId, id, enabled)) {
+                    app.backupSyncRepository.scheduleAutoMirror()
+                }
+            }
+        },
+        onExportCopy = {
+            onDismiss()
+            onExportCopy(bookId)
+        },
+        onDismiss = onDismiss
+    )
 }

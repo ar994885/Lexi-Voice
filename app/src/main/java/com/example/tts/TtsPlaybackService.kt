@@ -3,10 +3,12 @@ package com.example.tts
 import android.os.SystemClock
 import android.view.KeyEvent
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -194,6 +196,19 @@ class TtsPlaybackService : Service() {
     private var pendingSpeakAfterInit: Boolean = false
     private var pendingTestSpeakText: String? = null
 
+    // ---- F10-E: idempotent teardown guard + detached final progress flush ----
+    @Volatile private var isTearingDown: Boolean = false
+    @Volatile private var stoppedCleanly: Boolean = false
+    private val progressFlushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // ---- F10-F: guarded, downsampled active-book notification cover art ----
+    @Volatile private var showBookCoverInNotification: Boolean = true
+    private var cachedCoverBookId: Long = -1L
+    private var cachedCoverPath: String = ""
+    private var cachedCoverBitmap: Bitmap? = null
+    private var coverLoadAttemptedBookId: Long = -1L
+    private var coverLoadJob: Job? = null
+
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
@@ -235,7 +250,7 @@ class TtsPlaybackService : Service() {
                 override fun onSkipToPrevious() = previousSentence()
                 override fun onStop() {
                     Log.i(MediaSessionArbiter.LOG_TAG, "tts: onStop from a key")
-                    stopPlaybackAndService()
+                    teardownPlaybackAndService("session_onStop")
                 }
 
                 /**
@@ -290,7 +305,9 @@ class TtsPlaybackService : Service() {
         // which is what "safely ignore" means here.
 
         serviceScope.launch {
-            val prefs = (application as LexiVoiceApplication).preferencesRepository.ttsSettings.first()
+            val prefsRepo = (application as LexiVoiceApplication).preferencesRepository
+            showBookCoverInNotification = prefsRepo.showBookCoverInTtsNotification.first()
+            val prefs = prefsRepo.ttsSettings.first()
             TtsStateHolder.updateState {
                 it.copy(
                     speechRate = prefs.speechRate,
@@ -305,7 +322,22 @@ class TtsPlaybackService : Service() {
                 )
             }
             disabledEngines = prefs.disabledEngines
-            initTts(prefs.enginePackage.ifBlank { null })
+            if (!isTearingDown) {
+                initTts(prefs.enginePackage.ifBlank { null })
+            }
+        }
+        serviceScope.launch {
+            val prefsRepo = (application as LexiVoiceApplication).preferencesRepository
+            prefsRepo.showBookCoverInTtsNotification.collect { enabled ->
+                val changed = showBookCoverInNotification != enabled
+                showBookCoverInNotification = enabled
+                if (!enabled) {
+                    clearCoverArtCache()
+                }
+                if (changed && !isTearingDown && TtsStateHolder.state.value.isActive) {
+                    updateMediaSessionAndNotification()
+                }
+            }
         }
     }
 
@@ -343,14 +375,20 @@ class TtsPlaybackService : Service() {
 
         when (intent?.action) {
             ACTION_INIT_ENGINES -> {
-                if (tts == null) initTts(TtsStateHolder.state.value.selectedEnginePackage.ifBlank { null })
+                if (!isTearingDown && tts == null) {
+                    initTts(TtsStateHolder.state.value.selectedEnginePackage.ifBlank { null })
+                }
             }
             ACTION_PLAY_BOOK -> {
+                isTearingDown = false
+                stoppedCleanly = false
                 val sentenceIdx = intent.getIntExtra(EXTRA_SENTENCE_INDEX, 0)
                 startForegroundWithNotification()
                 playFromSentence(sentenceIdx, TtsSourceType.BOOK)
             }
             ACTION_PLAY_SCRATCHPAD -> {
+                isTearingDown = false
+                stoppedCleanly = false
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "Paste & Speak"
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 val sentenceIdx = intent.getIntExtra(EXTRA_SENTENCE_INDEX, 0)
@@ -368,39 +406,102 @@ class TtsPlaybackService : Service() {
                         sentences = parsed.sentences
                     )
                 )
+                clearCoverArtCache()
                 startForegroundWithNotification()
                 playFromSentence(sentenceIdx, TtsSourceType.SCRATCHPAD)
             }
             ACTION_TOGGLE_PLAY_PAUSE -> {
+                val st = TtsStateHolder.state.value
+                if (!TtsTeardownPolicy.canHandleTransportAction(st.isActive, st.isPlaying, isTearingDown, stoppedCleanly)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startForegroundWithNotification()
-                if (TtsStateHolder.state.value.isPlaying) pausePlayback() else resumePlayback()
-                if (!TtsStateHolder.state.value.isActive) stopForeground(STOP_FOREGROUND_REMOVE)
+                if (st.isPlaying) pausePlayback() else resumePlayback()
+                if (!TtsStateHolder.state.value.isActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                }
             }
-            ACTION_PAUSE -> pausePlayback()
+            ACTION_PAUSE -> {
+                if (TtsStateHolder.state.value.isPlaying) pausePlayback()
+            }
             ACTION_RESUME -> {
+                val st = TtsStateHolder.state.value
+                if (!TtsTeardownPolicy.canHandleTransportAction(st.isActive, st.isPlaying, isTearingDown, stoppedCleanly)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startForegroundWithNotification()
                 resumePlayback()
-                if (!TtsStateHolder.state.value.isActive) stopForeground(STOP_FOREGROUND_REMOVE)
+                if (!TtsStateHolder.state.value.isActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                }
             }
             ACTION_NEXT_SENTENCE -> {
+                val st = TtsStateHolder.state.value
+                if (!TtsTeardownPolicy.canHandleTransportAction(st.isActive, st.isPlaying, isTearingDown, stoppedCleanly)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startForegroundWithNotification()
                 nextSentence()
-                if (!TtsStateHolder.state.value.isActive) stopForeground(STOP_FOREGROUND_REMOVE)
+                if (!TtsStateHolder.state.value.isActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                }
             }
             ACTION_PREV_SENTENCE -> {
+                val st = TtsStateHolder.state.value
+                if (!TtsTeardownPolicy.canHandleTransportAction(st.isActive, st.isPlaying, isTearingDown, stoppedCleanly)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startForegroundWithNotification()
                 previousSentence()
-                if (!TtsStateHolder.state.value.isActive) stopForeground(STOP_FOREGROUND_REMOVE)
+                if (!TtsStateHolder.state.value.isActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                }
             }
             ACTION_NEXT_CHAPTER -> {
+                val st = TtsStateHolder.state.value
+                if (!TtsTeardownPolicy.canHandleTransportAction(st.isActive, st.isPlaying, isTearingDown, stoppedCleanly)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startForegroundWithNotification()
                 jumpChapter(delta = 1)
-                if (!TtsStateHolder.state.value.isActive) stopForeground(STOP_FOREGROUND_REMOVE)
+                if (!TtsStateHolder.state.value.isActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                }
             }
             ACTION_PREV_CHAPTER -> {
+                val st = TtsStateHolder.state.value
+                if (!TtsTeardownPolicy.canHandleTransportAction(st.isActive, st.isPlaying, isTearingDown, stoppedCleanly)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startForegroundWithNotification()
                 jumpChapter(delta = -1)
-                if (!TtsStateHolder.state.value.isActive) stopForeground(STOP_FOREGROUND_REMOVE)
+                if (!TtsStateHolder.state.value.isActive) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelTtsNotification()
+                }
             }
             ACTION_SET_RATE -> {
                 val rate = intent.getFloatExtra(EXTRA_FLOAT, 1.0f).coerceIn(0.5f, 3.0f)
@@ -452,8 +553,63 @@ class TtsPlaybackService : Service() {
                     val prefs = (application as LexiVoiceApplication)
                         .preferencesRepository.ttsSettings.first()
                     disabledEngines = prefs.disabledEngines
-                    TtsStateHolder.updateState { it.copy(disabledEngines = prefs.disabledEngines) }
-                    initTts(TtsStateHolder.state.value.selectedEnginePackage.ifBlank { null })
+                    val currentEngine = tts
+                    val currentState = TtsStateHolder.state.value
+                    val resolvedDefaultPkg = if (currentEngine != null) {
+                        runCatching { currentEngine.defaultEngine.orEmpty() }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                    val needsReinit = shouldReinitTtsOnEngineListReload(
+                        hasInitializedEngine = currentEngine != null,
+                        isEngineReady = currentState.isEngineReady,
+                        selectedEnginePackage = currentState.selectedEnginePackage,
+                        activeEnginePackage = activeEnginePackage,
+                        resolvedDefaultEnginePackage = resolvedDefaultPkg,
+                        disabledEngines = prefs.disabledEngines
+                    )
+                    val refreshedOptions = if (currentEngine != null) {
+                        runCatching {
+                            currentEngine.engines.map {
+                                TtsEngineOption(it.name, it.label, isEnabled = it.name !in prefs.disabledEngines)
+                            }
+                        }.getOrDefault(
+                            currentState.availableEngines.map {
+                                it.copy(isEnabled = it.packageName !in prefs.disabledEngines)
+                            }
+                        )
+                    } else {
+                        currentState.availableEngines.map {
+                            it.copy(isEnabled = it.packageName !in prefs.disabledEngines)
+                        }
+                    }
+                    TtsStateHolder.updateState {
+                        it.copy(
+                            disabledEngines = prefs.disabledEngines,
+                            availableEngines = refreshedOptions
+                        )
+                    }
+                    if (needsReinit) {
+                        initTts(currentState.selectedEnginePackage.ifBlank { null })
+                    } else {
+                        val runningPkg = activeEnginePackage.ifBlank { resolvedDefaultPkg }
+                        val enabledEngines = refreshedOptions.filter { it.isEnabled }
+                        val catalog = runCatching {
+                            pool().discoverAllEnginesAndVoices(
+                                primaryEngine = currentEngine,
+                                primaryPackage = runningPkg,
+                                installedEngines = enabledEngines
+                            )
+                        }.getOrNull()
+                        if (catalog != null) {
+                            TtsStateHolder.updateState { cur ->
+                                cur.copy(
+                                    allMultiEngineVoices = catalog.voices,
+                                    multiEngineCatalogs = catalog.engines
+                                )
+                            }
+                        }
+                    }
                 }
             }
             ACTION_SET_MULTI_VOICE -> {
@@ -530,7 +686,12 @@ class TtsPlaybackService : Service() {
                     speakPronunciationTest(sampleText)
                 }
             }
-            ACTION_STOP -> stopPlaybackAndService()
+            ACTION_STOP -> teardownPlaybackAndService("action_stop")
+            ACTION_DISMISS_PAUSED -> {
+                if (TtsTeardownPolicy.shouldTeardownOnDismissPaused(TtsStateHolder.state.value.isPlaying)) {
+                    teardownPlaybackAndService("notification_dismissed")
+                }
+            }
         }
 
         return START_NOT_STICKY
@@ -629,6 +790,7 @@ class TtsPlaybackService : Service() {
         activeEnginePackage = if (requestedIsDisabled) "" else requested
 
         val listener = TextToSpeech.OnInitListener { status ->
+            if (isTearingDown) return@OnInitListener
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts ?: return@OnInitListener
                 val disabled = disabledEngines
@@ -2171,8 +2333,36 @@ class TtsPlaybackService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val st = TtsStateHolder.state.value
+        if (TtsTeardownPolicy.shouldTeardownOnTaskRemoved(st.isPlaying, st.isActive)) {
+            Log.i(TAG, "Task removed while paused/idle; tearing down TTS notification/service")
+            teardownPlaybackAndService("task_removed_paused_or_idle")
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     private fun stopPlaybackAndService() {
+        teardownPlaybackAndService("stop")
+    }
+
+    private fun teardownPlaybackAndService(reason: String) {
+        if (stoppedCleanly) {
+            cancelTtsNotification()
+            stopSelf()
+            return
+        }
+        stoppedCleanly = true
+        isTearingDown = true
+        pendingSpeakAfterInit = false
+        pendingTestSpeakText = null
+
+        // Persist the exact audible position on a detached IO scope BEFORE clearing state
+        // or cancelling serviceScope so the final write is never lost.
+        flushProgressDetached()
+
         sleepTimerJob?.cancel()
+        sleepTimerJob = null
         if (TtsFeatureFlags.gaplessQueueEnabled(this)) {
             playbackGeneration++
             queueFillJob?.cancel()
@@ -2183,46 +2373,139 @@ class TtsPlaybackService : Service() {
         }
         cancelWordPaint()
         currentUtteranceId = ""
-        tts?.stop()
+        clearCoverArtCache()
+        runCatching { tts?.stop() }
+        runCatching { multiEnginePool?.stopAll() }
         releaseAudioFocus()
         releaseWakeLock()
         FloatingOverlayController.setVisible(this, false)
-        TtsStateHolder.updateState {
-            it.copy(
-                isActive = false,
-                isPlaying = false,
-                // sourceType was never reset, and FloatingOverlayController.resolvedSource
-                // ends with `tts.sourceType != NONE -> TTS`. So a stopped reader still
-                // resolved to TTS, activeSource never became NONE, and the docked mini bar
-                // outlived the stop until the app was killed (9.2, bug 2). The fields that
-                // only mean anything while active are cleared with it.
-                sourceType = TtsSourceType.NONE,
-                bookId = -1L,
-                chapterTitle = "",
-                currentSentenceText = "",
-                floatingPopupVisible = false,
-                floatingPopupTemporarilyHidden = false
-            )
+        TtsStateHolder.clearSessionContent()
+        TtsStateHolder.updateState { it.clearedForInactiveSession() }
+        mediaSession?.let { session ->
+            runCatching {
+                session.setMetadata(null)
+                session.setPlaybackState(
+                    PlaybackStateCompat.Builder()
+                        .setState(PlaybackStateCompat.STATE_STOPPED, 0L, 0f)
+                        .build()
+                )
+                session.isActive = false
+            }
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        // Leave the media-button stack. Two services in this app keep a session, and
-        // an idle one that still claims PLAYING wins the headset button.
-        mediaSession?.isActive = false
         MediaSessionArbiter.release(MediaSessionArbiter.OWNER_TTS)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        cancelTtsNotification()
+        Log.i(TAG, "TTS torn down cleanly (reason=$reason)")
         stopSelf()
+    }
+
+    private fun cancelTtsNotification() {
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.cancel(NOTIFICATION_ID)
+        }
+    }
+
+    private fun clearCoverArtCache() {
+        coverLoadJob?.cancel()
+        coverLoadJob = null
+        cachedCoverBookId = -1L
+        cachedCoverPath = ""
+        cachedCoverBitmap = null
+        coverLoadAttemptedBookId = -1L
+    }
+
+    private fun resolveActiveCoverBitmap(st: TtsPlaybackState): Bitmap? {
+        if (!TtsNotificationCoverPolicy.shouldResolveBookCover(
+                preferenceEnabled = showBookCoverInNotification,
+                isActive = st.isActive,
+                sourceType = st.sourceType,
+                bookId = st.bookId
+            )
+        ) {
+            if (cachedCoverBitmap != null || coverLoadJob != null || cachedCoverBookId != -1L) {
+                clearCoverArtCache()
+            }
+            return null
+        }
+
+        val targetBookId = st.bookId
+        if (cachedCoverBookId == targetBookId && cachedCoverBitmap != null) {
+            return cachedCoverBitmap
+        }
+        if (coverLoadAttemptedBookId == targetBookId) {
+            return null
+        }
+
+        coverLoadJob?.cancel()
+        cachedCoverBitmap = null
+        cachedCoverBookId = -1L
+        cachedCoverPath = ""
+        coverLoadAttemptedBookId = targetBookId
+
+        val app = application as? LexiVoiceApplication ?: return null
+        coverLoadJob = serviceScope.launch {
+            val coverPath = withContext(Dispatchers.IO) {
+                runCatching { app.libraryRepository.getBookById(targetBookId)?.coverPath.orEmpty() }
+                    .getOrDefault("")
+            }
+            val bitmap = withContext(Dispatchers.IO) {
+                TtsNotificationCoverPolicy.decodeDownsampledCoverBitmap(coverPath)
+            }
+            val latest = TtsStateHolder.state.value
+            if (!TtsNotificationCoverPolicy.shouldApplyLoadedCover(
+                    requestedBookId = targetBookId,
+                    activePreferenceEnabled = showBookCoverInNotification,
+                    isTearingDown = isTearingDown,
+                    currentState = latest
+                )
+            ) {
+                return@launch
+            }
+            cachedCoverBookId = targetBookId
+            cachedCoverPath = coverPath
+            cachedCoverBitmap = bitmap
+            if (bitmap != null) {
+                updateMediaSessionAndNotification()
+            }
+        }
+        return null
     }
 
     /** Writes the exact current position, bypassing the throttle above. */
     private fun flushProgress() {
-        val session = TtsStateHolder.sessionContent ?: return
-        val st = TtsStateHolder.state.value
+        val target = TtsTeardownPolicy.resolveProgressFlushTarget(
+            state = TtsStateHolder.state.value,
+            sessionContent = TtsStateHolder.sessionContent
+        ) ?: return
         lastProgressWriteAt = 0L
         persistBookProgress(
-            bookId = session.bookId,
-            chapterIdx = session.currentChapterIndex,
-            sentenceIdx = st.sentenceIndex,
-            totalChapters = session.chapters.size
+            bookId = target.bookId,
+            chapterIdx = target.chapterIndex,
+            sentenceIdx = target.sentenceIndex,
+            totalChapters = target.totalChapters
         )
+    }
+
+    /** Detached final write used during stop/teardown so serviceScope cancellation cannot drop it. */
+    private fun flushProgressDetached() {
+        val target = TtsTeardownPolicy.resolveProgressFlushTarget(
+            state = TtsStateHolder.state.value,
+            sessionContent = TtsStateHolder.sessionContent
+        ) ?: return
+        val app = application as? LexiVoiceApplication ?: return
+        lastProgressWriteAt = 0L
+        progressFlushScope.launch {
+            runCatching {
+                app.libraryRepository.updateReadingProgress(
+                    bookId = target.bookId,
+                    chapterIndex = target.chapterIndex,
+                    sentenceIndex = target.sentenceIndex,
+                    scrollOffset = 0,
+                    totalChapters = target.totalChapters
+                )
+            }
+        }
     }
 
     /**
@@ -2443,16 +2726,20 @@ class TtsPlaybackService : Service() {
         // After the state is published, so the line matches what Android ranks on.
         logSessionActiveOnce(session, st.isPlaying)
 
-        val metadata = MediaMetadataCompat.Builder()
+        val coverArt = resolveActiveCoverBitmap(st)
+        val metadataBuilder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, st.chapterTitle.ifBlank { st.bookTitle })
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, st.bookAuthor.ifBlank { "LexiVoice TTS" })
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, st.bookTitle)
-            .build()
-        session.setMetadata(metadata)
+        if (coverArt != null) {
+            metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, coverArt)
+            metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, coverArt)
+        }
+        session.setMetadata(metadataBuilder.build())
 
-        if (st.isActive) {
-            val manager = getSystemService(android.app.NotificationManager::class.java)
-            manager?.notify(NOTIFICATION_ID, buildMediaNotification())
+        if (st.isActive && !isTearingDown) {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildMediaNotification(coverArt))
         }
     }
 
@@ -2467,7 +2754,9 @@ class TtsPlaybackService : Service() {
         )
     }
 
-    private fun buildMediaNotification(): android.app.Notification {
+    private fun buildMediaNotification(
+        coverArt: Bitmap? = resolveActiveCoverBitmap(TtsStateHolder.state.value)
+    ): android.app.Notification {
         val st = TtsStateHolder.state.value
         val openAppIntent = PendingIntent.getActivity(
             this,
@@ -2480,13 +2769,20 @@ class TtsPlaybackService : Service() {
         val playPausePending = servicePendingIntent(2, ACTION_TOGGLE_PLAY_PAUSE)
         val nextPending = servicePendingIntent(3, ACTION_NEXT_SENTENCE)
         val stopPending = servicePendingIntent(4, ACTION_STOP)
+        val dismissPausedPending = servicePendingIntent(5, ACTION_DISMISS_PAUSED)
 
         return NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_TTS_PLAYBACK)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setLargeIcon(coverArt)
             .setContentTitle(st.bookTitle.ifBlank { "LexiVoice TTS" })
             .setContentText(st.currentSentenceText.ifBlank { st.chapterTitle })
             .setSubText(st.chapterTitle)
             .setContentIntent(openAppIntent)
+            .apply {
+                if (!st.isPlaying) {
+                    setDeleteIntent(dismissPausedPending)
+                }
+            }
             .setOngoing(st.isPlaying)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addAction(android.R.drawable.ic_media_previous, "Previous", prevPending)
@@ -2516,24 +2812,49 @@ class TtsPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        isTearingDown = true
+        val st = TtsStateHolder.state.value
+        if (!stoppedCleanly && (st.isActive || st.isPlaying)) {
+            flushProgressDetached()
+        }
         // Even if the engine never called back, nothing may be left pending.
         playbackGeneration++
         queueFillJob?.cancel()
         queueFillJob = null
         estimatorJob?.cancel()
         estimatorJob = null
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
         liveQueue.reset()
         queuedRecords.clear()
         paintRecords.clear()
+        clearCoverArtCache()
         TtsStateHolder.clearWordPaint()
+        if (st.sourceType != TtsSourceType.NONE || st.isActive || st.isPlaying ||
+            st.bookTitle.isNotEmpty() || st.totalSentencesInChapter > 0
+        ) {
+            TtsStateHolder.clearSessionContent()
+            TtsStateHolder.updateState { it.clearedForInactiveSession() }
+        }
+        cancelTtsNotification()
         MediaSessionArbiter.unregister(MediaSessionArbiter.OWNER_TTS)
         releaseAudioFocus()
         releaseWakeLock()
         // Rule 4 of the media-key invariant: never leave a session active after destroy.
-        runCatching { mediaSession?.isActive = false }
+        runCatching {
+            mediaSession?.setMetadata(null)
+            mediaSession?.setPlaybackState(
+                PlaybackStateCompat.Builder()
+                    .setState(PlaybackStateCompat.STATE_STOPPED, 0L, 0f)
+                    .build()
+            )
+            mediaSession?.isActive = false
+        }
         mediaSession?.release()
-        tts?.stop()
-        tts?.shutdown()
+        runCatching { multiEnginePool?.shutdownAll(exceptInstance = tts) }
+        multiEnginePool = null
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -2594,6 +2915,7 @@ class TtsPlaybackService : Service() {
         const val EXTRA_VOICE_LOCAL = "voice_local"
         const val EXTRA_ENGINE_LOCAL = "engine_local"
         const val ACTION_STOP = "com.example.tts.STOP"
+        const val ACTION_DISMISS_PAUSED = "com.example.tts.DISMISS_PAUSED"
 
         const val EXTRA_SENTENCE_INDEX = "sentence_index"
         const val EXTRA_TITLE = "title"
@@ -2622,4 +2944,25 @@ class TtsPlaybackService : Service() {
             }
         }
     }
+}
+
+internal fun shouldReinitTtsOnEngineListReload(
+    hasInitializedEngine: Boolean,
+    isEngineReady: Boolean,
+    selectedEnginePackage: String,
+    activeEnginePackage: String,
+    resolvedDefaultEnginePackage: String,
+    disabledEngines: Set<String>
+): Boolean {
+    if (!hasInitializedEngine || !isEngineReady) return true
+    val currentRunningPkg = activeEnginePackage.ifBlank { resolvedDefaultEnginePackage }
+    if (currentRunningPkg.isBlank()) return true
+    if (currentRunningPkg in disabledEngines) return true
+    if (selectedEnginePackage.isNotBlank() &&
+        selectedEnginePackage !in disabledEngines &&
+        selectedEnginePackage != currentRunningPkg
+    ) {
+        return true
+    }
+    return false
 }

@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,8 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.MoreVert
@@ -67,8 +66,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.db.AudiobookEntity
-import com.example.data.db.WatchedFolderEntity
+import com.example.audiobook.FolderScopeAccounting
+import com.example.audiobook.FolderScopeAccounting.CanonicalFolderGroup
 import com.example.ui.LibraryViewModel
 import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiSectionHeader
@@ -77,17 +76,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * S16 — Book folders, section 8.16.
+ * S16 — Book folders (B5: strictly EPUB books only).
  *
- * Phase 2 changes presentation only: the two add buttons gain the explanation they
- * never had, the list is deduplicated for display (a SAF entry and a direct path that
- * point at the same folder render once), each row gains a Refresh, and the footer
- * totals the library. Stored rows are untouched, so removing a deduplicated row removes
- * every stored entry behind it and nothing else changes.
- *
- * The permission cards the plan asks to move to Settings are not on this screen in this
- * build — the only permission surface here is the "All-Files access required" dialog,
- * which stays, because the direct-path button is what triggers it.
+ * Drives rows from independent `EPUB_WATCH` scopes (falling back to legacy `watched_folders`
+ * if scopes have not populated yet). Counts distinct visible EPUB rows only — never audiobooks.
+ * Removing a folder here never touches Audio folders, source files, manual imports, or shared
+ * persistable URI grants.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,12 +93,15 @@ fun FoldersAndPermissionsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val folders by viewModel.folders.collectAsStateWithLifecycle()
-    val audiobooks by viewModel.audiobooks.collectAsStateWithLifecycle()
+    val epubScopes by viewModel.epubFolderScopes.collectAsStateWithLifecycle()
+    val allVisibleBooks by viewModel.allVisibleBooks.collectAsStateWithLifecycle()
     val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
 
     var resumeTick by remember { mutableIntStateOf(0) }
     var showDirectPathDialog by remember { mutableStateOf(false) }
     var showNeedPermissionDialog by remember { mutableStateOf(false) }
+    var pendingRemoveGroup by remember { mutableStateOf<CanonicalFolderGroup?>(null) }
+    var confirmRemoveAll by remember { mutableStateOf(false) }
     var customDirectPath by remember {
         mutableStateOf(Environment.getExternalStorageDirectory().absolutePath + "/Books")
     }
@@ -117,9 +114,6 @@ fun FoldersAndPermissionsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // A raw filesystem path is only usable on API <= 32 with the legacy read
-    // permission; on newer releases SAF is the supported route, so the direct-path
-    // option is offered only when it can actually work.
     val canUseDirectPath = remember(resumeTick) {
         (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) ||
             (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
@@ -135,14 +129,20 @@ fun FoldersAndPermissionsScreen(
         if (uri != null) viewModel.addSafFolder(uri)
     }
 
-    val groups = remember(folders) { groupFolders(folders) }
-    val totalBooks = remember(groups) { groups.sumOf { it.bookCount } }
-    val totalAudiobooks = remember(audiobooks, groups) {
-        groups.sumOf { group -> countAudiobooks(audiobooks, group) }
+    val effectiveScopes = remember(epubScopes, folders) {
+        if (epubScopes.isNotEmpty()) epubScopes
+        else FolderScopeAccounting.watchedFoldersAsEpubScopes(folders)
     }
+    val groups = remember(effectiveScopes) { FolderScopeAccounting.groupScopes(effectiveScopes) }
+    val bookCountsByGroup = remember(groups, allVisibleBooks) {
+        groups.associate { group ->
+            group.key to FolderScopeAccounting.countDistinctBooksInGroup(allVisibleBooks, group)
+        }
+    }
+    val totalBooks = remember(bookCountsByGroup) { bookCountsByGroup.values.sum() }
 
     Scaffold(
-        modifier = modifier,
+        modifier = modifier.testTag("book_folders_screen"),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
@@ -153,6 +153,11 @@ fun FoldersAndPermissionsScreen(
                     )
                 },
                 actions = {
+                    TextButton(
+                        onClick = { confirmRemoveAll = true },
+                        enabled = groups.isNotEmpty() && !scanProgress.isScanning,
+                        modifier = Modifier.testTag("book_folders_remove_all")
+                    ) { Text("Remove all") }
                     IconButton(
                         onClick = { viewModel.syncNow() },
                         modifier = Modifier.testTag("folders_refresh_all")
@@ -231,9 +236,9 @@ fun FoldersAndPermissionsScreen(
                 items(groups, key = { it.key }) { group ->
                     FolderRow(
                         group = group,
-                        audiobookCount = countAudiobooks(audiobooks, group),
-                        onRefresh = { group.members.forEach { viewModel.syncFolder(it) } },
-                        onRemove = { group.members.forEach { viewModel.removeFolder(it.uriOrPath) } }
+                        bookCount = bookCountsByGroup[group.key] ?: 0,
+                        onRefresh = { group.members.forEach { viewModel.syncEpubScope(it) } },
+                        onRemove = { pendingRemoveGroup = group }
                     )
                 }
             }
@@ -250,6 +255,15 @@ fun FoldersAndPermissionsScreen(
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                 }
+            } else if (!scanProgress.lastSummaryMessage.isNullOrBlank()) {
+                item {
+                    Text(
+                        text = scanProgress.lastSummaryMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("folders_scan_summary")
+                    )
+                }
             }
 
             item {
@@ -258,11 +272,11 @@ fun FoldersAndPermissionsScreen(
                     text = stringResource(
                         R.string.folders_footer,
                         groups.size,
-                        totalBooks,
-                        totalAudiobooks
+                        totalBooks
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("folders_footer_text")
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(
@@ -270,6 +284,7 @@ fun FoldersAndPermissionsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
+                        .testTag("folders_find_device_button")
                 ) {
                     Text(stringResource(R.string.folders_find_device))
                 }
@@ -347,9 +362,63 @@ fun FoldersAndPermissionsScreen(
             }
         )
     }
+
+    if (confirmRemoveAll) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAll = false },
+            title = { Text("Remove all book folders?") },
+            text = { Text("This clears only watched book folders. Audio folders, exclusions, all library entries, and progress stay unchanged. No files are deleted.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRemoveAll = false
+                        viewModel.removeAllBookWatchFolders()
+                    },
+                    enabled = !scanProgress.isScanning,
+                    modifier = Modifier.testTag("book_folders_remove_all_confirm")
+                ) { Text("Remove all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveAll = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingRemoveGroup?.let { group ->
+        val bookCount = bookCountsByGroup[group.key] ?: 0
+        AlertDialog(
+            onDismissRequest = { pendingRemoveGroup = null },
+            title = { Text("Remove folder from Library?") },
+            text = {
+                Text(
+                    "Remove \"${group.displayName}\" from Book folders? This removes its " +
+                        "$bookCount auto-scanned EPUB book(s) from the Library, not your " +
+                        "original files, manual imports, or Audio folders."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        group.members.forEach { viewModel.removeFolder(it.rawUriOrPath) }
+                        pendingRemoveGroup = null
+                    },
+                    modifier = Modifier.testTag("folders_remove_confirm")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRemoveGroup = null },
+                    modifier = Modifier.testTag("folders_remove_cancel")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
-/** Title, one-line explanation, chevron — the two ways to add a folder, explained. */
 @Composable
 private fun AddFolderCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -389,8 +458,8 @@ private fun AddFolderCard(
 
 @Composable
 private fun FolderRow(
-    group: FolderGroup,
-    audiobookCount: Int,
+    group: CanonicalFolderGroup,
+    bookCount: Int,
     onRefresh: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -402,7 +471,7 @@ private fun FolderRow(
             SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date(group.lastSyncedAt))
         }
     }
-    val isEmpty = group.bookCount == 0 && audiobookCount == 0
+    val isEmpty = bookCount == 0
 
     Card(
         shape = MaterialTheme.shapes.medium,
@@ -449,7 +518,7 @@ private fun FolderRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (group.isDuplicate) {
+                if (group.isDuplicateRoute) {
                     Text(
                         text = stringResource(R.string.folders_duplicate),
                         style = MaterialTheme.typography.bodySmall,
@@ -459,11 +528,7 @@ private fun FolderRow(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = stringResource(
-                        R.string.folders_counts,
-                        group.bookCount,
-                        audiobookCount
-                    ),
+                    text = stringResource(R.string.folders_counts, bookCount),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -523,62 +588,5 @@ private fun FolderRow(
                 }
             }
         }
-    }
-}
-
-/**
- * One row per folder the user actually pointed at. A SAF entry and a direct path that
- * resolve to the same folder collapse into one group; the group keeps every stored row
- * so Remove and Refresh can act on all of them.
- */
-private data class FolderGroup(
-    val key: String,
-    val displayName: String,
-    val bookCount: Int,
-    val lastSyncedAt: Long,
-    val isDirectPath: Boolean,
-    val isDuplicate: Boolean,
-    val members: List<WatchedFolderEntity>
-)
-
-/**
- * Resolves the folder a stored row points at, independent of how it was added:
- * a SAF tree URI carries its document id after "/document/", a direct path carries the
- * path itself. Both reduce to the same string for the same folder.
- */
-private fun resolveFolderKey(uriOrPath: String): String {
-    val documentId = uriOrPath.substringAfterLast("/document/", "")
-    val raw = if (documentId.isNotBlank()) Uri.decode(documentId) else uriOrPath
-    return raw.trim()
-        .removePrefix("primary:")
-        .removePrefix("/storage/emulated/0/")
-        .trimStart('/')
-        .trimEnd('/')
-        .lowercase()
-}
-
-private fun groupFolders(folders: List<WatchedFolderEntity>): List<FolderGroup> =
-    folders.groupBy { resolveFolderKey(it.uriOrPath) }
-        .map { (key, members) ->
-            val first = members.first()
-            FolderGroup(
-                key = key,
-                displayName = first.displayName,
-                bookCount = members.maxOf { it.bookCount },
-                lastSyncedAt = members.maxOf { it.lastSyncedAt },
-                isDirectPath = first.isDirectPath,
-                isDuplicate = members.size > 1,
-                members = members
-            )
-        }
-        .sortedBy { it.displayName.lowercase() }
-
-private fun countAudiobooks(
-    audiobooks: List<AudiobookEntity>,
-    group: FolderGroup
-): Int {
-    val prefixes = group.members.map { "folder://" + it.uriOrPath }
-    return audiobooks.count { book ->
-        book.isFolderAudiobook && prefixes.any { book.fileUri.startsWith(it) }
     }
 }

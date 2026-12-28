@@ -564,6 +564,8 @@ private class LexiWebJsBridge(
     private val onReaderTapZoneCallback: (Int) -> Unit,
     private val onExternalLinkClickedCallback: (String) -> Unit,
     private val onInternalLinkClickedCallback: (String) -> Unit,
+    private val onFootnoteLinkClickedCallback: (String) -> Unit,
+    private val onFootnoteBacklinkClickedCallback: (String) -> Unit,
     private val onHighlightTappedCallback: (Long) -> Unit
 ) {
     @JavascriptInterface
@@ -666,6 +668,16 @@ private class LexiWebJsBridge(
         if (!isAliveProvider()) return
         onInternalLinkClickedCallback(url)
     }
+    @JavascriptInterface
+    fun onFootnoteLinkClicked(payloadJson: String) {
+        if (!isAliveProvider()) return
+        onFootnoteLinkClickedCallback(payloadJson)
+    }
+    @JavascriptInterface
+    fun onFootnoteBacklinkClicked(rawHref: String) {
+        if (!isAliveProvider()) return
+        onFootnoteBacklinkClickedCallback(rawHref)
+    }
 }
 /**
  * This WebView is a scroll renderer, and only that.
@@ -729,11 +741,14 @@ fun EpubWebView(
     pageFlipTrigger: Pair<Int, Long>? = null,
     webActionTrigger: Pair<String, Long>? = null,
     targetAnchorTrigger: Pair<String, Long>? = null,
+    targetScrollYTrigger: Pair<Int, Long>? = null,
     forceScrollMode: Boolean = false,
     onPageStateChanged: (currentPage: Int, totalPages: Int) -> Unit = { _, _ -> },
     onCenterTapped: () -> Unit = {},
     onExternalLinkClicked: (String) -> Unit = {},
     onInternalLinkClicked: (String) -> Unit = {},
+    onFootnoteLinkClicked: (String) -> Unit = {},
+    onFootnoteBacklinkClicked: (String) -> Unit = {},
     onHighlightTapped: (Long) -> Unit = {},
     /**
      * The word being spoken, painted on top of the sentence highlight. Null or a clear
@@ -747,6 +762,7 @@ fun EpubWebView(
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
     val publisherFontScript = remember(context) { context.assets.open("reader-publisher-fonts.js").bufferedReader().use { it.readText() } }
+    val typographyAidsScript = remember(context) { context.assets.open("reader-typography-aids.js").bufferedReader().use { it.readText() } }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -776,6 +792,8 @@ fun EpubWebView(
     val latestOnCenterTapped by rememberUpdatedState(onCenterTapped)
     val latestOnExternalLink by rememberUpdatedState(onExternalLinkClicked)
     val latestOnInternalLink by rememberUpdatedState(onInternalLinkClicked)
+    val latestOnFootnoteLink by rememberUpdatedState(onFootnoteLinkClicked)
+    val latestOnFootnoteBacklink by rememberUpdatedState(onFootnoteBacklinkClicked)
     val latestOnHighlightTapped by rememberUpdatedState(onHighlightTapped)
     val latestSettings by rememberUpdatedState(readerSettings)
     val latestForceScroll by rememberUpdatedState(forceScrollMode)
@@ -1033,6 +1051,18 @@ wv.evaluateJavascript("window.lexiGoToPage && window.lexiGoToPage(${trigger.firs
             }
         }
     }
+    var lastHandledScrollYTs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(targetScrollYTrigger, pageLoadedKey, isLifecycleResumed) {
+        val trigger = targetScrollYTrigger ?: return@LaunchedEffect
+        if (trigger.second == lastHandledScrollYTs) return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
+            lastHandledScrollYTs = trigger.second
+            runCatching {
+                wv.scrollTo(0, trigger.first.coerceAtLeast(0))
+            }
+        }
+    }
 Box(modifier = modifier.fillMaxSize()) {
 if (consecutiveRendererFailures > 3) {
 Column(
@@ -1149,6 +1179,12 @@ post { if (isDisplayed(this@apply)) latestOnHighlightTapped(id) }
 },
 onInternalLinkClickedCallback = { url ->
 post { if (isDisplayed(this@apply)) latestOnInternalLink(url) }
+},
+onFootnoteLinkClickedCallback = { json ->
+post { if (isDisplayed(this@apply)) latestOnFootnoteLink(json) }
+},
+onFootnoteBacklinkClickedCallback = { href ->
+post { if (isDisplayed(this@apply)) latestOnFootnoteBacklink(href) }
 }
 ),
 "LexiBridge"
@@ -1308,11 +1344,13 @@ wv.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
 // Apply text edits before measuring the final destination, not on a delayed timer.
 wv.evaluateJavascript("window.lexiApplyAnchoredTerms && window.lexiApplyAnchoredTerms($anchoredJson);", null)
 wv.evaluateJavascript(readingAidsScript, null)
+wv.evaluateJavascript(typographyAidsScript, null)
 wv.evaluateJavascript("window.__lexiCustomTapZones = ${latestTapZone != null};",null)
 if (settingsNow.focus.bionic || settingsNow.focus.firstWord) {
     wv.evaluateJavascript(buildReadingAidsInjectionScript(settingsNow), null)
     wv.evaluateJavascript(buildHighlightsInjectionScript(latestHighlights), null)
 }
+wv.evaluateJavascript("window.lexiApplyTypographyAids && document.body && window.lexiApplyTypographyAids(document.body, window.__lexiTypographyConfig);", null)
 val initPage = latestInitialPage
 val initAnchor = latestInitialAnchor
 val activeIdx = latestActiveSentence
@@ -1584,9 +1622,25 @@ internal fun buildThemeInjectionScript(
     } else if (isDarkEffective) "#8CC4FF" else "#1D60A6"
     val borderHex = if (isDarkEffective) "#444C5C" else "#C8C2B8"
 
-    val publisherTypography = settings.usePublisherStyling && settings.typography.publisherTypography
-    val layout = settings.typography.layout
-    val fontSizePx = layout.effectiveFont(settings.fontSizeSp,publisherTypography)
+    val typography = settings.typography
+    val usePublisher = settings.usePublisherStyling
+    val publisherBase = usePublisher && typography.publisherTypography
+    val layout = typography.layout
+    val overrideSize = if (!usePublisher) true else if (publisherBase) {
+        typography.effectiveOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+    } else {
+        typography.overrideTextSize || layout.scale() != 1f
+    }
+    val overrideLineSpacing = !usePublisher || typography.effectiveOverride(com.example.data.prefs.TypographyOverrideField.LINE_SPACING)
+    val overrideParaSpacing = if (!usePublisher) true else if (publisherBase) {
+        typography.effectiveOverride(com.example.data.prefs.TypographyOverrideField.PARAGRAPH_SPACING)
+    } else {
+        typography.overrideParagraphSpacing
+    }
+    val overrideStoryFont = typography.effectiveOverride(com.example.data.prefs.TypographyOverrideField.STORY_FONT)
+    val overrideTextAlign = typography.effectiveOverride(com.example.data.prefs.TypographyOverrideField.TEXT_ALIGN)
+
+    val fontSizePx = layout.effectiveFont(settings.fontSizeSp, publisherBase && !overrideSize)
     val lineHeight = String.format(Locale.US, "%.2f", settings.lineSpacing.coerceIn(1.0f, 2.2f))
     val paraSpacing = String.format(Locale.US, "%.2fem", settings.paragraphSpacingEm.coerceIn(0f, 2.0f))
     val marginPx = settings.horizontalMarginDp.coerceIn(8, 48)
@@ -1597,23 +1651,47 @@ internal fun buildThemeInjectionScript(
     // advanced margins. Opt-in split margins belong to the body only, not twice.
     val customScrollMarginCss = if (!isPaged && customMargins)
         "html {padding:0!important;} html>body {padding:${margins.top}px ${margins.right}px ${margins.bottom}px ${margins.left}px!important;}" else ""
-    val rootTypography = if (publisherTypography) "" else "font-size: ${fontSizePx}px !important; line-height: $lineHeight !important;"
-    val explicitFontStack: String? = if (publisherTypography) null else when (settings.fontFamily) {
-        ReaderFontFamily.ORIGINAL -> if (settings.usePublisherStyling) null else "LexiLiterata, Georgia, serif"
-        ReaderFontFamily.SERIF -> "LexiLiterata, Georgia, serif"
-        ReaderFontFamily.SANS_SERIF -> "LexiSans, sans-serif"
-        ReaderFontFamily.MONOSPACE -> "LexiMono, monospace"
-        ReaderFontFamily.DYSLEXIA -> "LexiDyslexia, LexiSans, sans-serif"
-        ReaderFontFamily.CUSTOM -> if (settings.customFontName.isNotBlank()) "'LexiUserCustom', sans-serif" else "sans-serif"
-    }
+    val rootTypography = buildString {
+        if (!publisherBase || overrideSize) append("font-size: ${fontSizePx}px !important; ")
+        if (overrideLineSpacing) append("line-height: $lineHeight !important;")
+    }.trim()
+    val explicitFontStack: String? = if (!usePublisher) {
+        when (settings.fontFamily) {
+            ReaderFontFamily.ORIGINAL -> "LexiLiterata, Georgia, serif"
+            ReaderFontFamily.SERIF -> "LexiLiterata, Georgia, serif"
+            ReaderFontFamily.SANS_SERIF -> "LexiSans, sans-serif"
+            ReaderFontFamily.MONOSPACE -> "LexiMono, monospace"
+            ReaderFontFamily.DYSLEXIA -> "LexiDyslexia, LexiSans, sans-serif"
+            ReaderFontFamily.CUSTOM -> if (settings.customFontName.isNotBlank()) "'LexiUserCustom', sans-serif" else "sans-serif"
+        }
+    } else if (overrideStoryFont) {
+        when (settings.fontFamily) {
+            ReaderFontFamily.ORIGINAL -> null
+            ReaderFontFamily.SERIF -> "LexiLiterata, Georgia, serif"
+            ReaderFontFamily.SANS_SERIF -> "LexiSans, sans-serif"
+            ReaderFontFamily.MONOSPACE -> "LexiMono, monospace"
+            ReaderFontFamily.DYSLEXIA -> "LexiDyslexia, LexiSans, sans-serif"
+            ReaderFontFamily.CUSTOM -> if (settings.customFontName.isNotBlank()) "'LexiUserCustom', sans-serif" else "sans-serif"
+        }
+    } else null
 
-    val explicitAlign: String? = if (publisherTypography) null else when (settings.textAlign) {
-        ReaderTextAlign.PUBLISHER -> if (settings.usePublisherStyling) null else "left"
-        ReaderTextAlign.LEFT -> "left"
-        ReaderTextAlign.JUSTIFY -> "justify"
-        ReaderTextAlign.CENTER -> "center"
-        ReaderTextAlign.RIGHT -> "right"
-    }
+    val explicitAlign: String? = if (!usePublisher) {
+        when (settings.textAlign) {
+            ReaderTextAlign.PUBLISHER -> "left"
+            ReaderTextAlign.LEFT -> "left"
+            ReaderTextAlign.JUSTIFY -> "justify"
+            ReaderTextAlign.CENTER -> "center"
+            ReaderTextAlign.RIGHT -> "right"
+        }
+    } else if (overrideTextAlign) {
+        when (settings.textAlign) {
+            ReaderTextAlign.PUBLISHER -> null
+            ReaderTextAlign.LEFT -> "left"
+            ReaderTextAlign.JUSTIFY -> "justify"
+            ReaderTextAlign.CENTER -> "center"
+            ReaderTextAlign.RIGHT -> "right"
+        }
+    } else null
 
     val rootLayoutCss = if (isPaged) {
         """
@@ -1665,12 +1743,24 @@ internal fun buildThemeInjectionScript(
         """.trimIndent()
     } else {
         """
-        html, body {
+        html {
+            background-color: $bgHex !important;
+            color: $textHex !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            box-sizing: border-box !important;
+            overflow-x: hidden !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow-y: auto !important;
+        }
+        body {
             background-color: $bgHex !important;
             color: $textHex !important;
             $rootTypography
             margin: 0 !important;
-            padding: 18px ${marginPx}px 64px ${marginPx}px !important;
+            padding: 14px ${marginPx}px 64px ${marginPx}px !important;
             box-sizing: border-box !important;
             overflow-x: hidden !important;
             word-wrap: break-word !important;
@@ -1687,12 +1777,17 @@ internal fun buildThemeInjectionScript(
             max-height: none !important;
             overflow-y: auto !important;
         }
-        img, svg, figure {
+        img, svg, video, figure {
             max-width: 100% !important;
+            max-height: calc(100vh - 56px) !important;
             height: auto !important;
+            object-fit: contain !important;
             display: block;
             margin-left: auto;
             margin-right: auto;
+        }
+        svg svg {
+            max-height: none !important;
         }
         """.trimIndent()
     }
@@ -1721,17 +1816,18 @@ internal fun buildThemeInjectionScript(
                     """.trimIndent()
                 )
             }
-            if (!publisherTypography) {
+            if (overrideLineSpacing) {
                 append(" body p, body li, body blockquote { line-height: $lineHeight !important; } ")
-                // Only new deliberate override selections take precedence over publisher
-                // paragraph sizes/margins; legacy readers retain their exact old look.
-                if (settings.typography.overrideTextSize || layout.scale() != 1f)
-                    append(" body p, body li, body blockquote { font-size: ${fontSizePx}px !important; } ")
-                if (settings.typography.overrideParagraphSpacing)
-                    append(" body p { margin-bottom: $paraSpacing !important; } ")
+            }
+            if (overrideSize) {
+                append(" body p, body li, body blockquote { font-size: ${fontSizePx}px !important; } ")
+            }
+            if (overrideParaSpacing) {
+                append(" body p { margin-bottom: $paraSpacing !important; } ")
             }
             if (explicitFontStack != null) {
-                append(" html, body, body p, body li, body div, body blockquote, body span, body h1, body h2, body h3, body h4, body h5, body h6 { font-family: $explicitFontStack !important; } ")
+                // Scope Story font to running prose while preserving publisher headings, code, ruby, and custom glyph/icon spans.
+                append(" body, body p, body li, body blockquote, body dd, body dt, body :is(p, li, blockquote, dd, dt) .lexi-s { font-family: $explicitFontStack !important; } ")
             }
             if (explicitAlign != null) {
                 append(" body p, body li, body blockquote { text-align: $explicitAlign !important; } ")
@@ -1760,7 +1856,7 @@ internal fun buildThemeInjectionScript(
                 """.trimIndent()
             )
         }
-        if (!publisherTypography && settings.fontFamily == ReaderFontFamily.DYSLEXIA) {
+        if (overrideStoryFont && settings.fontFamily == ReaderFontFamily.DYSLEXIA) {
             append(" body p, body li, body blockquote { letter-spacing: 0.03em !important; word-spacing: 0.08em !important; } ")
         }
     }
@@ -1825,7 +1921,10 @@ internal fun buildThemeInjectionScript(
             namedFonts.put(org.json.JSONObject().put("family",com.example.data.prefs.publisherFamilyKey(m.family)).put("stack",stack))
         }
     }
-    val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$customScrollMarginCss\n$typographyOverrideCss\n$commonCss\n${settings.typography.copy(publisherTypography = publisherTypography).css()}\n$decorCss\n$aidsCss\n$annotationCss")
+    val condenseIsPaged = settings.readingMode == ReaderMode.PAGED || (isPaged && !forceScrollMode)
+    val effectiveAdvanced = if (usePublisher) typography else typography.copy(publisherTypography = false)
+    val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$customScrollMarginCss\n$typographyOverrideCss\n$commonCss\n${effectiveAdvanced.css()}\n${effectiveAdvanced.condenseCss(isPaged = condenseIsPaged)}\n${typography.shadowCss()}\n$decorCss\n$aidsCss\n$annotationCss")
+    val typographyConfigJson = buildTypographyAidsConfigJson(settings, effectiveAdvanced)
 
     return """
         (function(){
@@ -1920,31 +2019,9 @@ internal fun buildThemeInjectionScript(
               { duration: 420, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
           };
 
-          // Short filtered-noise paper turn. Silent unless the setting is on.
-          window.lexiTurnSound = function () {
-            if (!window.__lexiTurnSound) return;
-            try {
-              var Ctx = window.AudioContext || window.webkitAudioContext;
-              if (!Ctx) return;
-              var ctx = new Ctx();
-              var n = Math.floor(ctx.sampleRate * 0.085);
-              var buf = ctx.createBuffer(1, n, ctx.sampleRate);
-              var data = buf.getChannelData(0);
-              for (var i = 0; i < n; i++) {
-                data[i] = (Math.random() * 2 - 1) * Math.sin((i / n) * Math.PI) * 0.14;
-              }
-              var src = ctx.createBufferSource();
-              src.buffer = buf;
-              var filter = ctx.createBiquadFilter();
-              filter.type = 'bandpass';
-              filter.frequency.value = 1400;
-              filter.Q.value = 1.2;
-              src.connect(filter);
-              filter.connect(ctx.destination);
-              src.start();
-              src.onended = function () { try { ctx.close(); } catch (e) {} };
-            } catch (e) { /* autoplay policy, ignore */ }
-          };
+          // Page-turn sound is played natively on committed turns via PageTurnSoundPlayer
+          // (avoids WebView AudioContext autoplay suspension and double triggers).
+          window.lexiTurnSound = function () {};
 
           // Wrap the page flip once so every flip gets the fade and the sound,
           // however it was triggered (tap zone, volume key, TTS follow-along).
@@ -1962,6 +2039,74 @@ internal fun buildThemeInjectionScript(
 
           // Styling is not a navigation event. The scroll host explicitly requests the
           // entry effect for a loaded document; the paged engine owns its own transforms.
+        })();
+    """.trimIndent() + "\nwindow.__lexiTypographyConfig = $typographyConfigJson;\nif (window.lexiApplyTypographyAids && document.body) { window.lexiApplyTypographyAids(document.body, window.__lexiTypographyConfig); }"
+}
+
+internal fun buildTypographyAidsConfigJson(
+    settings: ReaderSettings,
+    effectiveAdvanced: com.example.data.prefs.ReaderTypographySettings =
+        if (settings.usePublisherStyling) settings.typography else settings.typography.copy(publisherTypography = false)
+): String {
+    val dropMode = if (effectiveAdvanced.effectiveOverride(com.example.data.prefs.TypographyOverrideField.DROP_CAP)) {
+        effectiveAdvanced.dropCapMode.name
+    } else {
+        com.example.data.prefs.DropCapMode.ORIGINAL.name
+    }
+    val indentEm = effectiveAdvanced.effectiveFirstLineIndentEm()
+    val hangOn = effectiveAdvanced.effectiveOverride(com.example.data.prefs.TypographyOverrideField.HANGING_PUNCTUATION) &&
+        effectiveAdvanced.hangingPunctuation
+    val condensePct = if (effectiveAdvanced.effectiveOverride(com.example.data.prefs.TypographyOverrideField.CONDENSE)) {
+        effectiveAdvanced.layout.condense.coerceIn(75, 125)
+    } else {
+        100
+    }
+    return JSONObject().apply {
+        put("usePublisherStyling", settings.usePublisherStyling)
+        put("dropCapMode", dropMode)
+        put("indentEm", indentEm?.toDouble() ?: JSONObject.NULL)
+        put("hangingPunctuation", hangOn)
+        put("condensePct", condensePct)
+    }.toString()
+}
+
+/**
+ * Computes a Continuous Flow scroll step in CSS pixels from the unobscured viewport height
+ * minus ~1.5 lines of overlap (clamped safely so short or tall viewports stay comfortable).
+ */
+internal fun computeFlowScrollStepCssPx(viewportCssPx: Double, lineHeightCssPx: Double): Int {
+    if (!viewportCssPx.isFinite() || viewportCssPx <= 0.0) return 0
+    val safeLine = if (lineHeightCssPx.isFinite() && lineHeightCssPx > 0.0) lineHeightCssPx else 24.0
+    val overlap = (safeLine * 1.5).coerceIn(16.0, viewportCssPx * 0.25)
+    return (viewportCssPx - overlap).coerceAtLeast(viewportCssPx * 0.5).coerceAtLeast(1.0).toInt()
+}
+
+internal fun buildFlowVolumeScrollJs(direction: Int): String {
+    val dir = if (direction >= 0) 1 else -1
+    return """
+        (function(){
+          var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+          if (vh <= 0) return;
+          var sample = document.querySelector('body p, body li, body blockquote, body div') || document.body;
+          var lh = 24;
+          try {
+            var cs = sample && window.getComputedStyle ? window.getComputedStyle(sample) : null;
+            var parsed = cs ? parseFloat(cs.lineHeight) : NaN;
+            if (isFinite(parsed) && parsed > 0) {
+              lh = parsed;
+            } else if (cs) {
+              var fs = parseFloat(cs.fontSize);
+              if (isFinite(fs) && fs > 0) lh = fs * 1.45;
+            }
+          } catch (e) {}
+          var overlap = Math.max(16, Math.min(vh * 0.25, lh * 1.5));
+          var step = Math.max(1, Math.round(Math.max(vh * 0.5, vh - overlap)));
+          var maxScroll = Math.max(0, (document.documentElement.scrollHeight || document.body.scrollHeight || 0) - vh);
+          var cur = window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0;
+          var target = Math.max(0, Math.min(maxScroll, cur + ($dir * step)));
+          if (Math.abs(target - cur) > 1) {
+            window.scrollTo({ top: target, behavior: 'smooth' });
+          }
         })();
     """.trimIndent()
 }

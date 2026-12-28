@@ -133,6 +133,24 @@ data class FloatingOverlayState(
     val appearanceSettings: FloatingOverlaySettings = FloatingOverlaySettings()
 )
 
+/**
+ * Pure policy for D4: a competing player surface only suppresses the system overlay
+ * while a foreground Activity is actually visible on screen. When the user switches to
+ * Home, Recents, or another app, Compose routes remain alive and keep their registered
+ * surface keys even though nothing is drawn on screen.
+ */
+internal fun resolveOverlaySuppression(
+    appInForeground: Boolean,
+    playerSurfaceActive: Boolean
+): Boolean = appInForeground && playerSurfaceActive
+
+internal fun resolveBubbleVisible(
+    userEnabled: Boolean,
+    serviceVisible: Boolean,
+    appInForeground: Boolean,
+    playerSurfaceActive: Boolean
+): Boolean = userEnabled && serviceVisible && !resolveOverlaySuppression(appInForeground, playerSurfaceActive)
+
 object FloatingOverlayController {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -162,10 +180,14 @@ object FloatingOverlayController {
         // and the floating popup — read this, so they no longer depend on a second flag
         // that only the reader's sheet could set.
         val userEnabled = appearance.masterEnabled
-        // The bubble needs the service running (cfg.isVisible, set on playback) and no other
-        // transport on the screen. Being in the foreground does not hide it: the original
-        // bubble drew over its own app, and that is the behaviour restored here.
-        val bubbleVisible = userEnabled && cfg.isVisible && !cfg.playerSurfaceActive
+        // Only suppress the floating bubble while a competing transport surface is actually visible
+        // in a foreground activity (D4). When the app moves to Home/Recents/another app, Compose
+        // routes remain alive and keep their playerSurfaces keys even though nothing is on screen.
+        val effectivePlayerSurfaceActive = resolveOverlaySuppression(
+            appInForeground = cfg.appInForeground,
+            playerSurfaceActive = cfg.playerSurfaceActive
+        )
+        val bubbleVisible = userEnabled && cfg.isVisible && !effectivePlayerSurfaceActive
 
         when (resolvedSource) {
             UnifiedOverlaySource.AUDIOBOOK -> {
@@ -180,7 +202,7 @@ object FloatingOverlayController {
                     // Only the user's own collapse hides it; a screen's transport is
                     // handled by playerSurfaceActive, not by faking a collapse.
                     isTemporarilyHidden = cfg.isTemporarilyHidden,
-                    playerSurfaceActive = cfg.playerSurfaceActive,
+                    playerSurfaceActive = effectivePlayerSurfaceActive,
                     activeSource = UnifiedOverlaySource.AUDIOBOOK,
                     isPlaying = m4b.isPlaying,
                     displayText = text,
@@ -204,7 +226,7 @@ object FloatingOverlayController {
                     // Only the user's own collapse hides it; a screen's transport is
                     // handled by playerSurfaceActive, not by faking a collapse.
                     isTemporarilyHidden = cfg.isTemporarilyHidden,
-                    playerSurfaceActive = cfg.playerSurfaceActive,
+                    playerSurfaceActive = effectivePlayerSurfaceActive,
                     activeSource = UnifiedOverlaySource.TTS,
                     isPlaying = tts.isPlaying,
                     displayText = text,
@@ -223,7 +245,7 @@ object FloatingOverlayController {
                     // Only the user's own collapse hides it; a screen's transport is
                     // handled by playerSurfaceActive, not by faking a collapse.
                     isTemporarilyHidden = cfg.isTemporarilyHidden,
-                    playerSurfaceActive = cfg.playerSurfaceActive,
+                    playerSurfaceActive = effectivePlayerSurfaceActive,
                     activeSource = UnifiedOverlaySource.NONE,
                     isPlaying = false,
                     displayText = "Open an EPUB or Audiobook to play",

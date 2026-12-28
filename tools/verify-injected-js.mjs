@@ -179,6 +179,7 @@ function checkPagedTurnLifecycle(engine) {
     let clock = 0;
     let frameId = 0;
     const timers = [];
+    const byId = new Map();
     function enhance(el) {
       const props = {};
       el.style = {
@@ -186,12 +187,13 @@ function checkPagedTurnLifecycle(engine) {
         getPropertyValue(n) { return props[n] || ''; },
         removeProperty(n) { delete props[n]; }
       };
-      el.appendChild = child => { child.parentNode = el; };
-      el.insertBefore = child => { child.parentNode = el; };
-      el.removeChild = child => { child.parentNode = null; };
+      el.appendChild = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child); };
+      el.insertBefore = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child); };
+      el.removeChild = child => { child.parentNode = null; if (child && child.id) byId.delete(child.id); };
       el.contains = child => child.live === true;
       return el;
     }
+    doc.getElementById = id => byId.get(id) || null;
     const create = doc.createElement;
     doc.createElement = () => enhance(create());
     enhance(doc.body);
@@ -278,6 +280,54 @@ function checkPagedTurnLifecycle(engine) {
        wide.top===20 && wide.bottom===40 && legacy.gap===40 && legacy.top===14 && legacy.bottom===14)
       pass('asymmetric margins and optional wide spread retain exact viewport turn distance');
     else fail('spread geometry drifts or changed default margins');
+
+    // Universal Paged Condense geometry invariants (75%, 100%, 125%, wide spread, media counter-scale, curl mirror)
+    const c75 = f.api.layoutGeometry(390, 700, { ...config, condensePct: 75 });
+    const c100 = f.api.layoutGeometry(390, 700, { ...config, condensePct: 100 });
+    const c125 = f.api.layoutGeometry(801, 600, { ...config, condensePct: 125 });
+    if (c75.condensePct === 75 && Math.abs(c75.condenseScale - 0.75) < 1e-9 &&
+        Math.abs(c75.layoutWidth * c75.condenseScale - 390) < 1e-6 &&
+        Math.abs((c75.layoutColumnWidth + c75.layoutGap) * c75.condenseScale - 390) < 1e-6 &&
+        c100.condenseScale === 1 && c100.layoutWidth === 390 &&
+        c125.columns === 2 && Math.abs(c125.condenseScale - 1.25) < 1e-9 &&
+        Math.abs(2 * (c125.layoutColumnWidth + c125.layoutGap) * c125.condenseScale - 801) < 1e-6) {
+      pass('paged condense inverse layout geometry preserves exact visual viewport and spread widths');
+    } else {
+      fail('paged condense inverse layout geometry drifted');
+    }
+    const f2 = fixture();
+    f2.api.configure({ condensePct: 75, pageAnimation: 'CURL_SHADOW' });
+    f2.api.recalc(0);
+    const st75 = f2.api.getState();
+    const sheet75 = f2.doc.getElementById('paged-engine-style')?.textContent || '';
+    const bodyT75 = f2.doc.body.style.getPropertyValue('transform');
+    if (st75.condensePct === 75 && st75.pageW === 400 && st75.total === 3 &&
+        /scaleX\(0\.75\)/.test(bodyT75) &&
+        /transform:scaleX\(1\.3333\)!important/.test(sheet75) &&
+        /max-width:75%!important/.test(sheet75) &&
+        /svg svg.*transform:none!important/.test(sheet75)) {
+      pass('paged condense applies scaleX(0.75), visual pageW, total=3, media counter-scale, and nested svg reset');
+    } else {
+      fail('paged condense style/transform contract mismatch', JSON.stringify({ st75, bodyT75, sheetLen: sheet75.length }));
+    }
+    f2.api.setCondensePct(125);
+    const st125 = f2.api.getState();
+    const sheet125 = f2.doc.getElementById('paged-engine-style')?.textContent || '';
+    if (st125.condensePct === 125 && st125.pageW === 400 && st125.total === 5 &&
+        /scaleX\(1\.25\)/.test(f2.doc.body.style.getPropertyValue('transform')) &&
+        /transform:scaleX\(0\.8\)!important/.test(sheet125)) {
+      pass('paged condense applies scaleX(1.25), visual pageW, total=5, and 0.8 media counter-scale');
+    } else {
+      fail('paged condense 125% contract mismatch', JSON.stringify({ st125, bodyT: f2.doc.body.style.getPropertyValue('transform') }));
+    }
+    f2.api.setCondensePct(100);
+    const st100 = f2.api.getState();
+    const sheet100 = f2.doc.getElementById('paged-engine-style')?.textContent || '';
+    if (st100.total === 4 && !/scaleX\(/.test(f2.doc.body.style.getPropertyValue('transform')) && !/transform:scaleX\(/.test(sheet100)) {
+      pass('paged condense 100% neutral restores exact unscaled transforms, total=4, and CSS');
+    } else {
+      fail('paged condense 100% left residual scaleX transforms');
+    }
   }
 
   {
@@ -1101,10 +1151,578 @@ function checkPublisherFonts() {
   else fail('publisher font mapping exact cascade, idempotence or restoration');
 }
 
+function checkTypographyAids() {
+  const script = read('app/src/main/assets/reader-typography-aids.js');
+  checkParses('reader-typography-aids.js', script);
+
+  const engineSrc = read('app/src/main/assets/paged-engine.js');
+  if (engineSrc.includes('global.__lexiPagedMarginLeftPx = g.left;') &&
+      engineSrc.includes('global.lexiApplyTypographyAids(document.body, global.__lexiTypographyConfig)') &&
+      engineSrc.includes('global.lexiApplyTypographyAidsTo(probe, global.__lexiTypographyConfig)') &&
+      engineSrc.includes('global.lexiApplyTypographyAidsTo(nextEl, global.__lexiTypographyConfig)')) {
+    pass('paged-engine.js wires R1/R2/R3 typography aids to body, probes, and neighbor clones');
+  } else {
+    fail('paged-engine.js wires R1/R2/R3 typography aids to body, probes, and neighbor clones');
+  }
+
+  function makeTypoFixture(opts = {}) {
+    const styleSheets = opts.styleSheets || [];
+    const themeEl = { id: 'lexi-theme-style', disabled: false };
+    const userEl = { id: 'lexi-user-css', disabled: false };
+    const doc = { styleSheets };
+
+    class Elem {
+      constructor(tag, attrs = {}, parent = null) {
+        this.tagName = tag.toUpperCase();
+        this.nodeType = tag === '#text' ? 3 : 1;
+        this.nodeValue = '';
+        this.attrs = { ...attrs };
+        this.children = [];
+        this.parentNode = parent;
+        this.ownerDocument = doc;
+        this._inlineStyle = { ...((attrs && attrs._style) || {}) };
+        this._comp = { ...((attrs && attrs._comp) || {}) };
+        this._pseudo = (attrs && attrs._pseudo) || null;
+        this._quoteVisualW = attrs && attrs._quoteVisualW;
+        const props = {};
+        const self = this;
+        this.style = {
+          get textAlign() { return self._inlineStyle.textAlign || ''; },
+          setProperty(k, v) { props[k] = String(v); },
+          getPropertyValue(k) { return props[k] || ''; },
+          removeProperty(k) { delete props[k]; }
+        };
+        this.classList = {
+          contains(cls) {
+            return String(self.attrs.class || '').split(/\s+/).includes(cls);
+          }
+        };
+      }
+      get id() { return this.attrs.id || ''; }
+      set id(v) { this.attrs.id = v; }
+      get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
+      get childNodes() { return this.children; }
+      get firstChild() { return this.children[0] || null; }
+      get nextSibling() {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.children.indexOf(this);
+        return idx >= 0 && idx + 1 < this.parentNode.children.length ? this.parentNode.children[idx + 1] : null;
+      }
+      get textContent() {
+        if (this.nodeType === 3) return this.nodeValue;
+        return this.children.map(c => c.textContent).join('');
+      }
+      appendChild(child) {
+        if (child.parentNode) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx >= 0) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      }
+      addText(t) {
+        const tn = new Elem('#text');
+        tn.nodeValue = t;
+        return this.appendChild(tn);
+      }
+      setAttribute(k, v) { this.attrs[k] = String(v); }
+      getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+      removeAttribute(k) { delete this.attrs[k]; }
+      matches(sel) {
+        const s = sel.trim();
+        if (s.startsWith('.')) return this.classList.contains(s.slice(1));
+        if (s.startsWith('p.')) return this.tagName === 'P' && this.classList.contains(s.slice(2));
+        return this.tagName.toLowerCase() === s.toLowerCase();
+      }
+      closest(sel) {
+        const tags = sel.split(',').map(x => x.trim().toLowerCase());
+        let cur = this;
+        while (cur && cur.nodeType === 1) {
+          for (const item of tags) {
+            if (item === '[aria-hidden="true"]' && cur.attrs['aria-hidden'] === 'true') return cur;
+            if (cur.tagName.toLowerCase() === item) return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+      querySelectorAll(sel) {
+        const out = [];
+        const parts = sel.split(',').map(x => x.trim());
+        const matchOne = (el, q) => {
+          if (q === '[style]') return true;
+          if (q.startsWith('[') && q.endsWith(']')) {
+            const attr = q.slice(1, -1);
+            return attr in el.attrs;
+          }
+          return el.tagName.toLowerCase() === q.toLowerCase();
+        };
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (c.nodeType === 1) {
+              if (parts.some(q => matchOne(c, q))) out.push(c);
+              walk(c);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      }
+      compareDocumentPosition(other) {
+        // Simple linear traversal order check
+        const order = [];
+        const collect = (n) => { order.push(n); for (const c of n.children) collect(c); };
+        collect(doc.body);
+        const a = order.indexOf(this), b = order.indexOf(other);
+        return a >= 0 && b > a ? 4 : 0;
+      }
+    }
+
+    doc.documentElement = new Elem('html');
+    doc.body = new Elem('body', { _comp: opts.bodyComp || { fontFamily: 'Serif', paddingLeft: '0px', paddingRight: '0px', marginLeft: '0px', marginRight: '0px' } }, doc.documentElement);
+    doc.documentElement.appendChild(doc.body);
+    doc.getElementById = id => (id === 'lexi-theme-style' ? themeEl : id === 'lexi-user-css' ? userEl : null);
+    doc.createElement = tag => new Elem(tag);
+    doc.createTreeWalker = (el) => {
+      const nodes = [];
+      const walk = n => { for (const c of n.children) { if (c.nodeType === 3) nodes.push(c); else walk(c); } };
+      walk(el);
+      return { nextNode: () => nodes.shift() || null };
+    };
+    doc.createRange = () => {
+      let targetNode = null;
+      return {
+        setStart(n) { targetNode = n; },
+        setEnd() {},
+        getBoundingClientRect() {
+          let cur = targetNode;
+          while (cur) {
+            if (typeof cur._quoteVisualW === 'number') return { width: cur._quoteVisualW, left: 0 };
+            cur = cur.parentNode;
+          }
+          return { width: 8, left: 0 };
+        }
+      };
+    };
+
+    const sandbox = {
+      document: doc,
+      NodeFilter: { SHOW_TEXT: 4 },
+      Map, Set, WeakMap,
+      matchMedia: (q) => ({ matches: q === '(min-width: 100px)' }),
+      CSS: { supports: () => false },
+      getComputedStyle: (el, pseudo) => {
+        if (pseudo === '::first-letter' && el._pseudo) return el._pseudo;
+        const c = el._comp || {};
+        // Simulate theme override effect only when #lexi-theme-style is NOT disabled
+        const indentVal = (!themeEl.disabled && el.attrs && el.attrs['data-lexi-prose-indent'] === '1' && typeof opts.activeIndentPx === 'number')
+          ? `${opts.activeIndentPx}px`
+          : (c.textIndent || '0px');
+        return {
+          textAlign: (!themeEl.disabled && opts.forceCenterOverride) ? 'center' : (c.textAlign || 'start'),
+          direction: c.direction || 'ltr',
+          fontSize: c.fontSize || '16px',
+          fontFamily: c.fontFamily || 'Serif',
+          textIndent: indentVal,
+          paddingLeft: c.paddingLeft || '0px',
+          paddingRight: c.paddingRight || '0px',
+          marginLeft: c.marginLeft || '0px',
+          marginRight: c.marginRight || '0px',
+          cssFloat: c.cssFloat || 'none',
+          float: c.float || 'none'
+        };
+      },
+      console
+    };
+    doc.defaultView = sandbox;
+    sandbox.window = sandbox;
+    sandbox.__lexiForceNativeHangingPunctuation = opts.nativeHanging === true;
+    sandbox.__lexiPagedMode = !!opts.pagedMode;
+    sandbox.__lexiPagedMarginLeftPx = opts.pagedMarginLeftPx || 0;
+    sandbox.__lexiPagedMarginRightPx = opts.pagedMarginRightPx || 0;
+    vm.runInContext(script, vm.createContext(sandbox));
+    return { doc, win: sandbox, Elem, themeEl };
+  }
+
+  // Test 1: R1 + R2 (publisher ::first-letter via @media, inline span.dropcap in .lexi-s, non-cap em)
+  {
+    const mediaRule = {
+      media: { mediaText: '(min-width: 100px)' },
+      conditionText: '(min-width: 100px)',
+      cssRules: [{ selectorText: 'p.pubcap::first-letter', style: { getPropertyValue: k => (k === 'float' ? 'left' : k === 'font-size' ? '3em' : '') } }]
+    };
+    const f = makeTypoFixture({ styleSheets: [{ ownerNode: { id: 'pub-css' }, cssRules: [mediaRule] }], activeIndentPx: 24 });
+    const b = f.doc.body;
+
+    const h1 = b.appendChild(new f.Elem('h1')); h1.addText('Chapter One');
+    const ornament = b.appendChild(new f.Elem('p')); ornament.addText('* * *');
+    const pCentered = b.appendChild(new f.Elem('p', { _comp: { textAlign: 'center' } })); pCentered.addText('Signed, Author');
+    const pRightLtr = b.appendChild(new f.Elem('p', { _comp: { textAlign: 'right', direction: 'ltr' } })); pRightLtr.addText('Fin.');
+    const pRtl = b.appendChild(new f.Elem('p', { dir: 'rtl', _comp: { textAlign: 'right', direction: 'rtl' } })); pRtl.addText('مرحبا بالعالم');
+
+    // Publisher ::first-letter drop cap
+    const pPubCap = b.appendChild(new f.Elem('p', { class: 'pubcap' }));
+    pPubCap.addText('Long ago there lived a king.');
+
+    // Publisher inline span.dropcap wrapped inside .lexi-s sentence span
+    const pSpanCap = b.appendChild(new f.Elem('p'));
+    const sentCap = pSpanCap.appendChild(new f.Elem('span', { class: 'lexi-s', 'data-idx': '0' }));
+    const dropSpan = sentCap.appendChild(new f.Elem('span', { class: 'dropcap', _comp: { cssFloat: 'left', fontSize: '36px' } }));
+    dropSpan.addText('I');
+    sentCap.addText('n the beginning.');
+
+    // Normal prose starting with ordinary italic emphasis + containing footnote link
+    const pProse = b.appendChild(new f.Elem('p'));
+    const sentProse = pProse.appendChild(new f.Elem('span', { class: 'lexi-s', 'data-idx': '1' }));
+    const emLead = sentProse.appendChild(new f.Elem('em')); emLead.addText('Quietly');
+    sentProse.addText(' she stepped inside');
+    const fnRef = sentProse.appendChild(new f.Elem('a', { 'epub:type': 'noteref', href: '#fn1' })); fnRef.addText('1');
+
+    const asideNote = b.appendChild(new f.Elem('aside', { 'epub:type': 'footnote' }));
+    const pNote = asideNote.appendChild(new f.Elem('p')); pNote.addText('A footnote explanation.');
+    const ul = b.appendChild(new f.Elem('ul'));
+    const li = ul.appendChild(new f.Elem('li')); li.addText('Bullet item');
+
+    const origText = b.textContent;
+
+    // 1a. ORIGINAL dropCap + indent 1.5em: publisher drop caps get zero indent; only prose gets indent
+    f.win.lexiApplyTypographyAids(b, { usePublisherStyling: true, dropCapMode: 'ORIGINAL', indentEm: 1.5, hangingPunctuation: false, condensePct: 100 });
+    const r1Pass =
+      !h1.attrs['data-lexi-prose-indent'] &&
+      !ornament.attrs['data-lexi-prose-indent'] &&
+      !pCentered.attrs['data-lexi-prose-indent'] &&
+      !pRightLtr.attrs['data-lexi-prose-indent'] &&
+      !pNote.attrs['data-lexi-prose-indent'] &&
+      !li.attrs['data-lexi-prose-indent'] &&
+      !pPubCap.attrs['data-lexi-prose-indent'] &&
+      !pSpanCap.attrs['data-lexi-prose-indent'] &&
+      pRtl.attrs['data-lexi-prose-indent'] === '1' &&
+      pProse.attrs['data-lexi-prose-indent'] === '1' &&
+      b.textContent === origText;
+    if (r1Pass) pass('R1: prose indent applies only to genuine prose (RTL start included, footnotes/ornaments/dropcaps excluded)');
+    else fail('R1: prose indent eligibility failed', JSON.stringify({
+      pubCap: pPubCap.attrs, spanCap: pSpanCap.attrs, rtl: pRtl.attrs, prose: pProse.attrs
+    }));
+
+    // 1b. CLAMP mode marks paragraph + pseudo/inline cap without deleting text
+    f.win.lexiApplyTypographyAids(b, { usePublisherStyling: true, dropCapMode: 'CLAMP', indentEm: 1.5, hangingPunctuation: false, condensePct: 100 });
+    if (pPubCap.attrs['data-lexi-drop-paragraph'] === '1' && pPubCap.attrs['data-lexi-drop-pseudo'] === '1' &&
+        pSpanCap.attrs['data-lexi-drop-paragraph'] === '1' && dropSpan.attrs['data-lexi-drop-letter'] === '1' &&
+        !pProse.attrs['data-lexi-drop-paragraph'] && !emLead.attrs['data-lexi-drop-letter'] &&
+        !pPubCap.attrs['data-lexi-prose-indent']) {
+      pass('R2 CLAMP: marks publisher ::first-letter & inline cap span cleanly, preserves normal leading <em>');
+    } else {
+      fail('R2 CLAMP: drop-cap marker detection failed', JSON.stringify({
+        pubCap: pPubCap.attrs, spanCap: pSpanCap.attrs, dropSpan: dropSpan.attrs
+      }));
+    }
+
+    // 1c. OFF mode clears drop-cap layout marker and restores indent on previously capped prose
+    f.win.lexiApplyTypographyAids(b, { usePublisherStyling: true, dropCapMode: 'OFF', indentEm: 1.5, hangingPunctuation: false, condensePct: 100 });
+    if (!pPubCap.attrs['data-lexi-drop-paragraph'] && pPubCap.attrs['data-lexi-drop-pseudo'] === '1' &&
+        dropSpan.attrs['data-lexi-drop-letter'] === '1' &&
+        pPubCap.attrs['data-lexi-prose-indent'] === '1' && pSpanCap.attrs['data-lexi-prose-indent'] === '1') {
+      pass('R2 OFF: suppresses cap markers without deleting glyphs and restores prose indent eligibility');
+    } else {
+      fail('R2 OFF: drop-cap suppression failed');
+    }
+
+    // 1d. ADD mode does not stack second cap on existing publisher drop cap, and reset to ORIGINAL clears all markers
+    const fAdd = makeTypoFixture({});
+    const b2 = fAdd.doc.body;
+    const heading2 = b2.appendChild(new fAdd.Elem('h2')); heading2.addText('Prologue');
+    const orn2 = b2.appendChild(new fAdd.Elem('p')); orn2.addText('***');
+    const capExisting = b2.appendChild(new fAdd.Elem('p', { _pseudo: { float: 'left', fontSize: '40px' } }));
+    capExisting.addText('Already capped.');
+    const firstPlain = b2.appendChild(new fAdd.Elem('p')); firstPlain.addText('First plain paragraph.');
+    const secondPlain = b2.appendChild(new fAdd.Elem('p')); secondPlain.addText('Second plain paragraph.');
+    fAdd.win.lexiApplyTypographyAids(b2, { usePublisherStyling: true, dropCapMode: 'ADD', indentEm: 1.2, hangingPunctuation: false, condensePct: 100 });
+    if (!heading2.attrs['data-lexi-drop-add'] && !orn2.attrs['data-lexi-drop-add'] &&
+        !capExisting.attrs['data-lexi-drop-add'] && firstPlain.attrs['data-lexi-drop-add'] === '1' &&
+        !secondPlain.attrs['data-lexi-drop-add'] && !firstPlain.attrs['data-lexi-prose-indent'] &&
+        secondPlain.attrs['data-lexi-prose-indent'] === '1') {
+      pass('R2 ADD: targets first plain prose paragraph without stacking on existing publisher cap');
+    } else {
+      fail('R2 ADD: synthetic drop-cap targeting failed');
+    }
+    fAdd.win.lexiApplyTypographyAids(b2, { usePublisherStyling: true, dropCapMode: 'ORIGINAL', indentEm: null, hangingPunctuation: false, condensePct: 100 });
+    if (!firstPlain.attrs['data-lexi-drop-add'] && !secondPlain.attrs['data-lexi-prose-indent']) {
+      pass('R2 ORIGINAL: switching back removes helper-owned markers cleanly');
+    } else {
+      fail('R2 ORIGINAL: residual markers remained');
+    }
+  }
+
+  // Test 2: R3 Hanging punctuation (fallback math, non-zero indent, zero vs wide gutter, Condense 75/125, CJK, negative checks, native)
+  {
+    const f = makeTypoFixture({ nativeHanging: false, activeIndentPx: 0 });
+    const b = f.doc.body;
+    const pOpen = b.appendChild(new f.Elem('p', { _quoteVisualW: 8 })); pOpen.addText('\u201CHello,\u201D she said.');
+    const pAscii = b.appendChild(new f.Elem('p', { _quoteVisualW: 7 })); pAscii.addText('"Indeed."');
+    const pCjk = b.appendChild(new f.Elem('p', { _quoteVisualW: 14 })); pCjk.addText('\u300Cこんにちは\u300D');
+    const bqQuote = b.appendChild(new f.Elem('blockquote', { _quoteVisualW: 8 })); bqQuote.addText('\u201CA quote.\u201D');
+    const pApos = b.appendChild(new f.Elem('p')); pApos.addText("Don't open with middle apostrophe.");
+    const pLinkOnly = b.appendChild(new f.Elem('p'));
+    const aOnly = pLinkOnly.appendChild(new f.Elem('a', { href: '#x' })); aOnly.addText('\u201CLink\u201D');
+    const pCapQuote = b.appendChild(new f.Elem('p', { _pseudo: { float: 'left', fontSize: '42px' }, _quoteVisualW: 8 }));
+    pCapQuote.addText('\u201CWhoa');
+
+    // 2a. Fallback with 0 indent and 0 gutter -> negative indent, compensating inline padding
+    f.win.lexiApplyTypographyAids(b, { usePublisherStyling: true, dropCapMode: 'ORIGINAL', indentEm: null, hangingPunctuation: true, condensePct: 100 });
+    const zeroGutterOk =
+      pOpen.attrs['data-lexi-hang-fallback'] === '1' &&
+      pOpen.style.getPropertyValue('--lexi-hang-indent') === '-8px' &&
+      pOpen.style.getPropertyValue('--lexi-hang-pad') === '8px' &&
+      pAscii.attrs['data-lexi-hang-fallback'] === '1' &&
+      pCjk.attrs['data-lexi-hang-fallback'] === '1' &&
+      bqQuote.attrs['data-lexi-hang-fallback'] === '1' &&
+      !pApos.attrs['data-lexi-hang-fallback'] &&
+      !pLinkOnly.attrs['data-lexi-hang-fallback'] &&
+      !pCapQuote.attrs['data-lexi-hang-fallback'];
+    if (zeroGutterOk) pass('R3 fallback (zero gutter, zero indent): compensates padding, covers curly/ASCII/CJK/blockquote, skips mid-apostrophe/link-only/drop-cap');
+    else fail('R3 fallback zero-gutter failed', pOpen.style.getPropertyValue('--lexi-hang-indent') + '/' + pOpen.style.getPropertyValue('--lexi-hang-pad'));
+
+    // 2b. Wide gutter (24px body padding) -> no extra paragraph padding needed
+    b._comp.paddingLeft = '24px';
+    f.win.lexiApplyTypographyAids(b, { usePublisherStyling: true, dropCapMode: 'ORIGINAL', indentEm: null, hangingPunctuation: true, condensePct: 100 });
+    if (pOpen.style.getPropertyValue('--lexi-hang-indent') === '-8px' &&
+        pOpen.style.getPropertyValue('--lexi-hang-pad') === '0px') {
+      pass('R3 fallback (wide gutter): uses negative indent cleanly with zero extra padding');
+    } else {
+      fail('R3 fallback wide-gutter failed', pOpen.style.getPropertyValue('--lexi-hang-pad'));
+    }
+
+    // 2c. Non-zero indent (24px) with Condense 75% (visual quote width 6px / 0.75 = 8px layout width)
+    const fCond = makeTypoFixture({ nativeHanging: false, activeIndentPx: 24 });
+    const pC = fCond.doc.body.appendChild(new fCond.Elem('p', { _quoteVisualW: 6 }));
+    pC.addText('\u201CIndent plus condense.\u201D');
+    fCond.win.lexiApplyTypographyAids(fCond.doc.body, { usePublisherStyling: false, dropCapMode: 'ORIGINAL', indentEm: 1.5, hangingPunctuation: true, condensePct: 75 });
+    if (pC.attrs['data-lexi-hang-fallback'] === '1' &&
+        pC.style.getPropertyValue('--lexi-hang-indent') === '16px' &&
+        pC.style.getPropertyValue('--lexi-hang-pad') === '0px') {
+      pass('R3 fallback + R1 nonzero indent + 75% Condense converts visual glyph width once to layout px (24 - 8 = 16px)');
+    } else {
+      fail('R3 nonzero indent + Condense failed', pC.style.getPropertyValue('--lexi-hang-indent') + '/' + pC.style.getPropertyValue('--lexi-hang-pad'));
+    }
+
+    // 2d. Turning hangingPunctuation OFF clears fallback properties & attributes
+    fCond.win.lexiApplyTypographyAids(fCond.doc.body, { usePublisherStyling: false, dropCapMode: 'ORIGINAL', indentEm: 1.5, hangingPunctuation: false, condensePct: 75 });
+    if (!pC.attrs['data-lexi-hang-fallback'] && !pC.style.getPropertyValue('--lexi-hang-indent') && pC.attrs['data-lexi-prose-indent'] === '1') {
+      pass('R3 OFF: clears fallback custom properties and restores clean R1 indent');
+    } else {
+      fail('R3 OFF cleanup failed');
+    }
+
+    // 2e. Native forced supported path emits data-lexi-hang-native without fallback CSS vars
+    const fNat = makeTypoFixture({ nativeHanging: true, activeIndentPx: 24 });
+    const pNat = fNat.doc.body.appendChild(new fNat.Elem('p', { _quoteVisualW: 8 }));
+    pNat.addText('\u201CNative.\u201D');
+    fNat.win.lexiApplyTypographyAids(fNat.doc.body, { usePublisherStyling: true, dropCapMode: 'ORIGINAL', indentEm: 1.5, hangingPunctuation: true, condensePct: 100 });
+    if (pNat.attrs['data-lexi-hang-native'] === '1' && !pNat.attrs['data-lexi-hang-fallback'] && !pNat.style.getPropertyValue('--lexi-hang-indent')) {
+      pass('R3 native supported: emits data-lexi-hang-native without mixing fallback vars');
+    } else {
+      fail('R3 native path failed');
+    }
+  }
+}
+
+function checkFootnoteClassifier(injected) {
+  const sandbox = makeContext();
+  const byId = new Map();
+  let lastFootnoteJson = null;
+  let lastBacklinkHref = null;
+  let lastInternalHref = null;
+  let clickListener = null;
+
+  class MiniEl {
+    constructor(tag, attrs = {}, text = '') {
+      this.tagName = tag.toUpperCase();
+      this.nodeType = 1;
+      this.attrs = { ...attrs };
+      this.children = [];
+      this.parentNode = null;
+      this._text = text;
+      if (this.attrs.id) byId.set(this.attrs.id, this);
+    }
+    get childNodes() {
+      const nodes = [];
+      if (this._text) nodes.push({ nodeType: 3, textContent: this._text });
+      for (const c of this.children) nodes.push(c);
+      return nodes;
+    }
+    get textContent() {
+      return (this._text || '') + this.children.map(c => c.textContent || '').join('');
+    }
+    set textContent(v) { this._text = String(v); }
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+    closest(sel) {
+      const parts = sel.split(',').map(s => s.trim().toLowerCase());
+      let cur = this;
+      while (cur && cur.nodeType === 1) {
+        for (const p of parts) {
+          if (p.startsWith('#') && cur.attrs.id === p.slice(1)) return cur;
+          if (p.startsWith('.') && (cur.attrs.class || '').split(/\s+/).includes(p.slice(1))) return cur;
+          if (cur.tagName.toLowerCase() === p) return cur;
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelector(sel) {
+      const wanted = sel.split(',').map(s => s.trim().toUpperCase());
+      for (const c of this.children) {
+        if (wanted.includes(c.tagName)) return c;
+        const inner = c.querySelector ? c.querySelector(sel) : null;
+        if (inner) return inner;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const wanted = sel.split(',').map(s => s.trim().toUpperCase());
+      const visit = (n) => {
+        for (const c of n.children || []) {
+          if (wanted.includes(c.tagName)) out.push(c);
+          visit(c);
+        }
+      };
+      visit(this);
+      return out;
+    }
+  }
+
+  sandbox.document.getElementById = id => byId.get(id) || null;
+  sandbox.document.addEventListener = (type, fn) => { if (type === 'click') clickListener = fn; };
+  sandbox.LexiBridge = {
+    onFootnoteLinkClicked: (json) => { lastFootnoteJson = JSON.parse(json); },
+    onFootnoteBacklinkClicked: (href) => { lastBacklinkHref = href; },
+    onInternalLinkClicked: (href) => { lastInternalHref = href; },
+    onExternalLinkClicked: () => {},
+    onSentenceTapped: () => {},
+    onCenterTapped: () => {}
+  };
+  vm.runInNewContext(injected, sandbox, { filename: 'footnote-fixture.js' });
+
+  const fnAside = new MiniEl('aside', { id: 'fn1', 'epub:type': 'footnote' });
+  const fnP = fnAside.appendChild(new MiniEl('p', {}, 'Footnote body without backlink glyph. '));
+  const fnBack = fnP.appendChild(new MiniEl('a', { href: '#ref1', 'epub:type': 'backlink' }, '\u21a9'));
+
+  const multiNoteSec = new MiniEl('section', { 'epub:type': 'footnotes' });
+  multiNoteSec.appendChild(new MiniEl('p', { id: 'fn2' }, 'Second note only.'));
+  multiNoteSec.appendChild(new MiniEl('p', { id: 'fn3' }, 'Third note should not appear.'));
+
+  const epub2NoteP = new MiniEl('p', { id: 'fn4' }, '4. Unmarked EPUB2 footnote text. ');
+  epub2NoteP.appendChild(new MiniEl('a', { href: '#ref4' }, '\u21a9'));
+
+  const imgAside = new MiniEl('aside', { id: 'fn_img', 'epub:type': 'footnote' });
+  const imgP = imgAside.appendChild(new MiniEl('p', {}, 'Diagram note '));
+  imgP.appendChild(new MiniEl('img', { src: 'fig.png' }));
+
+  const bodyP = new MiniEl('p', { id: 'ref1' }, 'Narrative ');
+  const supWrap = bodyP.appendChild(new MiniEl('sup', { class: 'footnote' }));
+  const noterefA = supWrap.appendChild(new MiniEl('a', { href: '#fn1', 'epub:type': 'noteref', id: 'r1' }, '1'));
+
+  const epub2Sup = bodyP.appendChild(new MiniEl('sup', { id: 'ref4' }));
+  const epub2A = epub2Sup.appendChild(new MiniEl('a', { href: '#fn4' }, '4'));
+
+  const tocNav = new MiniEl('nav', { 'epub:type': 'toc' });
+  const tocLink = tocNav.appendChild(new MiniEl('a', { href: 'note-taking.xhtml#sec2' }, '2'));
+  const regularSection = new MiniEl('h2', { id: 'sec_ordinary' }, 'Regular Section');
+  const ordinaryAnchor = bodyP.appendChild(new MiniEl('a', { href: '#sec_ordinary' }, '1'));
+  const otherNoteAside = new MiniEl('aside', { id: 'fn_other', 'epub:type': 'footnote' });
+  const insideNoteLink = otherNoteAside.appendChild(new MiniEl('a', { href: 'ch02.xhtml#part1' }, 'See Chapter 2'));
+
+  const crossRefSup = bodyP.appendChild(new MiniEl('sup', {}));
+  const crossRef = crossRefSup.appendChild(new MiniEl('a', { href: 'notes.xhtml#en9' }, '9'));
+
+  const a1 = sandbox.window.lexiClassifyLocalLink(noterefA, '#fn1', '#fn1');
+  if (a1.kind === 'note' && a1.sameDocResolved && a1.bodyText === 'Footnote body without backlink glyph.' && a1.originAnchorId === 'r1') {
+    pass('R5 JS classifier: sup.footnote a[epub:type=noteref] resolves target note and strips backlink');
+  } else {
+    fail('R5 noteref classification failed', JSON.stringify(a1));
+  }
+
+  const a2 = sandbox.window.lexiClassifyLocalLink(epub2A, '#fn4', '#fn4');
+  if (a2.kind === 'note' && a2.bodyText === '4. Unmarked EPUB2 footnote text.') {
+    pass('R5 JS classifier: EPUB2 sup unmarked marker resolves credible numbered note');
+  } else {
+    fail('R5 EPUB2 classification failed', JSON.stringify(a2));
+  }
+
+  const aMulti = sandbox.window.lexiClassifyLocalLink(
+    new MiniEl('a', { href: '#fn2', 'epub:type': 'noteref' }, '2'), '#fn2', '#fn2'
+  );
+  if (aMulti.kind === 'note' && aMulti.bodyText === 'Second note only.' && !aMulti.bodyText.includes('Third note')) {
+    pass('R5 JS classifier: extracts only matching note from multi-note section');
+  } else {
+    fail('R5 single note isolation failed', JSON.stringify(aMulti));
+  }
+
+  const aImg = sandbox.window.lexiClassifyLocalLink(
+    new MiniEl('a', { href: '#fn_img', 'epub:type': 'noteref' }, 'img'), '#fn_img', '#fn_img'
+  );
+  if (aImg.kind === 'note' && aImg.isComplex === true) {
+    pass('R5 JS classifier: flags complex image note cleanly');
+  } else {
+    fail('R5 complex note flag failed', JSON.stringify(aImg));
+  }
+
+  const aCross = sandbox.window.lexiClassifyLocalLink(crossRef, 'notes.xhtml#en9', 'https://appassets.androidplatform.net/epub/OEBPS/notes.xhtml#en9');
+  if (aCross.kind === 'note' && aCross.sameDocResolved === false && aCross.targetAnchor === 'en9') {
+    pass('R5 JS classifier: cross-document endnote emits deferred lookup payload');
+  } else {
+    fail('R5 cross-doc endnote failed', JSON.stringify(aCross));
+  }
+
+  const aBack = sandbox.window.lexiClassifyLocalLink(fnBack, '#ref1', '#ref1');
+  if (aBack.kind === 'noteBacklink') {
+    pass('R5 JS classifier: explicit backlink inside footnote classified as noteBacklink');
+  } else {
+    fail('R5 backlink failed', JSON.stringify(aBack));
+  }
+
+  const aToc = sandbox.window.lexiClassifyLocalLink(tocLink, 'note-taking.xhtml#sec2', 'note-taking.xhtml#sec2');
+  const aOrd = sandbox.window.lexiClassifyLocalLink(ordinaryAnchor, '#sec_ordinary', '#sec_ordinary');
+  const aInNote = sandbox.window.lexiClassifyLocalLink(insideNoteLink, 'ch02.xhtml#part1', 'ch02.xhtml#part1');
+  if (aToc.kind === 'internal' && aOrd.kind === 'internal' && aInNote.kind === 'internal') {
+    pass('R5 JS classifier: TOC link, non-note body anchor, and ordinary link inside note remain internal');
+  } else {
+    fail('R5 non-note exclusion failed', JSON.stringify({ aToc, aOrd, aInNote }));
+  }
+
+  // Click handler guards: stage/clone clicks ignored; live footnote calls LexiBridge.onFootnoteLinkClicked
+  const turnStage = new MiniEl('div', { id: 'lexi-turn-stage' });
+  const clonedA = turnStage.appendChild(new MiniEl('a', { href: '#fn1', 'epub:type': 'noteref' }, '1'));
+  lastFootnoteJson = null;
+  clickListener({ target: clonedA, preventDefault: () => {}, stopPropagation: () => {} });
+  if (lastFootnoteJson === null) {
+    pass('R5 click guard: #lexi-turn-stage clones ignored cleanly');
+  } else {
+    fail('R5 click guard leaked clone click');
+  }
+  clickListener({ target: noterefA, preventDefault: () => {}, stopPropagation: () => {} });
+  if (lastFootnoteJson && lastFootnoteJson.kind === 'note') {
+    pass('R5 click dispatch: routes live footnote click through LexiBridge.onFootnoteLinkClicked');
+  } else {
+    fail('R5 click dispatch failed');
+  }
+}
+
 // -------------------------------------------------------------------- main
 
 try {
   checkPublisherFonts();
+  checkTypographyAids();
   const layoutSource=fs.readFileSync(path.join(root,'app/src/main/assets/paged-engine.js'),'utf8');
   if(layoutSource.includes('prevPageW !== S.pageW || S.neighborLayoutDirty') &&
      layoutSource.includes('global.lexiApplyReadingAidsTo(probe,global.__lexiReadingAids.bionic,global.__lexiReadingAids.firstWord)'))
@@ -1113,6 +1731,7 @@ try {
   const injected = extractInjectedReaderJs();
   checkParses('injected reader JS', injected);
   const win = loadReader(injected);
+  checkFootnoteClassifier(injected);
   if (typeof win.lexiRepaintWordHighlight === 'function') {
     pass('lexiRepaintWordHighlight is installed');
   } else {

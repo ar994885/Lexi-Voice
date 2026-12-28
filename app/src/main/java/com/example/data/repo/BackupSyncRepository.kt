@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.db.BookmarkEntity
 import com.example.data.db.LexiDatabase
@@ -11,6 +12,10 @@ import com.example.data.db.PronunciationRuleEntity
 import com.example.data.db.PronunciationScope
 import com.example.data.prefs.PreferencesRepository
 import com.example.data.prefs.ReaderOptionsRestoreSummary
+import com.example.export.LowStorageException
+import com.example.export.PreflightVerdict
+import com.example.export.SafPromoteHelper
+import com.example.export.StoragePreflight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,8 +26,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 
 data class ImportBackupSummary(
     val addedRules: Int = 0,
@@ -482,24 +491,53 @@ class BackupSyncRepository(
         )
     }
 
-    suspend fun exportToUri(uri: Uri, includeReaderOptions: Boolean = false): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val json = exportToJsonString(includeReaderOptions)
-            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                out.write(json.toByteArray(StandardCharsets.UTF_8))
+    suspend fun exportToUriChecked(uri: Uri, includeReaderOptions: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val jsonBytes = exportToJsonString(includeReaderOptions).toByteArray(StandardCharsets.UTF_8)
+            val preflight = StoragePreflight.preflightBackupUri(context, uri, jsonBytes.size.toLong())
+            if (preflight is PreflightVerdict.Insufficient) {
+                return@withContext Result.failure(LowStorageException(preflight.message))
+            }
+            if (uri.scheme.equals("file", ignoreCase = true)) {
+                val path = uri.path ?: return@withContext Result.failure(IOException("Cannot open backup destination"))
+                writeFileAtomically(File(path), jsonBytes)
+                return@withContext Result.success(Unit)
+            }
+            val stream = context.contentResolver.openOutputStream(uri, "wt")
+                ?: context.contentResolver.openOutputStream(uri)
+                ?: return@withContext Result.failure(IOException("Cannot open backup destination"))
+            stream.use { out ->
+                out.write(jsonBytes)
                 out.flush()
-            } ?: context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(json.toByteArray(StandardCharsets.UTF_8))
-                out.flush()
-            } ?: return@runCatching false
-            true
-        }.getOrDefault(false)
+            }
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            if (t is LowStorageException) {
+                Result.failure(t)
+            } else if (StoragePreflight.isOutOfSpaceError(t)) {
+                Result.failure(
+                    LowStorageException(
+                        "Not enough storage to save the backup. Your previous backup file was not modified.",
+                        t
+                    )
+                )
+            } else {
+                Result.failure(t)
+            }
+        }
     }
 
-    suspend fun importFromUri(uri: Uri, restoreReaderOptions: Boolean = false,strictBookIdentity:Boolean=false): Result<ImportBackupSummary> = withContext(Dispatchers.IO) {
+    suspend fun exportToUri(uri: Uri, includeReaderOptions: Boolean = false): Boolean =
+        exportToUriChecked(uri, includeReaderOptions).isSuccess
+
+    suspend fun importFromUri(uri: Uri, restoreReaderOptions: Boolean = false, strictBookIdentity: Boolean = false): Result<ImportBackupSummary> = withContext(Dispatchers.IO) {
         runCatching {
+            val declaredSize = StoragePreflight.queryDeclaredSize(context, uri)
+            if (declaredSize != null && declaredSize > MAX_BACKUP_IMPORT_BYTES) {
+                throw IllegalArgumentException("Backup file is too large to import safely (${StoragePreflight.formatNeedMb(declaredSize)}).")
+            }
             val json = context.contentResolver.openInputStream(uri)?.use { input ->
-                input.bufferedReader(StandardCharsets.UTF_8).readText()
+                readBoundedUtf8(input, MAX_BACKUP_IMPORT_BYTES)
             } ?: throw IllegalStateException("Cannot read selected backup file")
             importFromJsonString(json, restoreReaderOptions, strictBookIdentity)
         }
@@ -517,20 +555,22 @@ class BackupSyncRepository(
                 val jsonBytes = exportToJsonString().toByteArray(StandardCharsets.UTF_8)
                 var wroteAny = false
 
-                // 1. Write to saved SAF export folder (if configured and writable)
+                // 1. Write to saved SAF export folder safely via SafPromoteHelper
                 val folders = preferencesRepository.savedExportFolders.first()
                 for (folder in folders.take(1)) {
-                    val tree = runCatching {
-                        DocumentFile.fromTreeUri(context, Uri.parse(folder.uri))
-                    }.getOrNull() ?: continue
-                    if (!tree.canWrite()) continue
-                    val target = tree.findFile(AUTO_MIRROR_FILENAME)?.takeIf { it.isFile }
-                        ?: tree.createFile("application/json", AUTO_MIRROR_FILENAME)
-                        ?: continue
-                    context.contentResolver.openOutputStream(target.uri, "wt")?.use { out ->
-                        out.write(jsonBytes)
-                        out.flush()
-                        wroteAny = true
+                    runCatching {
+                        val tree = DocumentFile.fromTreeUri(context, Uri.parse(folder.uri)) ?: return@runCatching
+                        if (!tree.canWrite()) return@runCatching
+                        val ops = safOpsForFolder(tree, jsonBytes)
+                        val res = SafPromoteHelper.writeAndPromote(
+                            displayName = AUTO_MIRROR_FILENAME,
+                            ops = ops,
+                            expectedBytes = jsonBytes.size.toLong(),
+                            allowAlternateName = false
+                        )
+                        if (res is SafPromoteHelper.Result.Saved) {
+                            wroteAny = true
+                        }
                     }
                 }
 
@@ -544,22 +584,122 @@ class BackupSyncRepository(
                         (Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
                             Environment.getExternalStorageDirectory().canWrite())
                 if (hasDirectWrite) {
-                    val exportDir = File(Environment.getExternalStorageDirectory(), "LexiVoice/Export")
-                    if (exportDir.exists() || exportDir.mkdirs()) {
-                        File(exportDir, AUTO_MIRROR_FILENAME).writeBytes(jsonBytes)
-                        wroteAny = true
+                    runCatching {
+                        val exportDir = File(Environment.getExternalStorageDirectory(), "LexiVoice/Export")
+                        val preflight = StoragePreflight.preflightBackupFile(exportDir, jsonBytes.size.toLong())
+                        if (preflight is PreflightVerdict.Proceeding && (exportDir.exists() || exportDir.mkdirs())) {
+                            writeFileAtomically(File(exportDir, AUTO_MIRROR_FILENAME), jsonBytes)
+                            wroteAny = true
+                        }
                     }
                 }
 
                 // 3. Always keep an internal app-private mirror for zero-permission resilience
-                File(context.filesDir, AUTO_MIRROR_FILENAME).writeBytes(jsonBytes)
+                runCatching {
+                    val internalDir = context.filesDir
+                    val preflight = StoragePreflight.preflightBackupFile(internalDir, jsonBytes.size.toLong())
+                    if (preflight is PreflightVerdict.Proceeding) {
+                        writeFileAtomically(File(internalDir, AUTO_MIRROR_FILENAME), jsonBytes)
+                        wroteAny = true
+                    }
+                }
                 wroteAny
             }.getOrDefault(false)
         }
     }
 
+    private fun safOpsForFolder(folderDoc: DocumentFile, jsonBytes: ByteArray): SafPromoteHelper.Ops<Uri> =
+        object : SafPromoteHelper.Ops<Uri> {
+            override fun findByName(name: String): Uri? =
+                folderDoc.findFile(name)?.uri
+
+            override fun createDocument(name: String): Uri? =
+                folderDoc.createFile("application/json", name)?.uri
+
+            override fun writeAllBytes(doc: Uri): Long {
+                return try {
+                    val out = context.contentResolver.openOutputStream(doc, "wt")
+                        ?: context.contentResolver.openOutputStream(doc)
+                        ?: return -1L
+                    out.use { stream ->
+                        stream.write(jsonBytes)
+                        stream.flush()
+                    }
+                    jsonBytes.size.toLong()
+                } catch (_: Throwable) {
+                    -1L
+                }
+            }
+
+            override fun renameDocument(doc: Uri, newName: String): Uri? =
+                runCatching { DocumentsContract.renameDocument(context.contentResolver, doc, newName) }.getOrNull()
+
+            override fun deleteDocument(doc: Uri): Boolean =
+                runCatching { DocumentFile.fromSingleUri(context, doc)?.delete() == true }.getOrDefault(false)
+
+            override fun displayNameOf(doc: Uri): String? =
+                runCatching { DocumentFile.fromSingleUri(context, doc)?.name }.getOrNull()
+        }
+
+    private fun writeFileAtomically(target: File, bytes: ByteArray) {
+        val parent = target.parentFile ?: target.absoluteFile.parentFile
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw IOException("Cannot create backup directory")
+        }
+        val token = UUID.randomUUID().toString().replace("-", "").take(8)
+        val tempFile = File(parent, ".${target.name}.$token.tmp")
+        try {
+            FileOutputStream(tempFile).use { out ->
+                out.write(bytes)
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (!tempFile.renameTo(target)) {
+                if (target.exists()) {
+                    val backupFile = File(parent, ".${target.name}.$token.bak")
+                    if (!target.renameTo(backupFile)) {
+                        throw IOException("Could not replace existing backup file")
+                    }
+                    if (!tempFile.renameTo(target)) {
+                        backupFile.renameTo(target)
+                        throw IOException("Could not promote backup file")
+                    }
+                    runCatching { backupFile.delete() }
+                } else {
+                    throw IOException("Could not finalize backup file")
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            if (StoragePreflight.isOutOfSpaceError(t)) {
+                throw LowStorageException(
+                    "Not enough storage to save the backup. Your previous backup file was not modified.",
+                    t
+                )
+            }
+            throw t
+        }
+    }
+
+    private fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Long): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("Backup file exceeds maximum supported size (${StoragePreflight.formatNeedMb(maxBytes)}).")
+            }
+            out.write(buf, 0, read)
+        }
+        return String(out.toByteArray(), StandardCharsets.UTF_8)
+    }
+
     companion object {
         const val BACKUP_SCHEMA_VERSION = 2
         const val AUTO_MIRROR_FILENAME = "lexivoice_sync_backup.json"
+        const val MAX_BACKUP_IMPORT_BYTES = 64L * 1024L * 1024L
     }
 }

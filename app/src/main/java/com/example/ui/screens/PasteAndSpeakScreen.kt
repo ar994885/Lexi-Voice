@@ -63,11 +63,34 @@ import com.example.overlay.FloatingOverlayController
 import com.example.epub.EpubParser
 import com.example.export.ExportChaptersActivity
 import com.example.tts.TtsPlaybackService
+import com.example.tts.TtsPlaybackState
 import com.example.tts.TtsSourceType
 import com.example.tts.TtsStateHolder
 import com.example.ui.components.TtsControlsModalSheet
 import com.example.ui.components.TtsDockedBar
 import kotlinx.coroutines.launch
+
+/**
+ * Pure state resolver for Quick Listen's docked bar (C4).
+ *
+ * - Stopped / inactive sessions never leak stale EPUB titles or progress into Quick Listen;
+ *   they present neutral scratchpad context ("Ready to Speak" or clip title, zero progress).
+ * - Genuinely active SCRATCHPAD and BOOK sessions retain real live state and ownership.
+ */
+internal fun resolveQuickListenDockState(
+    globalState: TtsPlaybackState,
+    scratchpadTitle: String
+): TtsPlaybackState {
+    if (globalState.isActive &&
+        (globalState.sourceType == TtsSourceType.SCRATCHPAD ||
+            globalState.sourceType == TtsSourceType.BOOK)
+    ) {
+        return globalState
+    }
+    return globalState.clearedForInactiveSession().copy(
+        bookTitle = scratchpadTitle.ifBlank { "Ready to Speak" }
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,8 +127,18 @@ fun PasteAndSpeakScreen(
     val listState = rememberLazyListState()
 
     val isSpeakingScratchpad = ttsState.isActive && ttsState.sourceType == TtsSourceType.SCRATCHPAD
+    val isActiveBookTransport = ttsState.isActive && ttsState.sourceType == TtsSourceType.BOOK
+    val dockTtsState = remember(ttsState, title) {
+        resolveQuickListenDockState(ttsState, title)
+    }
 
-    LaunchedEffect(ttsState.sentenceIndex, isSpeakingScratchpad, readAlongMode) {
+    LaunchedEffect(Unit) {
+        if (isSpeakingScratchpad) {
+            readAlongMode = true
+        }
+    }
+
+    LaunchedEffect(ttsState.sentenceIndex, isSpeakingScratchpad, readAlongMode, parsedChapter.paragraphs.size) {
         if (isSpeakingScratchpad && readAlongMode) {
             val activePara = ttsState.currentParagraphIndex
             if (activePara in parsedChapter.paragraphs.indices) {
@@ -151,20 +184,36 @@ fun PasteAndSpeakScreen(
             )
         },
         bottomBar = {
-            androidx.compose.foundation.layout.Box(modifier = Modifier.navigationBarsPadding()) {
+            Column(modifier = Modifier.navigationBarsPadding()) {
+                if (isActiveBookTransport) {
+                    Text(
+                        text = "Playing book: ${ttsState.bookTitle.ifBlank { "Current book" }} · Tap Read aloud to switch to Quick Listen",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("scratchpad_active_book_label")
+                    )
+                }
                 TtsDockedBar(
-                    ttsState = ttsState,
+                    ttsState = dockTtsState,
                     onOpenControlsSheet = { showTtsSheet = true },
                     onPlayClick = {
-                        if (isSpeakingScratchpad) {
-                            TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
-                        } else if (text.isNotBlank()) {
-                            readAlongMode = true
-                            scope.launch { prefsRepo.saveScratchpad(title, text) }
-                            TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_PLAY_SCRATCHPAD) {
-                                putExtra(TtsPlaybackService.EXTRA_TITLE, title.ifBlank { "New File" })
-                                putExtra(TtsPlaybackService.EXTRA_TEXT, text)
-                                putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, 0)
+                        when {
+                            isSpeakingScratchpad || isActiveBookTransport -> {
+                                TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE)
+                            }
+                            text.isNotBlank() -> {
+                                readAlongMode = true
+                                scope.launch { prefsRepo.saveScratchpad(title, text) }
+                                TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_PLAY_SCRATCHPAD) {
+                                    putExtra(TtsPlaybackService.EXTRA_TITLE, title.ifBlank { "Quick Read" })
+                                    putExtra(TtsPlaybackService.EXTRA_TEXT, text)
+                                    putExtra(TtsPlaybackService.EXTRA_SENTENCE_INDEX, 0)
+                                }
                             }
                         }
                     }

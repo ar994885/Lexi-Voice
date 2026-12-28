@@ -13,7 +13,7 @@ data class ReaderLayoutOptions(
     val top: Int = 14,
     val bottom: Int = 14,
     val wideSpread: Boolean = false,
-    val condense: Int = 0,
+    val condense: Int = CONDENSE_NEUTRAL,
     val optimizeText: Boolean = false
 ) {
     fun scale() = if (fontScale.isFinite()) fontScale.coerceIn(.7f,1.8f) else 1f
@@ -36,15 +36,29 @@ data class ReaderLayoutOptions(
     fun encode() = JSONObject().put("scale",scale().toDouble()).put("scaleMargins",scaleMargins)
         .put("independentMargins",independentMargins).put("left",left.coerceIn(0,64)).put("right",right.coerceIn(0,64))
         .put("top",top.coerceIn(0,80)).put("bottom",bottom.coerceIn(0,80)).put("wideSpread",wideSpread)
-        .put("condense",condense.coerceIn(0,15)).put("optimizeText",optimizeText).toString()
+        .put("condenseVersion",CONDENSE_VERSION)
+        .put("condense",condense.coerceIn(CONDENSE_MIN,CONDENSE_MAX)).put("optimizeText",optimizeText).toString()
 
     companion object {
+        const val CONDENSE_VERSION = 2
+        const val CONDENSE_MIN = 75
+        const val CONDENSE_NEUTRAL = 100
+        const val CONDENSE_MAX = 125
+
         fun decode(raw: String?): ReaderLayoutOptions = runCatching {
             val j=JSONObject(raw ?: "{}")
+            val version = j.optInt("condenseVersion", 1)
+            val migratedCondense = if (version >= CONDENSE_VERSION) {
+                j.optInt("condense", CONDENSE_NEUTRAL).coerceIn(CONDENSE_MIN, CONDENSE_MAX)
+            } else {
+                // Legacy v1 stored a 0..15% letter-spacing tracking offset, not glyph width.
+                // Migrate neutrally to 100% rather than inventing a false width equivalence.
+                CONDENSE_NEUTRAL
+            }
             ReaderLayoutOptions(j.optDouble("scale",1.0).toFloat().let{if(it.isFinite())it.coerceIn(.7f,1.8f) else 1f},
                 j.optBoolean("scaleMargins"),j.optBoolean("independentMargins"),j.optInt("left",20).coerceIn(0,64),
                 j.optInt("right",20).coerceIn(0,64),j.optInt("top",14).coerceIn(0,80),j.optInt("bottom",14).coerceIn(0,80),
-                j.optBoolean("wideSpread"),j.optInt("condense").coerceIn(0,15),j.optBoolean("optimizeText"))
+                j.optBoolean("wideSpread"),migratedCondense,j.optBoolean("optimizeText"))
         }.getOrDefault(ReaderLayoutOptions())
     }
 }
@@ -89,7 +103,11 @@ data class ReaderRoleFonts(
         heading=if(heading.safeCustomName()==name)ReaderRoleFont() else heading,
         quote=if(quote.safeCustomName()==name)ReaderRoleFont() else quote,
         code=if(code.safeCustomName()==name)ReaderRoleFont() else code)
-    fun css():String=buildString {
+    fun css(
+        includeHeading: Boolean = true,
+        includeQuote: Boolean = true,
+        includeCode: Boolean = true
+    ):String=buildString {
         fun rule(role:ReaderRoleFont,alias:String,tags:List<String>){
             val stack=role.cssStack(alias) ?: return
             // Override actual text descendants too, because the existing body-font control
@@ -97,9 +115,9 @@ data class ReaderRoleFonts(
             val selectors=tags.flatMap{ tag -> listOf("body $tag","body $tag :is(span,em,strong,i,b,small,a,sup,sub)") }
             append(selectors.joinToString(",")).append("{font-family:").append(stack).append(" !important;}")
         }
-        rule(quote,"LexiRoleQuote",listOf("blockquote"))
-        rule(heading,"LexiRoleHeading",listOf("h1","h2","h3","h4","h5","h6"))
-        rule(code,"LexiRoleCode",listOf("pre","code","kbd","samp"))
+        if (includeQuote) rule(quote,"LexiRoleQuote",listOf("blockquote"))
+        if (includeHeading) rule(heading,"LexiRoleHeading",listOf("h1","h2","h3","h4","h5","h6"))
+        if (includeCode) rule(code,"LexiRoleCode",listOf("pre","code","kbd","samp"))
     }
     companion object {
         fun decode(raw:String?):ReaderRoleFonts=runCatching{

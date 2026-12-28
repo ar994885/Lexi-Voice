@@ -18,7 +18,7 @@ class ReaderDisplayOptionsTest {
         assertEquals(4,invalid.margin)
     }
     @Test fun typographyRoundTrips() {
-        val type=ReaderTypographySettings(.03f,.09f,2f,700,true,true,true,true,true,true, overrideTextSize=true, overrideParagraphSpacing=true)
+        val type=ReaderTypographySettings(.03f,.09f,2f,700,true,true,true,true,false,true, overrideTextSize=true, overrideParagraphSpacing=true)
         assertEquals(type,ReaderTypographySettings.decode(type.encode()))
         val css=type.css()
         assertTrue(css.contains("letter-spacing:0.030em"))
@@ -26,13 +26,71 @@ class ReaderDisplayOptionsTest {
         assertTrue(css.contains("text-indent:2.000em"))
         assertTrue(css.contains("hyphens:auto"))
         assertTrue(css.contains("body p:empty"))
+        assertFalse(css.contains("text-shadow"))
         assertFalse(css.contains("lexi-s"))
+        assertTrue(type.shadowCss().contains("text-shadow:none !important"))
+    }
+    @Test fun shadowDefaultsOnWithoutSyntheticShadowAndOffOverridesPublisherMode() {
+        val fresh = ReaderTypographySettings.decode("{}")
+        assertTrue(fresh.shadow)
+        assertEquals("", fresh.shadowCss())
+        assertFalse(fresh.css().contains("text-shadow"))
+
+        val explicitOff = ReaderTypographySettings.decode("""{"shadow":false,"publisherTypography":true}""")
+        assertFalse(explicitOff.shadow)
+        assertEquals("", explicitOff.css())
+        assertTrue(explicitOff.shadowCss().contains("text-shadow:none !important"))
+        assertFalse(explicitOff.shadowCss().contains("lexi-tts-word"))
+        assertFalse(explicitOff.shadowCss().contains("box-shadow"))
+
+        val explicitOn = ReaderTypographySettings.decode("""{"shadow":true,"publisherTypography":false}""")
+        assertTrue(explicitOn.shadow)
+        assertEquals("", explicitOn.shadowCss())
+        assertFalse(explicitOn.css().contains("text-shadow"))
     }
     @Test fun publisherDefaultSuppressesAdvancedOverridesWithoutDeletingThem() {
-        val type=ReaderTypographySettings(letterSpacing=.07f,weight=700,dropCap=true,publisherTypography=true)
+        val type=ReaderTypographySettings(letterSpacing=.07f,weight=700,dropCapMode=DropCapMode.ADD,publisherTypography=true)
         assertEquals("",type.css())
         assertEquals(type,ReaderTypographySettings.decode(type.encode()))
         assertTrue(type.copy(publisherTypography=false).css().contains("first-letter"))
+    }
+    @Test fun legacyDropCapBooleanMigratesAndPerFieldOverridesStayIndependent() {
+        val legacyTrue = ReaderTypographySettings.decode("""{"dropCap":true}""")
+        assertEquals(DropCapMode.ADD, legacyTrue.dropCapMode)
+        val legacyFalse = ReaderTypographySettings.decode("""{"dropCap":false}""")
+        assertEquals(DropCapMode.ORIGINAL, legacyFalse.dropCapMode)
+
+        val baseWithDormant = ReaderTypographySettings(
+            letterSpacing = 0.08f,
+            wordSpacing = 0.12f,
+            indent = 2.0f,
+            weight = 700,
+            italic = true,
+            hangingPunctuation = true,
+            dropCapMode = DropCapMode.CLAMP,
+            publisherTypography = true,
+            originalOverrides = setOf(TypographyOverrideField.FIRST_LINE_INDENT)
+        )
+        assertEquals(baseWithDormant, ReaderTypographySettings.decode(baseWithDormant.encode()))
+        val css = baseWithDormant.css()
+        assertTrue(css.contains("data-lexi-prose-indent"))
+        assertTrue(css.contains("text-indent:2.000em"))
+        assertFalse(css.contains("letter-spacing"))
+        assertFalse(css.contains("word-spacing"))
+        assertFalse(css.contains("font-weight"))
+        assertFalse(css.contains("font-style"))
+        assertFalse(css.contains("first-letter"))
+        assertFalse(css.contains("data-lexi-drop-letter"))
+        assertFalse(css.contains("hanging-punctuation"))
+        assertFalse(css.contains("--lexi-hang-indent"))
+
+        // Deliberate zero indent when FIRST_LINE_INDENT is explicitly active emits 0.000em
+        val explicitZero = baseWithDormant.copy(indent = 0f)
+        assertTrue(explicitZero.css().contains("text-indent:0.000em"))
+        // Clearing overrides returns clean empty CSS without erasing saved slider values
+        val cleared = baseWithDormant.clearOriginalOverrides()
+        assertEquals("", cleared.css())
+        assertEquals(2.0f, cleared.indent, 0.001f)
     }
     @Test fun invalidValuesAreBoundedAndFinite() {
         val css=ReaderTypographySettings(Float.NaN,99f,-1f,999).css()

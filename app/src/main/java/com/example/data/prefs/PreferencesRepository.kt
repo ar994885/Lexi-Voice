@@ -164,6 +164,7 @@ class PreferencesRepository(private val context: Context) {
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
         val TTS_MULTI_VOICE_ENABLED = booleanPreferencesKey("tts_multi_voice_enabled")
         val TTS_DISABLED_ENGINES = stringSetPreferencesKey("tts_disabled_engines")
+        val TTS_SHOW_BOOK_COVER_IN_NOTIFICATION = booleanPreferencesKey("tts_show_book_cover_in_notification")
 
         val LIBRARY_GRID_VIEW = booleanPreferencesKey("library_grid_view")
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
@@ -392,6 +393,14 @@ class PreferencesRepository(private val context: Context) {
             multiVoiceEnabled = prefs[Keys.TTS_MULTI_VOICE_ENABLED] ?: false,
             disabledEngines = prefs[Keys.TTS_DISABLED_ENGINES] ?: emptySet()
         )
+    }
+
+    val showBookCoverInTtsNotification: Flow<Boolean> = context.dataStore.data
+        .map { it[Keys.TTS_SHOW_BOOK_COVER_IN_NOTIFICATION] ?: true }
+        .distinctUntilChanged()
+
+    suspend fun setShowBookCoverInTtsNotification(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.TTS_SHOW_BOOK_COVER_IN_NOTIFICATION] = enabled }
     }
 
     val appThemeMode: Flow<AppThemeMode> = context.dataStore.data.map {

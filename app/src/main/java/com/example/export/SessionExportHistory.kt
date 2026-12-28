@@ -41,19 +41,25 @@ data class ExportRecord(
      * names this record does not know — and deleting a folder we cannot enumerate
      * precisely would risk another book's export.
      */
-    val fileName: String? = null
+    val fileName: String? = null,
+    /** Unique in-process run ID when supplied by the producer or observer. */
+    val runId: String? = null,
+    /** Post-write validation status for edited EPUB exports (kept separate from write outcome). */
+    val validationNote: String? = null,
+    /** True when [destinationUri] points to a folder tree rather than a single output file. */
+    val isFolderDestination: Boolean? = null,
+    /** Exact URIs of files confirmed written by this run for honest fallback browsing (F04). */
+    val savedArtifactUris: List<String> = emptyList(),
+    /** Authoritative chapter-by-chapter ledger when backed by the hardened MP3 pipeline (E5/E6). */
+    val runLedger: ExportRunLedger? = null
 )
 
 /**
- * The session's exports, newest first.
+ * Recent export entries shown in Recent Exports and Studio, newest first, capped at [MAX_ENTRIES].
  *
- * Capped at [MAX_ENTRIES]: this is a task centre, not an archive, and nothing here is
- * worth unbounded memory.
- *
- * The cap is 10 rather than 20 because a failed or cancelled record holds an `onRetry`
- * that closes over the whole [ExportBatchConfig] — chapter list included, tens of KB on
- * a 448-chapter book. Successful records hold no config, so ten is a few hundred KB at
- * worst instead of about a megabyte.
+ * Audio exports hydrate from app-private [ExportRunStore] ledgers at startup so failed/incomplete
+ * runs remain retryable across process death; in-memory tests continue to use [record], [remove],
+ * and [clear] directly.
  */
 object SessionExportHistory {
 
@@ -74,8 +80,24 @@ object SessionExportHistory {
         outcome: ExportOutcome,
         errorMessage: String?,
         onRetry: ((Context) -> Unit)? = null,
-        fileName: String? = null
+        fileName: String? = null,
+        runId: String? = null,
+        validationNote: String? = null,
+        isFolderDestination: Boolean? = null,
+        savedArtifactUris: List<String> = emptyList(),
+        runLedger: ExportRunLedger? = null
     ): ExportRecord {
+        if (runId != null) {
+            val existing = _entries.value.firstOrNull { it.runId == runId }
+            if (existing != null) {
+                if (runLedger != null && existing.runLedger == null) {
+                    val updated = existing.copy(runLedger = runLedger)
+                    _entries.update { list -> list.map { if (it.runId == runId) updated else it } }
+                    return updated
+                }
+                return existing
+            }
+        }
         val record = ExportRecord(
             id = nextId++,
             kind = kind,
@@ -88,10 +110,108 @@ object SessionExportHistory {
             errorMessage = errorMessage,
             timestampMs = System.currentTimeMillis(),
             onRetry = onRetry,
-            fileName = fileName
+            fileName = fileName,
+            runId = runId,
+            validationNote = validationNote,
+            isFolderDestination = isFolderDestination,
+            savedArtifactUris = savedArtifactUris,
+            runLedger = runLedger
         )
         _entries.update { current -> (listOf(record) + current).take(MAX_ENTRIES) }
         return record
+    }
+
+    /** Attaches or refreshes the persisted [ExportRunLedger] on an existing recorded row. */
+    fun attachRunLedger(runId: String, ledger: ExportRunLedger) {
+        if (runId.isBlank()) return
+        _entries.update { current ->
+            current.map { record ->
+                if (record.runId == runId) {
+                    val artifacts = ledger.succeededChapters.mapNotNull { it.fileUri }
+                    record.copy(
+                        detail = ledger.headline.ifBlank { record.detail },
+                        outcome = when (ledger.outcomeKind) {
+                            ExportRunOutcomeKind.COMPLETED_ALL, ExportRunOutcomeKind.COMPLETED_WITH_SKIPPED -> ExportOutcome.DONE
+                            ExportRunOutcomeKind.CANCELLED -> ExportOutcome.CANCELLED
+                            else -> ExportOutcome.FAILED
+                        },
+                        errorMessage = if (ledger.outcomeKind == ExportRunOutcomeKind.COMPLETED_ALL ||
+                            ledger.outcomeKind == ExportRunOutcomeKind.COMPLETED_WITH_SKIPPED
+                        ) {
+                            null
+                        } else {
+                            ledger.subheadline.takeIf { it.isNotBlank() } ?: record.errorMessage
+                        },
+                        savedArtifactUris = artifacts,
+                        runLedger = ledger
+                    )
+                } else {
+                    record
+                }
+            }
+        }
+    }
+
+    /** Hydrates non-active persisted MP3 export ledgers into history on app launch. */
+    fun hydrateFromLedgers(
+        ledgers: List<ExportRunLedger>,
+        retryFactory: ((ExportRunLedger) -> ((Context) -> Unit)?)? = null
+    ) {
+        if (ledgers.isEmpty()) return
+        _entries.update { current ->
+            val existingRunIds = current.mapNotNull { it.runId }.toHashSet()
+            val hydrated = ledgers
+                .filter { !it.isActive && it.runId.isNotBlank() && it.runId !in existingRunIds }
+                .sortedByDescending { it.updatedAtMs }
+                .map { ledger ->
+                    val outcome = when (ledger.outcomeKind) {
+                        ExportRunOutcomeKind.COMPLETED_ALL,
+                        ExportRunOutcomeKind.COMPLETED_WITH_SKIPPED -> ExportOutcome.DONE
+                        ExportRunOutcomeKind.CANCELLED -> ExportOutcome.CANCELLED
+                        ExportRunOutcomeKind.INCOMPLETE_FAILED,
+                        ExportRunOutcomeKind.INTERRUPTED,
+                        ExportRunOutcomeKind.ACTIVE -> ExportOutcome.FAILED
+                    }
+                    val artifacts = ledger.succeededChapters.mapNotNull { it.fileUri }
+                    ExportRecord(
+                        id = nextId++,
+                        kind = ExportKind.AUDIOBOOK,
+                        name = ledger.sourceTitle.ifBlank { "Audiobook export" },
+                        detail = ledger.headline.ifBlank {
+                            formatSavedChaptersDetail(ledger.counts.succeeded, ledger.counts.selected)
+                        },
+                        destinationLabel = ledger.outputFolderName,
+                        destinationUri = ledger.actualFolderUri ?: ledger.outputTreeUri.takeIf { it.isNotBlank() },
+                        audiobookId = null,
+                        outcome = outcome,
+                        errorMessage = if (outcome == ExportOutcome.DONE) {
+                            null
+                        } else {
+                            ledger.subheadline.takeIf { it.isNotBlank() }
+                        },
+                        timestampMs = ledger.updatedAtMs.takeIf { it > 0L } ?: ledger.createdAtMs,
+                        onRetry = if (ledger.hasAnyFailedOrRemaining) retryFactory?.invoke(ledger) else null,
+                        fileName = null,
+                        runId = ledger.runId,
+                        validationNote = null,
+                        isFolderDestination = true,
+                        savedArtifactUris = artifacts,
+                        runLedger = ledger
+                    )
+                }
+            (current + hydrated)
+                .sortedByDescending { it.timestampMs }
+                .take(MAX_ENTRIES)
+        }
+    }
+
+    /** Updates the post-write validation status on an existing record without adding a duplicate row. */
+    fun updateValidationNote(runId: String, note: String?) {
+        _entries.update { current ->
+            current.map { record ->
+                if (record.runId == runId) record.copy(validationNote = note) else record
+            }
+        }
     }
 
     fun remove(id: Long) {

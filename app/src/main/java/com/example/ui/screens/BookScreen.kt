@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Headphones
@@ -64,6 +65,7 @@ import com.example.data.db.BookEntity
 import com.example.data.db.ShelfEntity
 import com.example.audiobook.VolumeProgressRules
 import com.example.ui.LibraryViewModel
+import com.example.ui.components.BookEditedTermsManagerSheet
 import com.example.ui.components.LexiEmptyState
 import com.example.ui.components.LexiPrimaryButton
 import com.example.ui.components.LexiScreenScaffold
@@ -111,6 +113,8 @@ fun BookScreen(
         .collectAsStateWithLifecycle(initialValue = 0)
     val ruleCounts by remember(bookId) { viewModel.observePronunciationCounts(bookId) }
         .collectAsStateWithLifecycle(initialValue = 0 to 0)
+    val editedTermsCount by remember(bookId) { viewModel.observeEditedTermCount(bookId) }
+        .collectAsStateWithLifecycle(initialValue = 0)
 
     // A null book means "still loading" or "gone". Room always emits once for this
     // query — null when there is no row — so the first emission is the signal, with no
@@ -124,6 +128,7 @@ fun BookScreen(
     var exportMenuOpen by remember { mutableStateOf(false) }
     var showShelfPicker by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showEditedTermsSheet by remember { mutableStateOf(false) }
 
     // A book can have one audiobook per volume. Take the one whose chapter range holds the
     // chapter the book is open at, falling back to the one played most recently — not simply
@@ -182,6 +187,7 @@ fun BookScreen(
                 linkedAudiobook = linkedAudiobook,
                 bookmarkCount = bookmarkCount,
                 ruleCounts = ruleCounts,
+                editedTermsCount = editedTermsCount,
                 exportMenuOpen = exportMenuOpen,
                 onExportMenuOpenChange = { exportMenuOpen = it },
                 onOpenReader = onOpenReader,
@@ -190,6 +196,7 @@ fun BookScreen(
                 onExportEditedBook = onExportEditedBook,
                 onOpenBookFolders = onOpenBookFolders,
                 onOpenPronunciationRules=onOpenPronunciationRules,
+                onOpenEditedTerms = { showEditedTermsSheet = true },
                 onOpenBookmarks=onOpenBookmarks,
                 shelfName = shelves.firstOrNull { it.id == book.shelfId }?.name,
                 onAddToShelf = { showShelfPicker = true },
@@ -317,6 +324,14 @@ fun BookScreen(
             dismissButton = null
         )
     }
+
+    if (showEditedTermsSheet && book != null) {
+        BookEditedTermsManagerSheet(
+            bookId = book.id,
+            onExportCopy = { onExportEditedBook(book) },
+            onDismiss = { showEditedTermsSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -329,6 +344,7 @@ private fun BookContent(
     linkedAudiobook: AudiobookEntity?,
     bookmarkCount: Int,
     ruleCounts: Pair<Int, Int>,
+    editedTermsCount: Int,
     exportMenuOpen: Boolean,
     onExportMenuOpenChange: (Boolean) -> Unit,
     onOpenReader: (Long) -> Unit,
@@ -337,6 +353,7 @@ private fun BookContent(
     onExportEditedBook: (BookEntity) -> Unit,
     onOpenBookFolders: () -> Unit,
     onOpenPronunciationRules:(Long)->Unit,
+    onOpenEditedTerms: () -> Unit,
     onOpenBookmarks:(Long)->Unit,
     shelfName: String?,
     onAddToShelf: () -> Unit,
@@ -493,6 +510,14 @@ private fun BookContent(
             showChevron = true,
             onClick = { onOpenPronunciationRules(book.id) },
             modifier = Modifier.testTag("book_row_rules")
+        )
+        LexiSettingRow(
+            title = "Edited terms ($editedTermsCount)",
+            explanation = "Saved text corrections for this book.",
+            icon = Icons.Filled.EditNote,
+            showChevron = true,
+            onClick = onOpenEditedTerms,
+            modifier = Modifier.testTag("book_row_edited_terms")
         )
         LexiSettingRow(
             title = "Bookmarks & highlights ($bookmarkCount)",

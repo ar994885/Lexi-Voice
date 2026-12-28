@@ -2,13 +2,17 @@ package com.example.export
 
 import android.content.Context
 import android.net.Uri
+import com.example.audiobook.CanonicalMediaIdentity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.w3c.dom.Document
 import org.w3c.dom.Element
+import org.w3c.dom.Node
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.ParserConfigurationException
 
 /** One finding from a validation run. */
 data class EpubIssue(
@@ -21,14 +25,22 @@ data class EpubIssue(
 data class EpubValidationReport(
     val errors: List<EpubIssue>,
     val warnings: List<EpubIssue>,
-    val checkedEntries: Int,
+    /** Archive entry count when measured (built-in checker), or null when unavailable (official EPUBCheck). */
+    val checkedEntries: Int? = null,
     /** Which checker produced this: EPUBCheck's version, or the built-in one. */
-    val engine: String = "built-in structural checker"
+    val engine: String = "built-in structural checker",
+    /** Optional explicit validity flag reported by an external engine (e.g. EPUBCheck). */
+    val reportedValid: Boolean? = null
 ) {
-    val isClean: Boolean get() = errors.isEmpty()
+    val isClean: Boolean get() = errors.isEmpty() && reportedValid != false
 
     fun summary(): String = when {
-        errors.isEmpty() && warnings.isEmpty() -> "No problems found in $checkedEntries entries"
+        errors.isEmpty() && reportedValid == false -> "Validation reported invalid file (${warnings.size} warning(s))"
+        errors.isEmpty() && warnings.isEmpty() -> {
+            val count = checkedEntries
+            if (count != null) "No problems found in $count entries"
+            else "No problems reported by $engine"
+        }
         errors.isEmpty() -> "${warnings.size} warning(s), no errors"
         else -> "${errors.size} error(s), ${warnings.size} warning(s)"
     }
@@ -45,6 +57,17 @@ data class EpubValidationReport(
  * is not well-formed, a missing nav or NCX.
  */
 object EpubValidator {
+
+    private const val NS_CONTAINER = "urn:oasis:names:tc:opendocument:xmlns:container"
+    private const val NS_OPF = "http://www.idpf.org/2007/opf"
+    private const val NS_DC = "http://purl.org/dc/elements/1.1/"
+
+    internal var documentBuilderFactoryProvider: () -> DocumentBuilderFactory = {
+        DocumentBuilderFactory.newInstance()
+    }
+
+    private class XmlParserConfigurationException(message: String, cause: Throwable) :
+        Exception(message, cause)
 
     suspend fun validate(context: Context, uri: Uri): EpubValidationReport = withContext(Dispatchers.IO) {
         runCatching {
@@ -133,17 +156,28 @@ object EpubValidator {
             return EpubValidationReport(errors, warnings, names.size)
         }
 
-        val opfPath = runCatching {
-            val doc = parseXml(container)
-            val rootfiles = doc.getElementsByTagName("rootfile")
-            if (rootfiles.length == 0) null
-            else (rootfiles.item(0) as Element).getAttribute("full-path").takeIf { it.isNotBlank() }
-        }.getOrNull()
+        val containerDoc = runCatching { parseXml(container) }.getOrElse { t ->
+            val detail = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            val prefix = if (t is XmlParserConfigurationException) {
+                "META-INF/container.xml could not be parsed (XML parser error)"
+            } else {
+                "META-INF/container.xml is not well-formed XML"
+            }
+            errors += EpubIssue(EpubIssue.Severity.ERROR, "$prefix: $detail")
+            return EpubValidationReport(errors, warnings, names.size)
+        }
 
-        if (opfPath == null) {
+        val rootfiles = elementsByLocalName(containerDoc, "rootfile", NS_CONTAINER)
+        val rawOpfPath = rootfiles.firstOrNull()
+            ?.getAttribute("full-path")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+        if (rawOpfPath == null) {
             errors += EpubIssue(EpubIssue.Severity.ERROR, "container.xml names no rootfile")
             return EpubValidationReport(errors, warnings, names.size)
         }
+        val opfPath = resolve("", rawOpfPath)
 
         val opfBytes = entries[opfPath]
         if (opfBytes == null) {
@@ -153,14 +187,19 @@ object EpubValidator {
 
         val opfDir = opfPath.substringBeforeLast('/', "")
         val opfDoc = runCatching { parseXml(opfBytes) }.getOrElse { t ->
-            errors += EpubIssue(EpubIssue.Severity.ERROR, "OPF is not well-formed XML: ${t.message}")
+            val detail = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            val prefix = if (t is XmlParserConfigurationException) {
+                "OPF could not be parsed (XML parser error)"
+            } else {
+                "OPF is not well-formed XML"
+            }
+            errors += EpubIssue(EpubIssue.Severity.ERROR, "$prefix: $detail")
             return EpubValidationReport(errors, warnings, names.size)
         }
 
-        val metadata = opfDoc.getElementsByTagName("metadata").item(0) as? Element
+        val metadata = elementsByLocalName(opfDoc, "metadata", NS_OPF).firstOrNull()
         val title = metadata?.let { md ->
-            val titles = md.getElementsByTagName("dc:title")
-            if (titles.length > 0) titles.item(0).textContent?.trim() else null
+            elementsByLocalName(md, "title", NS_DC).firstOrNull()?.textContent?.trim()
         }
         if (title.isNullOrBlank()) {
             warnings += EpubIssue(EpubIssue.Severity.WARNING, "No dc:title in the OPF")
@@ -171,12 +210,11 @@ object EpubValidator {
             warnings += EpubIssue(EpubIssue.Severity.WARNING, "package element has no unique-identifier attribute")
         }
 
-        val manifestItems = opfDoc.getElementsByTagName("item")
+        val manifestItems = elementsByLocalName(opfDoc, "item", NS_OPF)
         val ids = mutableSetOf<String>()
         val manifestHrefs = mutableSetOf<String>()
         var navFound = false
-        for (i in 0 until manifestItems.length) {
-            val item = manifestItems.item(i) as? Element ?: continue
+        for (item in manifestItems) {
             val id = item.getAttribute("id")
             val href = item.getAttribute("href")
             val properties = item.getAttribute("properties")
@@ -190,15 +228,14 @@ object EpubValidator {
                     errors += EpubIssue(EpubIssue.Severity.ERROR, "Manifest item \"$id\" points at a missing file: $resolved")
                 }
             }
-            if (properties.split(' ').any { it.equals("nav", true) }) navFound = true
+            if (properties.split(Regex("\\s+")).any { it.equals("nav", true) }) navFound = true
         }
 
-        val spineItems = opfDoc.getElementsByTagName("itemref")
-        if (spineItems.length == 0) {
+        val spineItems = elementsByLocalName(opfDoc, "itemref", NS_OPF)
+        if (spineItems.isEmpty()) {
             errors += EpubIssue(EpubIssue.Severity.ERROR, "Spine is empty")
         }
-        for (i in 0 until spineItems.length) {
-            val ref = spineItems.item(i) as? Element ?: continue
+        for (ref in spineItems) {
             val idref = ref.getAttribute("idref")
             if (idref.isNotBlank() && idref !in ids) {
                 errors += EpubIssue(EpubIssue.Severity.ERROR, "Spine references \"$idref\", which is not in the manifest")
@@ -226,25 +263,82 @@ object EpubValidator {
     }
 
     /**
-     * Parses a document for well-formedness.
-     *
-     * XHTML in the wild uses HTML named entities (&nbsp;, &mdash;, ...) that plain
-     * XML has no definition for, and a strict parser rejects them. EPUBCheck
-     * resolves them through the XHTML DTD, so reporting them as errors here was a
-     * false positive; the entities are substituted before parsing instead.
+     * Namespace-aware element lookup that accepts both default/prefixed matching
+     * namespace URIs and un-namespaced legacy documents.
      */
-    private fun parseXml(bytes: ByteArray): org.w3c.dom.Document {
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = false
-            isExpandEntityReferences = false
-            setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+    private fun elementsByLocalName(node: Node, localName: String, expectedNamespace: String): List<Element> {
+        val doc = if (node is Document) node else node.ownerDocument ?: return emptyList()
+        val scope = if (node is Document) doc.documentElement ?: return emptyList() else node as? Element ?: return emptyList()
+        val out = mutableListOf<Element>()
+        fun walk(current: Node) {
+            if (current.nodeType == Node.ELEMENT_NODE) {
+                val el = current as Element
+                val elLocal = el.localName ?: el.nodeName.substringAfter(':')
+                val elNs = el.namespaceURI
+                val matchesName = elLocal == localName
+                val matchesNs = elNs.isNullOrBlank() || elNs == expectedNamespace
+                if (matchesName && matchesNs) {
+                    out += el
+                }
+            }
+            var child = current.firstChild
+            while (child != null) {
+                walk(child)
+                child = child.nextSibling
+            }
         }
-        val builder = factory.newDocumentBuilder()
+        walk(scope)
+        return out
+    }
+
+    /**
+     * Parses a document for well-formedness with namespace awareness enabled and
+     * external entity resolution disabled (F05).
+     */
+    private fun parseXml(bytes: ByteArray): Document {
+        val rawText = String(bytes, Charsets.UTF_8)
+        if (EXTERNAL_ENTITY_DECL.containsMatchIn(rawText)) {
+            throw IllegalArgumentException("External entity declarations are forbidden")
+        }
+        val factory = try {
+            documentBuilderFactoryProvider().apply {
+                isNamespaceAware = true
+                // Android's DocumentBuilderFactoryImpl throws UnsupportedOperationException
+                // ("Unknown version 0.0") on isXIncludeAware / isExpandEntityReferences and some Xerces flags.
+                runCatching { isExpandEntityReferences = false }
+                runCatching { isXIncludeAware = false }
+                setOptionalFeature(this, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+                setOptionalFeature(this, "http://xml.org/sax/features/external-general-entities", false)
+                setOptionalFeature(this, "http://xml.org/sax/features/external-parameter-entities", false)
+            }
+        } catch (t: Throwable) {
+            throw XmlParserConfigurationException(
+                t.message ?: t.javaClass.simpleName,
+                t
+            )
+        }
+        val builder = try {
+            factory.newDocumentBuilder()
+        } catch (e: ParserConfigurationException) {
+            throw XmlParserConfigurationException(
+                e.message ?: e.javaClass.simpleName,
+                e
+            )
+        }
         builder.setEntityResolver { _, _ ->
             org.xml.sax.InputSource(java.io.StringReader(""))
         }
         return builder.parse(ByteArrayInputStream(substituteHtmlEntities(bytes)))
     }
+
+    private fun setOptionalFeature(factory: DocumentBuilderFactory, name: String, value: Boolean) {
+        runCatching { factory.setFeature(name, value) }
+    }
+
+    private val EXTERNAL_ENTITY_DECL = Regex(
+        """<!ENTITY\b[^>]*\b(?:SYSTEM|PUBLIC)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val HTML_ENTITIES = mapOf(
         "nbsp" to "\u00A0", "mdash" to "\u2014", "ndash" to "\u2013",
@@ -288,8 +382,8 @@ object EpubValidator {
     /** Resolves an href against the OPF folder and normalises ./ and ../ segments. */
     private fun resolve(dir: String, href: String): String {
         val clean = href.substringBefore('#').substringBefore('?')
-        val decoded = runCatching { java.net.URLDecoder.decode(clean, "UTF-8") }.getOrDefault(clean)
-        val joined = if (dir.isEmpty()) decoded else "$dir/$decoded"
+        val decoded = CanonicalMediaIdentity.percentDecode(clean)
+        val joined = if (decoded.startsWith("/") || dir.isEmpty()) decoded else "$dir/$decoded"
         val out = ArrayDeque<String>()
         for (part in joined.split('/')) {
             when (part) {

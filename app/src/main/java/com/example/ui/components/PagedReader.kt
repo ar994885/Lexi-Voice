@@ -251,6 +251,8 @@ private class PagedJsBridge(
     private val onPageTurnCommittedCallback: () -> Unit,
     private val onExternalLinkClickedCallback: (String) -> Unit,
     private val onInternalLinkClickedCallback: (String) -> Unit,
+    private val onFootnoteLinkClickedCallback: (String) -> Unit,
+    private val onFootnoteBacklinkClickedCallback: (String) -> Unit,
     private val onHighlightTappedCallback: (Long) -> Unit,
     private val onActiveSentenceCenterYCallback: (Float) -> Unit
 ) {
@@ -375,6 +377,18 @@ private class PagedJsBridge(
     }
 
     @JavascriptInterface
+    fun onFootnoteLinkClicked(payloadJson: String) {
+        if (!isAliveProvider()) return
+        onFootnoteLinkClickedCallback(payloadJson)
+    }
+
+    @JavascriptInterface
+    fun onFootnoteBacklinkClicked(rawHref: String) {
+        if (!isAliveProvider()) return
+        onFootnoteBacklinkClickedCallback(rawHref)
+    }
+
+    @JavascriptInterface
     fun onActiveSentenceCenterY(fraction: Float) {
         if (!isAliveProvider()) return
         if (fraction.isFinite()) {
@@ -429,8 +443,11 @@ fun PagedReader(
     gestureControls: ReaderGestureControls? = null,
     onTapZone: ((Int)->Unit)? = null,
     onPageTurnHaptic: () -> Unit = {},
+    onPageTurnSound: () -> Unit = {},
     onExternalLinkClicked: (String) -> Unit = {},
     onInternalLinkClicked: (String) -> Unit = {},
+    onFootnoteLinkClicked: (String) -> Unit = {},
+    onFootnoteBacklinkClicked: (String) -> Unit = {},
     onHighlightTapped: (Long) -> Unit = {},
     /** The word being spoken, painted over the sentence highlight. See EpubWebView. */
     wordPaint: com.example.tts.WordPaintFrame? = null,
@@ -439,6 +456,7 @@ fun PagedReader(
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
     val publisherFontScript = remember(context) { context.assets.open("reader-publisher-fonts.js").bufferedReader().use { it.readText() } }
+    val typographyAidsScript = remember(context) { context.assets.open("reader-typography-aids.js").bufferedReader().use { it.readText() } }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -476,8 +494,11 @@ fun PagedReader(
     val latestOnCenterTapped by rememberUpdatedState(onCenterTapped)
     val latestTapZone by rememberUpdatedState(onTapZone)
     val latestPageTurnHaptic by rememberUpdatedState(onPageTurnHaptic)
+    val latestPageTurnSound by rememberUpdatedState(onPageTurnSound)
     val latestOnExternalLink by rememberUpdatedState(onExternalLinkClicked)
     val latestOnInternalLink by rememberUpdatedState(onInternalLinkClicked)
+    val latestOnFootnoteLink by rememberUpdatedState(onFootnoteLinkClicked)
+    val latestOnFootnoteBacklink by rememberUpdatedState(onFootnoteBacklinkClicked)
     val latestOnHighlightTapped by rememberUpdatedState(onHighlightTapped)
     val latestSettings by rememberUpdatedState(readerSettings)
     val latestActiveSentence by rememberUpdatedState(activeSentenceIndex)
@@ -591,10 +612,16 @@ fun PagedReader(
                 val animStyle = readerSettings.pageTurnStyle.name
                 val hasPrevJs = if (hasPrevChapter) "true" else "false"
                 val hasNextJs = if (hasNextChapter) "true" else "false"
+                val condensePctNow = if (readerSettings.usePublisherStyling && !readerSettings.typography.effectiveOverride(com.example.data.prefs.TypographyOverrideField.CONDENSE)) {
+                    100
+                } else {
+                    readerSettings.typography.layout.condense.coerceIn(75, 125)
+                }
                 wv.evaluateJavascript(
                     """
                     (function(){
                       window.__lexiFlipWrapped = true; window.__lexiPagedMode = true;
+                      window.__lexiPagedCondensePct = $condensePctNow;
                       $capture
                       $fonts
                       $theme
@@ -614,7 +641,8 @@ fun PagedReader(
                           marginPx: $marginPx,
                           marginLeftPx: ${margins.left}, marginRightPx: ${margins.right},
                           marginTopPx: ${margins.top}, marginBottomPx: ${margins.bottom},
-                          wideSpread: ${layout.wideSpread}
+                          wideSpread: ${layout.wideSpread},
+                          condensePct: $condensePctNow
                         });
                         window.LexiPaged.setChapters({ hasPrev: $hasPrevJs, hasNext: $hasNextJs });
                         $finalRefresh
@@ -897,13 +925,24 @@ fun PagedReader(
                                         }
                                     },
                                     onPageTurnCommittedCallback = {
-                                        post { if (isDisplayed(this@apply)) latestPageTurnHaptic() }
+                                        post {
+                                            if (isDisplayed(this@apply)) {
+                                                latestPageTurnHaptic()
+                                                latestPageTurnSound()
+                                            }
+                                        }
                                     },
                                     onExternalLinkClickedCallback = { url ->
                                         post { if (isDisplayed(this@apply)) latestOnExternalLink(url) }
                                     },
                                     onInternalLinkClickedCallback = { url ->
                                         post { if (isDisplayed(this@apply)) latestOnInternalLink(url) }
+                                    },
+                                    onFootnoteLinkClickedCallback = { json ->
+                                        post { if (isDisplayed(this@apply)) latestOnFootnoteLink(json) }
+                                    },
+                                    onFootnoteBacklinkClickedCallback = { href ->
+                                        post { if (isDisplayed(this@apply)) latestOnFootnoteBacklink(href) }
                                     },
                                     onHighlightTappedCallback = { id ->
                                         post { if (isDisplayed(this@apply)) latestOnHighlightTapped(id) }
@@ -1074,12 +1113,19 @@ fun PagedReader(
                                     view?.evaluateJavascript("window.__lexiFlipWrapped = true; window.__lexiPagedMode = true;", null)
                                     view?.evaluateJavascript(buildFontFaceInjectionScript(settingsNow.customFontName, settingsNow.typography.roleFonts, settingsNow.publisherFonts), null)
                                     view?.evaluateJavascript(publisherFontScript, null)
+                                    val condensePctBoot = if (settingsNow.usePublisherStyling && !settingsNow.typography.effectiveOverride(com.example.data.prefs.TypographyOverrideField.CONDENSE)) {
+                                        100
+                                    } else {
+                                        settingsNow.typography.layout.condense.coerceIn(75, 125)
+                                    }
+                                    view?.evaluateJavascript("window.__lexiPagedCondensePct = $condensePctBoot;", null)
                                     view?.evaluateJavascript(buildThemeInjectionScript(settingsNow, forceScrollMode = true), null)
                                     view?.evaluateJavascript(buildUserCustomCssScript(settingsNow.customCss), null)
                 view?.evaluateJavascript("window.LexiPaged && window.LexiPaged.reassertStyles && window.LexiPaged.reassertStyles();", null)
 
                                     // 2. Inject and initialize the self-contained the paged reader Paged Engine (`paged-engine.js`)
                                     view?.evaluateJavascript(readingAidsScript, null)
+                                    view?.evaluateJavascript(typographyAidsScript, null)
                                     view?.evaluateJavascript("window.__lexiCustomTapZones = ${latestTapZone != null};",null)
                                     if (pagedEngineScriptText.isNotBlank()) {
                                         view?.evaluateJavascript(pagedEngineScriptText, null)
@@ -1114,7 +1160,8 @@ fun PagedReader(
                                               marginPx: $marginPx,
                           marginLeftPx: ${margins.left}, marginRightPx: ${margins.right},
                           marginTopPx: ${margins.top}, marginBottomPx: ${margins.bottom},
-                          wideSpread: ${layout.wideSpread}
+                          wideSpread: ${layout.wideSpread},
+                          condensePct: $condensePctBoot
                                             });
                                             window.LexiPaged.setChapters({ hasPrev: $hasPrevJs, hasNext: $hasNextJs });
                                             window.LexiPaged.setNeighbor('prev', $prevQuoted, $prevBaseQuoted);

@@ -74,10 +74,10 @@ internal fun BoxScope.ReaderNavigationDrawer(
     BackHandler(enabled=visible,onBack=onClose)
     if(visible)Box(Modifier.matchParentSize().background(Color.Black.copy(alpha=.42f))
         .clickable(onClick=onClose).testTag("reader_drawer_scrim"))
-    AnimatedVisibility(visible=visible,enter=slideInHorizontally{it}+fadeIn(),exit=slideOutHorizontally{it}+fadeOut(),
-        modifier=Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(max=440.dp).fillMaxWidth(.88f)){
+    AnimatedVisibility(visible=visible,enter=slideInHorizontally{-it}+fadeIn(),exit=slideOutHorizontally{-it}+fadeOut(),
+        modifier=Modifier.align(Alignment.CenterStart).fillMaxHeight().widthIn(max=440.dp).fillMaxWidth(.88f)){
         Surface(color=MaterialTheme.colorScheme.surface,shadowElevation=12.dp,
-            shape=RoundedCornerShape(topStart=20.dp,bottomStart=20.dp),
+            shape=RoundedCornerShape(topEnd=20.dp,bottomEnd=20.dp),
             modifier=Modifier.fillMaxSize().testTag("reader_navigation_drawer")
                 .pointerInput(Unit){awaitPointerEventScope{while(true)awaitPointerEvent()}}) {
             ReaderNavigationPanel(initialTab,chapters,currentChapter,bookmarks,fileKey,directPath,

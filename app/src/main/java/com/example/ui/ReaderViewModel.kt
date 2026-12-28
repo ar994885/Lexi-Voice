@@ -55,6 +55,36 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import org.json.JSONObject
+
+data class FootnotePopupState(
+    val bookId: Long,
+    val chapterIndex: Int,
+    val sessionId: Long,
+    val label: String,
+    val bodyText: String,
+    val rawHref: String,
+    val targetAnchor: String?,
+    val isLoading: Boolean = false,
+    val isTruncated: Boolean = false,
+    val isComplexMediaOrLong: Boolean = false,
+    val errorMessage: String? = null,
+    val originAnchorId: String = "",
+    val originSentenceIndex: Int = -1,
+    val originScrollOffset: Int = 0,
+    val originPagedRatio: Float = 0f,
+    val originWasPagedMode: Boolean = false
+)
+
+data class FootnoteOriginState(
+    val bookId: Long,
+    val chapterIndex: Int,
+    val sentenceIndex: Int = -1,
+    val anchorId: String? = null,
+    val scrollOffset: Int = 0,
+    val pagedRatio: Float = 0f,
+    val wasPagedMode: Boolean = false
+)
 
 data class ReaderUiState(
     val isLoading: Boolean = true,
@@ -70,7 +100,8 @@ data class ReaderUiState(
     // the mutable/stale BookEntity held by the activity-scoped ViewModel.
     val readerSessionId: Long = 0L,
     val initialScrollOffset: Int = 0,
-    val initialPagedRatio: Float = 0f
+    val initialPagedRatio: Float = 0f,
+    val navigationSeq: Long = 0L
 )
 
 class ReaderViewModel(application: Application) : AndroidViewModel(application) {
@@ -134,6 +165,15 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
+    private val _footnotePopup = MutableStateFlow<FootnotePopupState?>(null)
+    val footnotePopup: StateFlow<FootnotePopupState?> = _footnotePopup.asStateFlow()
+
+    private val _footnoteOrigin = MutableStateFlow<FootnoteOriginState?>(null)
+    val footnoteOrigin: StateFlow<FootnoteOriginState?> = _footnoteOrigin.asStateFlow()
+
+    private var footnoteLookupJob: Job? = null
+    private var footnoteLookupGeneration = 0L
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val bookmarksAndHighlights: Flow<List<BookmarkEntity>> = _uiState
         .flatMapLatest { state ->
@@ -160,7 +200,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 fontFamily = ReaderFontFamily.CUSTOM,
                 customFontName = fontNameWithoutExt,
-                typography = it.typography.copy(publisherTypography = false)
+                typography = it.typography.withExplicitOverride(com.example.data.prefs.TypographyOverrideField.STORY_FONT)
             )
         }
     }
@@ -368,81 +408,44 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         wholeWordOnly:Boolean = true
     ) {
         val book = _uiState.value.book ?: return
-        val isParagraph = termScope == "PARAGRAPH"
-        val isRange=termScope==com.example.epub.ReaderParagraphEdits.RANGE_SCOPE
-        if(isRange && (chapterKey.isBlank() || occurrenceIndex<0 || original.length>20_000 ||
-            replacement.length>20_000 || !com.example.epub.ReaderParagraphEdits.validRange(original,startOffset,endOffset)))return
-        if (isParagraph && (chapterKey.isBlank() || occurrenceIndex < 0 ||
-                original.isBlank() || replacement.isBlank() || replacement.length > 20_000)) return
         viewModelScope.launch {
-            // The selection was made on text that already has whole-book terms
-            // applied. Store the underlying text instead, so this anchor still
-            // resolves if the whole-book rule is created later.
-            val bookTerms = runCatching {
-                app.pronunciationRepository.getRulesForExport(book.id)
-            }.getOrDefault(emptyList())
-            val underlying = if (isParagraph || isRange || termScope=="WORD" || id>0L) original else bookTerms.firstOrNull {
-                it.kind == "TERM" && it.termScope == "BOOK" && it.isEnabled &&
-                    it.replaceWith.equals(original.trim(), ignoreCase = true)
-            }?.findText ?: original
-            if (isParagraph && id == 0L && app.pronunciationRepository.observeTermRulesForBook(book.id).first().any {
-                it.termScope == "PARAGRAPH" && it.chapterKey == chapterKey && it.occurrenceIndex == occurrenceIndex
-            }) return@launch
-            if(enabled && (isRange || isParagraph)) {
-                val conflicts=app.pronunciationRepository.observeTermRulesForBook(book.id).first().filter {
-                    it.id!=id && it.isEnabled && com.example.epub.ReaderParagraphEdits.isLocationRule(it) &&
-                        it.chapterKey==chapterKey && it.occurrenceIndex==occurrenceIndex
-                }.any{isParagraph || it.termScope=="PARAGRAPH" || it.startOffset<endOffset && startOffset<it.endOffset}
-                if(conflicts)return@launch
-            }
-            app.pronunciationRepository.saveRule(
-                id = id,
-                findText = underlying,
-                replaceWith = replacement,
-                scope = com.example.data.db.PronunciationScope.BOOK,
+            val saved = app.pronunciationRepository.saveEditedTermForBook(
                 bookId = book.id,
-                matchCase = if (isParagraph || isRange) true else matchCase,
-                wholeWordOnly = if(isParagraph||isRange)false else wholeWordOnly,
-                isEnabled = enabled,
-                applyToAudio = false,
-                applyToReaderText = true,
-                kind = "TERM",
+                id = id,
+                original = original,
+                replacement = replacement,
                 termScope = termScope,
+                matchCase = matchCase,
                 sentenceIndex = sentenceIndex,
                 startOffset = startOffset,
                 endOffset = endOffset,
                 chapterKey = chapterKey,
-                occurrenceIndex = occurrenceIndex
+                occurrenceIndex = occurrenceIndex,
+                enabled = enabled,
+                wholeWordOnly = wholeWordOnly,
+                allowNewLocationAnchor = true
             )
+            if (!saved) return@launch
             app.backupSyncRepository.scheduleAutoMirror()
             if (_uiState.value.book?.id == book.id) reloadCurrentChapterForRules()
         }
     }
 
     fun deleteEditedTerm(id: Long) {
+        val bookId = _uiState.value.book?.id ?: return
         viewModelScope.launch {
-            app.pronunciationRepository.deleteRule(id)
+            if (!app.pronunciationRepository.deleteEditedTermForBook(bookId, id)) return@launch
             app.backupSyncRepository.scheduleAutoMirror()
-            reloadCurrentChapterForRules()
+            if (_uiState.value.book?.id == bookId) reloadCurrentChapterForRules()
         }
     }
 
     fun setEditedTermEnabled(id: Long, enabled: Boolean) {
+        val bookId = _uiState.value.book?.id ?: return
         viewModelScope.launch {
-            if(enabled){
-                val bookId=_uiState.value.book?.id ?: return@launch
-                val rows=app.pronunciationRepository.observeTermRulesForBook(bookId).first()
-                val rule=rows.firstOrNull{it.id==id}?:return@launch
-                if(com.example.epub.ReaderParagraphEdits.isLocationRule(rule)&&rows.any{other->
-                    other.id!=id&&other.isEnabled&&com.example.epub.ReaderParagraphEdits.isLocationRule(other)&&
-                        other.chapterKey==rule.chapterKey&&other.occurrenceIndex==rule.occurrenceIndex&&
-                        (other.termScope=="PARAGRAPH"||rule.termScope=="PARAGRAPH"||
-                            other.startOffset<rule.endOffset&&rule.startOffset<other.endOffset)
-                })return@launch
-            }
-            app.pronunciationRepository.setRuleEnabled(id,enabled)
+            if (!app.pronunciationRepository.setEditedTermEnabledForBook(bookId, id, enabled)) return@launch
             app.backupSyncRepository.scheduleAutoMirror()
-            reloadCurrentChapterForRules()
+            if (_uiState.value.book?.id == bookId) reloadCurrentChapterForRules()
         }
     }
 
@@ -557,6 +560,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         inBookSearchJob?.cancel()
         _isSearching.value=false
         _searchResults.value=emptyList()
+        footnoteLookupGeneration++
+        footnoteLookupJob?.cancel()
+        _footnotePopup.value = null
+        _footnoteOrigin.value = null
         if(_uiState.value.book?.id!=bookId)_searchQuery.value=""
         val requestId = ++chapterRequestId
         clearNeighborWindow()
@@ -713,14 +720,26 @@ fun selectChapter(
 chapterIndex: Int,
 startPlayingFromSentence: Int? = null,
 jumpToEnd: Boolean = false,
-initialAnchor: String? = null
+initialAnchor: String? = null,
+restoredScrollOffset: Int = 0,
+restoredPagedRatio: Float = 0f,
+preserveFootnoteOrigin: Boolean = false,
+allowTtsChapterRestart: Boolean = true
 ) {
 val current = _uiState.value
 val book = current.book ?: return
 if (chapterIndex !in current.chapters.indices) return
+footnoteLookupGeneration++
+footnoteLookupJob?.cancel()
+_footnotePopup.value = null
+if (!preserveFootnoteOrigin) {
+    _footnoteOrigin.value = null
+}
 val ttsState = TtsStateHolder.state.value
 val wasPlayingThisBook = ttsState.isPlaying && ttsState.sourceType == TtsSourceType.BOOK && ttsState.bookId == book.id
-val autoSpeakSentence = startPlayingFromSentence ?: if (wasPlayingThisBook) 0 else null
+val autoSpeakSentence = if (allowTtsChapterRestart) {
+    startPlayingFromSentence ?: if (wasPlayingThisBook) 0 else null
+} else null
 val requestId = ++chapterRequestId
 viewModelScope.launch {
 val summary = current.chapters[chapterIndex]
@@ -734,14 +753,19 @@ lastScrollWriteJob?.join()
 pagedRatioJob?.cancel()
 pagedRatioJob?.join()
 if (requestId != chapterRequestId || _uiState.value.book?.id != book.id) return@launch
-libraryRepo.updateReadingProgress(
-bookId = book.id,
-chapterIndex = chapterIndex,
-sentenceIndex = autoSpeakSentence ?: 0,
-scrollOffset = 0,
-totalChapters = current.chapters.size
-)
-libraryRepo.updatePagedRatio(book.id, if (jumpToEnd) 1f else 0f)
+if (allowTtsChapterRestart || !wasPlayingThisBook) {
+    libraryRepo.updateReadingProgress(
+        bookId = book.id,
+        chapterIndex = chapterIndex,
+        sentenceIndex = autoSpeakSentence ?: 0,
+        scrollOffset = restoredScrollOffset.coerceAtLeast(0),
+        totalChapters = current.chapters.size
+    )
+    libraryRepo.updatePagedRatio(
+        book.id,
+        if (jumpToEnd) 1f else restoredPagedRatio.coerceIn(0f, 1f)
+    )
+}
 if (requestId != chapterRequestId || _uiState.value.book?.id != book.id) return@launch
 _uiState.value = _uiState.value.copy(
 currentChapterIndex = chapterIndex,
@@ -749,10 +773,15 @@ webChapterPayload = payload,
 jumpHighlightSentenceIndex = -1,
 initialPageOnLoad = if (jumpToEnd) -1 else 0,
 initialAnchorOnLoad = initialAnchor,
-initialScrollOffset = 0,
-initialPagedRatio = 0f
-)
-pushSessionToTts(book, current.chapters, chapterIndex, payload)
+initialScrollOffset = restoredScrollOffset.coerceAtLeast(0),
+initialPagedRatio = 0f,
+navigationSeq = _uiState.value.navigationSeq + 1L
+).let { st ->
+if (restoredPagedRatio > 0f) st.copy(initialPagedRatio = restoredPagedRatio.coerceIn(0f, 1f)) else st
+}
+if (allowTtsChapterRestart || !wasPlayingThisBook) {
+    pushSessionToTts(book, current.chapters, chapterIndex, payload)
+}
 preloadNeighborChapters(book, current.chapters, chapterIndex)
 if (autoSpeakSentence != null) {
 TtsPlaybackService.sendAction(app, TtsPlaybackService.ACTION_PLAY_BOOK) {
@@ -765,6 +794,9 @@ fun syncChapterFromTts(ttsChapterIndex: Int) {
 val current = _uiState.value
 if (current.book == null || ttsChapterIndex == current.currentChapterIndex) return
 if (ttsChapterIndex !in current.chapters.indices) return
+footnoteLookupGeneration++
+footnoteLookupJob?.cancel()
+_footnotePopup.value = null
 val requestId = ++chapterRequestId
 viewModelScope.launch {
 val summary = current.chapters[ttsChapterIndex]
@@ -780,7 +812,8 @@ jumpHighlightSentenceIndex = -1,
 initialPageOnLoad = 0,
 initialAnchorOnLoad = null,
 initialScrollOffset = 0,
-initialPagedRatio = 0f
+initialPagedRatio = 0f,
+navigationSeq = _uiState.value.navigationSeq + 1L
 )
 preloadNeighborChapters(current.book, current.chapters, ttsChapterIndex)
 }
@@ -1040,21 +1073,23 @@ fun importCustomFont(context: Context, uri: Uri, bookId: Long = 0L) {
     viewModelScope.launch {
         val result=withContext(Dispatchers.IO) {
             runCatching {
+                val fontDir = File(context.filesDir, "custom_fonts")
+                val preflight = com.example.export.StoragePreflight.preflightFontImport(context, uri, fontDir)
+                if (preflight is com.example.export.PreflightVerdict.Insufficient) {
+                    throw com.example.export.LowStorageException(preflight.message)
+                }
                 val name=context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { cursor ->
                     val index=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if(cursor.moveToFirst() && index>=0)cursor.getString(index) else null
                 }
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    com.example.data.prefs.ReaderFontFiles.importFont(File(context.filesDir,"custom_fonts"),name,input)
+                    com.example.data.prefs.ReaderFontFiles.importFont(fontDir,name,input)
                 } ?: error("Unable to open selected font")
             }
         }
         result.fold(onSuccess={name->
             refreshCustomFonts(context)
-            prefsRepo.updateReaderSettingsForBook(bookId) {
-                it.copy(fontFamily=ReaderFontFamily.CUSTOM,customFontName=name,
-                    typography=it.typography.copy(publisherTypography=false))
-            }
+            android.widget.Toast.makeText(context, "Imported font: $name", android.widget.Toast.LENGTH_SHORT).show()
         },onFailure={error->
             if(error is kotlinx.coroutines.CancellationException)throw error
             android.widget.Toast.makeText(context,error.message ?: "Could not import font",android.widget.Toast.LENGTH_LONG).show()
@@ -1085,6 +1120,249 @@ fun importCustomFont(context: Context, uri: Uri, bookId: Long = 0L) {
         } else if (matchedIndex == current.currentChapterIndex && !anchorPart.isNullOrBlank()) {
             onSameChapterAnchor(anchorPart)
         }
+    }
+
+    fun dismissFootnotePopup() {
+        footnoteLookupGeneration++
+        footnoteLookupJob?.cancel()
+        _footnotePopup.value = null
+    }
+
+    fun clearFootnoteOrigin() {
+        _footnoteOrigin.value = null
+    }
+
+    fun onFootnoteReferenceClicked(
+        payloadJson: String,
+        currentScrollOffset: Int,
+        currentPagedRatio: Float,
+        isPagedMode: Boolean
+    ) {
+        val current = _uiState.value
+        val book = current.book ?: return
+        val chapterIdx = current.currentChapterIndex
+        val sessionId = current.readerSessionId
+        val parsed = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return
+        val rawHref = parsed.optString("rawHref", "").trim()
+        if (rawHref.isBlank()) return
+        val label = parsed.optString("label", "Footnote").ifBlank { "Footnote" }
+        val sameDocResolved = parsed.optBoolean("sameDocResolved", false)
+        val sameDocFound = parsed.optBoolean("sameDocFound", false)
+        val bodyText = parsed.optString("bodyText", "")
+        val isTruncated = parsed.optBoolean("isTruncated", false)
+        val isComplex = parsed.optBoolean("isComplex", false)
+        val targetAnchor = parsed.optString("targetAnchor", "").takeIf { it.isNotBlank() }
+        val originAnchorId = parsed.optString("originAnchorId", "").trim()
+        val originSentenceIndex = parsed.optInt("originSentenceIndex", -1)
+
+        footnoteLookupGeneration++
+        footnoteLookupJob?.cancel()
+
+        if (sameDocResolved) {
+            val message = when {
+                !sameDocFound -> "Footnote text could not be displayed inline."
+                bodyText.isBlank() && isComplex -> "This note contains complex media or tables. Open the full note to view it."
+                else -> bodyText
+            }
+            _footnotePopup.value = FootnotePopupState(
+                bookId = book.id,
+                chapterIndex = chapterIdx,
+                sessionId = sessionId,
+                label = label,
+                bodyText = message,
+                rawHref = rawHref,
+                targetAnchor = targetAnchor,
+                isLoading = false,
+                isTruncated = isTruncated,
+                isComplexMediaOrLong = isComplex || !sameDocFound,
+                errorMessage = if (!sameDocFound) "Note unavailable inline." else null,
+                originAnchorId = originAnchorId,
+                originSentenceIndex = originSentenceIndex,
+                originScrollOffset = currentScrollOffset.coerceAtLeast(0),
+                originPagedRatio = currentPagedRatio.coerceIn(0f, 1f),
+                originWasPagedMode = isPagedMode
+            )
+            return
+        }
+
+        val currentHref = current.chapters.getOrNull(chapterIdx)?.href
+        val (matchedIndex, anchorPart) = resolveInternalLinkTarget(
+            rawHref = rawHref,
+            currentChapterIndex = chapterIdx,
+            currentChapterHref = currentHref,
+            chapters = current.chapters
+        )
+        val candidatePaths = buildCandidateNoteArchivePaths(
+            rawHref = rawHref,
+            currentChapterHref = currentHref,
+            matchedChapter = current.chapters.getOrNull(matchedIndex)
+        )
+        val generation = ++footnoteLookupGeneration
+        _footnotePopup.value = FootnotePopupState(
+            bookId = book.id,
+            chapterIndex = chapterIdx,
+            sessionId = sessionId,
+            label = label,
+            bodyText = "",
+            rawHref = rawHref,
+            targetAnchor = anchorPart ?: targetAnchor,
+            isLoading = true,
+            originAnchorId = originAnchorId,
+            originSentenceIndex = originSentenceIndex,
+            originScrollOffset = currentScrollOffset.coerceAtLeast(0),
+            originPagedRatio = currentPagedRatio.coerceIn(0f, 1f),
+            originWasPagedMode = isPagedMode
+        )
+        footnoteLookupJob = viewModelScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                EpubParser.resolveCrossChapterNote(
+                    context = app,
+                    fileKey = book.fileKey,
+                    isDirectPath = book.isDirectPath,
+                    candidatePaths = candidatePaths,
+                    rawHref = rawHref,
+                    anchorId = anchorPart ?: targetAnchor,
+                    defaultLabel = label
+                )
+            }
+            val latest = _uiState.value
+            if (generation != footnoteLookupGeneration ||
+                latest.book?.id != book.id ||
+                latest.currentChapterIndex != chapterIdx ||
+                latest.readerSessionId != sessionId
+            ) {
+                return@launch
+            }
+            val fallbackBody = when {
+                resolved.found && resolved.bodyText.isNotBlank() -> resolved.bodyText
+                resolved.isComplexMediaOrLong -> "This note is large or contains media/tables. Open the full note to read it."
+                else -> "Preview unavailable here. Open the full note to view it in context."
+            }
+            _footnotePopup.value = _footnotePopup.value?.copy(
+                isLoading = false,
+                bodyText = fallbackBody,
+                isTruncated = resolved.isTruncated,
+                isComplexMediaOrLong = resolved.isComplexMediaOrLong || !resolved.found,
+                errorMessage = if (!resolved.found && !resolved.isComplexMediaOrLong) "Note target not found inline." else null
+            )
+        }
+    }
+
+    fun goToFullFootnote(
+        onSameChapterAnchor: (String) -> Unit = {}
+    ) {
+        val popup = _footnotePopup.value ?: return
+        val current = _uiState.value
+        val book = current.book ?: return
+        if (book.id != popup.bookId) {
+            _footnotePopup.value = null
+            return
+        }
+        val currentHref = current.chapters.getOrNull(current.currentChapterIndex)?.href
+        val (matchedIndex, anchorPart) = resolveInternalLinkTarget(
+            rawHref = popup.rawHref,
+            currentChapterIndex = current.currentChapterIndex,
+            currentChapterHref = currentHref,
+            chapters = current.chapters
+        )
+        if (matchedIndex != -2 && matchedIndex !in current.chapters.indices) {
+            _footnotePopup.value = popup.copy(
+                errorMessage = "Full note chapter is outside the book's main reading sequence."
+            )
+            return
+        }
+        val origin = FootnoteOriginState(
+            bookId = popup.bookId,
+            chapterIndex = popup.chapterIndex,
+            sentenceIndex = popup.originSentenceIndex,
+            anchorId = popup.originAnchorId.takeIf { it.isNotBlank() },
+            scrollOffset = popup.originScrollOffset,
+            pagedRatio = popup.originPagedRatio,
+            wasPagedMode = popup.originWasPagedMode
+        )
+        _footnoteOrigin.value = origin
+        _footnotePopup.value = null
+
+        if (matchedIndex == -2 || matchedIndex == current.currentChapterIndex) {
+            val targetAnchor = anchorPart ?: popup.targetAnchor
+            if (!targetAnchor.isNullOrBlank()) {
+                onSameChapterAnchor(targetAnchor)
+            }
+        } else {
+            selectChapter(
+                chapterIndex = matchedIndex,
+                initialAnchor = (anchorPart ?: popup.targetAnchor)?.takeIf { it.isNotBlank() },
+                preserveFootnoteOrigin = true,
+                allowTtsChapterRestart = false
+            )
+        }
+    }
+
+    fun returnToFootnoteOrigin(
+        onSameChapterRestore: (anchorId: String?, scrollOffset: Int, pagedRatio: Float) -> Unit = { _, _, _ -> }
+    ): Boolean {
+        val origin = _footnoteOrigin.value ?: return false
+        val current = _uiState.value
+        val book = current.book ?: return false
+        if (book.id != origin.bookId || origin.chapterIndex !in current.chapters.indices) {
+            _footnoteOrigin.value = null
+            return false
+        }
+        _footnoteOrigin.value = null
+        if (origin.chapterIndex == current.currentChapterIndex) {
+            onSameChapterRestore(origin.anchorId, origin.scrollOffset, origin.pagedRatio)
+        } else {
+            selectChapter(
+                chapterIndex = origin.chapterIndex,
+                initialAnchor = origin.anchorId,
+                restoredScrollOffset = origin.scrollOffset,
+                restoredPagedRatio = origin.pagedRatio,
+                preserveFootnoteOrigin = false,
+                allowTtsChapterRestart = false
+            )
+        }
+        return true
+    }
+
+    fun handleFootnoteBacklink(
+        rawHref: String,
+        onSameChapterAnchor: (String) -> Unit = {},
+        onSameChapterRestore: (anchorId: String?, scrollOffset: Int, pagedRatio: Float) -> Unit = { _, _, _ -> }
+    ) {
+        val current = _uiState.value
+        val book = current.book ?: return
+        val currentHref = current.chapters.getOrNull(current.currentChapterIndex)?.href
+        val (matchedIndex, anchorPart) = resolveInternalLinkTarget(
+            rawHref = rawHref,
+            currentChapterIndex = current.currentChapterIndex,
+            currentChapterHref = currentHref,
+            chapters = current.chapters
+        )
+        val origin = _footnoteOrigin.value
+        if (origin != null && origin.bookId == book.id && origin.chapterIndex in current.chapters.indices) {
+            _footnoteOrigin.value = null
+            val targetMatchesOriginChapter =
+                (matchedIndex == -2 && origin.chapterIndex == current.currentChapterIndex) ||
+                    matchedIndex == origin.chapterIndex ||
+                    matchedIndex < 0
+            val effectiveAnchor = anchorPart?.takeIf { it.isNotBlank() } ?: origin.anchorId
+            if (targetMatchesOriginChapter) {
+                if (origin.chapterIndex == current.currentChapterIndex) {
+                    onSameChapterRestore(effectiveAnchor, origin.scrollOffset, origin.pagedRatio)
+                } else {
+                    selectChapter(
+                        chapterIndex = origin.chapterIndex,
+                        initialAnchor = effectiveAnchor,
+                        restoredScrollOffset = origin.scrollOffset,
+                        restoredPagedRatio = origin.pagedRatio,
+                        preserveFootnoteOrigin = false,
+                        allowTtsChapterRestart = false
+                    )
+                }
+                return
+            }
+        }
+        navigateToInternalLink(rawHref, onSameChapterAnchor)
     }
 
     /**
@@ -1598,6 +1876,43 @@ fun importCustomFont(context: Context, uri: Uri, bookId: Long = 0L) {
             } else null
 
             return matched to (anchorPart ?: anchorInsideChapter)
+        }
+
+        internal fun buildCandidateNoteArchivePaths(
+            rawHref: String,
+            currentChapterHref: String?,
+            matchedChapter: EpubChapterSummary?
+        ): List<String> {
+            val trimmed = rawHref.trim()
+            if (trimmed.isBlank()) return emptyList()
+            val withoutScheme = when {
+                trimmed.startsWith(EpubParser.ASSET_BASE_URL) -> trimmed.removePrefix(EpubParser.ASSET_BASE_URL)
+                trimmed.startsWith("about:blank#") -> "#" + trimmed.substringAfter("about:blank#")
+                else -> trimmed
+            }
+            val rawPath = withoutScheme.substringBefore("#").trim()
+            val candidates = linkedSetOf<String>()
+            if (rawPath.isNotBlank() && !rawPath.contains("://")) {
+                val decoded = runCatching {
+                    URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name())
+                }.getOrDefault(rawPath)
+                val currentDir = currentChapterHref.orEmpty().substringBeforeLast('/', "").let {
+                    if (it.isEmpty()) "" else "$it/"
+                }
+                val relResolved = if (trimmed.startsWith(EpubParser.ASSET_BASE_URL) || decoded.startsWith("/")) {
+                    EpubParser.normalizeZipPath(decoded)
+                } else {
+                    EpubParser.normalizeZipPath("$currentDir$decoded")
+                }
+                if (relResolved.isNotBlank() && !relResolved.startsWith("..")) candidates += relResolved
+                val direct = EpubParser.normalizeZipPath(decoded)
+                if (direct.isNotBlank() && !direct.startsWith("..")) candidates += direct
+            }
+            matchedChapter?.allHrefs?.forEach { href ->
+                val norm = EpubParser.normalizeZipPath(href)
+                if (norm.isNotBlank() && !norm.startsWith("..")) candidates += norm
+            }
+            return candidates.toList()
         }
     }
 }

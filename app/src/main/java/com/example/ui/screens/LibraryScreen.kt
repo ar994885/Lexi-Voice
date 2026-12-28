@@ -236,7 +236,10 @@ fun LibraryScreen(
             }
             viewModel.findImportDuplicate(uri) { existing ->
                 if (existing == null) {
-                    viewModel.importSingleEpub(uri) { bookId ->
+                    viewModel.importSingleEpub(
+                        uri = uri,
+                        onRejected = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                    ) { bookId ->
                         onOpenBook(bookId)
                     }
                 } else {
@@ -628,12 +631,30 @@ fun LibraryScreen(
                             onOpenFolders = onNavigateToFolders
                         )
                     } else {
+                        val trimmedQuery = searchQuery.trim()
+                        val noMatchBody = buildLibraryNoMatchBody(trimmedQuery, activeFilterCount)
+                        val hasQuery = trimmedQuery.isNotBlank()
+                        val hasFilters = activeFilterCount > 0
                         LexiEmptyState(
                             icon = Icons.Default.Search,
                             title = stringResource(R.string.library_no_match_title),
-                            body = stringResource(R.string.library_no_match_body),
-                            primaryLabel = stringResource(R.string.library_clear_filters),
-                            onPrimary = { clearAllFilters() }
+                            body = noMatchBody,
+                            primaryLabel = if (hasQuery) "Clear search" else stringResource(R.string.library_clear_filters),
+                            onPrimary = if (hasQuery) {
+                                { viewModel.setSearchQuery("") }
+                            } else {
+                                { clearAllFilters() }
+                            },
+                            secondaryLabel = if (hasQuery && hasFilters) {
+                                stringResource(R.string.library_clear_filters)
+                            } else {
+                                null
+                            },
+                            onSecondary = if (hasQuery && hasFilters) {
+                                { clearAllFilters() }
+                            } else {
+                                null
+                            }
                         )
                     }
                 } else if (isGridView) {
@@ -1095,7 +1116,7 @@ fun LibraryScreen(
                             if (linkedAudiobook != null) {
                                 "Open the audiobook for this book"
                             } else {
-                                "Turn this book into MP3 chapters or one M4B file"
+                                "Turn this book into MP3 chapters"
                             }
                         )
                     },
@@ -1268,7 +1289,11 @@ fun LibraryScreen(
                 TextButton(
                     onClick = {
                         pendingDuplicateUri = null
-                        viewModel.importSingleEpub(duplicateUri) { bookId -> onOpenBook(bookId) }
+                        viewModel.importSingleEpub(
+                            uri = duplicateUri,
+                            allowIntentionalDuplicate = true,
+                            onRejected = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                        ) { bookId -> onOpenBook(bookId) }
                     },
                     modifier = Modifier.testTag("duplicate_import_add_anyway")
                 ) { Text("Add anyway") }
@@ -1763,5 +1788,20 @@ fun BookCoverImage(
                 )
             }
         }
+    }
+}
+
+internal fun buildLibraryNoMatchBody(searchQuery: String, activeFilterCount: Int): String {
+    val trimmed = searchQuery.trim()
+    val filterWord = if (activeFilterCount == 1) "filter" else "filters"
+    return when {
+        trimmed.isNotBlank() && activeFilterCount > 0 ->
+            "No books match \"$trimmed\" with $activeFilterCount active $filterWord."
+        trimmed.isNotBlank() ->
+            "No books match \"$trimmed\"."
+        activeFilterCount > 0 ->
+            "No books match the $activeFilterCount active $filterWord."
+        else ->
+            "Clear a filter to see more books."
     }
 }

@@ -22,6 +22,17 @@ package com.example.audiobook
  * unit-testable, like [SyncMapMerger] and `TtsResumeRules`.
  */
 object FolderSyncMapImport {
+    /** One immutable index per selected folder. Preserve all collisions; never choose one arbitrarily. */
+    internal class AudioFolderIndex(entries: List<Pair<String, String>>) {
+        private val byName = entries.groupBy { it.first.lowercase(java.util.Locale.ROOT) }
+            .mapValues { (_, matches) -> matches.map { it.second }.distinct() }
+        private val uris = entries.mapTo(HashSet()) { it.second }
+
+        fun contains(uri: String): Boolean = uri in uris
+        fun candidates(fileName: String): List<String> =
+            byName[fileName.lowercase(java.util.Locale.ROOT)].orEmpty()
+    }
+
 
     /**
      * [map] with every chapter's path resolved, plus what it cost to resolve it.

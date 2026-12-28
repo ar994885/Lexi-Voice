@@ -55,4 +55,47 @@ class ReaderFontFilesTest {
         assertEquals(enabled,ReaderThemeDecor.decode(enabled.encode()))
         assertEquals(ReaderSettings(themeDecor=decor).forReaderDocument(),ReaderSettings(themeDecor=enabled).forReaderDocument())
     }
+
+    @Test
+    fun identicalFontBytesAreDeduplicatedBySha256_evenWithDifferentNames_whileDistinctBytesKeepSuffix() {
+        val dir = tmp.newFolder("dedup_fonts")
+        val fontA = ByteArray(64) { i ->
+            when (i) {
+                0 -> 0
+                1 -> 1
+                2 -> 0
+                3 -> 0
+                else -> (i * 7 + 3).toByte()
+            }
+        }
+        val fontB = fontA.clone().also { it[20] = (it[20] + 1).toByte() }
+
+        val first = ReaderFontFiles.importFont(dir, "ReadingSerif.ttf", ByteArrayInputStream(fontA))
+        val dupSameName = ReaderFontFiles.importFont(dir, "ReadingSerif.ttf", ByteArrayInputStream(fontA))
+        val dupOtherName = ReaderFontFiles.importFont(dir, "Renamed Serif Copy.ttf", ByteArrayInputStream(fontA))
+
+        assertEquals("ReadingSerif", first)
+        assertEquals("ReadingSerif", dupSameName)
+        assertEquals("ReadingSerif", dupOtherName)
+        assertEquals(listOf("ReadingSerif"), ReaderFontFiles.names(dir))
+        assertEquals(1, dir.listFiles()!!.count { ReaderFontFiles.supported(it) })
+
+        val distinctSameName = ReaderFontFiles.importFont(dir, "ReadingSerif.ttf", ByteArrayInputStream(fontB))
+        assertEquals("ReadingSerif (2)", distinctSameName)
+        assertEquals(setOf("ReadingSerif", "ReadingSerif (2)"), ReaderFontFiles.names(dir).toSet())
+    }
+
+    @Test
+    fun legacyDuplicateFontsRemainUntouchedOnDiskDuringDedupImport() {
+        val dir = tmp.newFolder("legacy_dedup")
+        val fontA = bytes("OTTO", 32)
+        val f1 = File(dir, "Classic.otf").apply { writeBytes(fontA) }
+        val f2 = File(dir, "Classic (2).otf").apply { writeBytes(fontA) }
+
+        val result = ReaderFontFiles.importFont(dir, "AnotherCopy.otf", ByteArrayInputStream(fontA))
+        assertEquals("Classic", result)
+        assertTrue(f1.exists())
+        assertTrue(f2.exists())
+        assertEquals(2, dir.listFiles()!!.count { ReaderFontFiles.supported(it) })
+    }
 }

@@ -117,10 +117,13 @@ fun SpeakingTextProcessScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val ok = backupRepo.exportToUri(uri)
-                snackbarHostState.showSnackbar(
-                    if (ok) "Exported rules & highlights backup (.json)"
-                    else "Failed to export backup file"
+                backupRepo.exportToUriChecked(uri).fold(
+                    onSuccess = {
+                        snackbarHostState.showSnackbar("Exported rules & highlights backup (.json)")
+                    },
+                    onFailure = { err ->
+                        snackbarHostState.showSnackbar(err.message ?: "Failed to export backup file")
+                    }
                 )
             }
         }
@@ -835,7 +838,7 @@ fun PronunciationRuleEditorDialog(
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text("Spoken", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Changes the voice and the MP3/M4B export",
+                            "Changes the voice and the MP3 export",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
