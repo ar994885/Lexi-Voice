@@ -1,0 +1,20 @@
+diff --git a/app/src/main/java/com/example/ui/theme/Theme.kt b/app/src/main/java/com/example/ui/theme/Theme.kt
+index 0f7ae4b..b08631a 100644
+--- a/app/src/main/java/com/example/ui/theme/Theme.kt
++++ b/app/src/main/java/com/example/ui/theme/Theme.kt
+@@ -30,7 +30,6 @@ private val DarkColorScheme = darkColorScheme(
+     onTertiary = Color(0xFF39301F),
+     tertiaryContainer = WarmContainerDark,
+     onTertiaryContainer = Color(0xFFF0E4CB),
+-    tertiaryContainer = WarmContainerDark,
+     background = BackgroundDark,
+     onBackground = OnBackgroundDark,
+     surface = SurfaceDark,
+@@ -65,7 +64,6 @@ private val LightColorScheme = lightColorScheme(
+     onTertiary = Color.White,
+     tertiaryContainer = WarmContainerLight,
+     onTertiaryContainer = Color(0xFF423721),
+-    tertiaryContainer = WarmContainerLight,
+     background = BackgroundLight,
+     onBackground = OnBackgroundLight,
+     surface = SurfaceLight,
