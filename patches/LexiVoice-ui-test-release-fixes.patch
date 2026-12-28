@@ -1,0 +1,2993 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 35caa68403ca26a9416f04368ea43221cc05b7df..521e7fadfbb9a48f3be7df2b385f77ac0a9d67b4 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -113,6 +113,88 @@
+                 <data android:pathPattern=".*\\..*\\.epub" />
+                 <data android:pathPattern=".*\\.EPUB" />
+             </intent-filter>
++            <!-- Additional document formats; explicit MIME or extension-only fallback, not generic binary files. -->
++            <intent-filter android:label="@string/app_name">
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="content" />
++                <data android:mimeType="text/plain" />
++                <data android:mimeType="application/x-fictionbook+xml" />
++                <data android:mimeType="application/x-fictionbook" />
++                <data android:mimeType="application/fb2+xml" />
++                <data android:mimeType="application/x-mobipocket-ebook" />
++            </intent-filter>
++            <intent-filter android:label="@string/app_name">
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="content" />
++                <data android:host="*" />
++                <data android:mimeType="application/octet-stream" />
++                <data android:pathPattern=".*\\.txt" />
++                <data android:pathPattern=".*\\..*\\.txt" />
++                <data android:pathPattern=".*\\.TXT" />
++                <data android:pathPattern=".*\\..*\\.TXT" />
++                <data android:pathPattern=".*\\.fb2" />
++                <data android:pathPattern=".*\\..*\\.fb2" />
++                <data android:pathPattern=".*\\.FB2" />
++                <data android:pathPattern=".*\\..*\\.FB2" />
++                <data android:pathPattern=".*\\.mobi" />
++                <data android:pathPattern=".*\\..*\\.mobi" />
++                <data android:pathPattern=".*\\.MOBI" />
++                <data android:pathPattern=".*\\..*\\.MOBI" />
++            </intent-filter>
++            <intent-filter android:label="@string/app_name">
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="file" />
++                <data android:mimeType="text/plain" />
++                <data android:mimeType="application/x-fictionbook+xml" />
++                <data android:mimeType="application/x-fictionbook" />
++                <data android:mimeType="application/fb2+xml" />
++                <data android:mimeType="application/x-mobipocket-ebook" />
++            </intent-filter>
++            <intent-filter android:label="@string/app_name">
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="file" />
++                <data android:host="*" />
++                <data android:mimeType="application/octet-stream" />
++                <data android:pathPattern=".*\\.txt" />
++                <data android:pathPattern=".*\\..*\\.txt" />
++                <data android:pathPattern=".*\\.TXT" />
++                <data android:pathPattern=".*\\..*\\.TXT" />
++                <data android:pathPattern=".*\\.fb2" />
++                <data android:pathPattern=".*\\..*\\.fb2" />
++                <data android:pathPattern=".*\\.FB2" />
++                <data android:pathPattern=".*\\..*\\.FB2" />
++                <data android:pathPattern=".*\\.mobi" />
++                <data android:pathPattern=".*\\..*\\.mobi" />
++                <data android:pathPattern=".*\\.MOBI" />
++                <data android:pathPattern=".*\\..*\\.MOBI" />
++            </intent-filter>
++            <intent-filter android:label="@string/app_name">
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="file" />
++                <data android:host="*" />
++                <data android:pathPattern=".*\\.txt" />
++                <data android:pathPattern=".*\\..*\\.txt" />
++                <data android:pathPattern=".*\\.TXT" />
++                <data android:pathPattern=".*\\..*\\.TXT" />
++                <data android:pathPattern=".*\\.fb2" />
++                <data android:pathPattern=".*\\..*\\.fb2" />
++                <data android:pathPattern=".*\\.FB2" />
++                <data android:pathPattern=".*\\..*\\.FB2" />
++                <data android:pathPattern=".*\\.mobi" />
++                <data android:pathPattern=".*\\..*\\.mobi" />
++                <data android:pathPattern=".*\\.MOBI" />
++                <data android:pathPattern=".*\\..*\\.MOBI" />
++            </intent-filter>
+         </activity>
+ 
+         <activity
+diff --git a/app/src/main/assets/page-turn-rustle.LICENSE.txt b/app/src/main/assets/page-turn-rustle.LICENSE.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee6c5cbb58c3ec70c3010f64b36d5e0e7b27fb48
+--- /dev/null
++++ b/app/src/main/assets/page-turn-rustle.LICENSE.txt
+@@ -0,0 +1,6 @@
++Title: Turning a page
++Author: planish (PDSounds record 304), 5 July 2007
++Source and public-domain dedication: https://commons.wikimedia.org/wiki/File:Turning_a_page.ogg
++Original recording: https://upload.wikimedia.org/wikipedia/commons/6/6b/Turning_a_page.ogg
++The author dedicated the recording to the public domain, granting use for any purpose.
++LexiVoice adaptation: trimmed the single turn, shortened the recording, filtered and gently limited the peak, tapered the edges, then converted to 24 kHz mono signed 16-bit little-endian PCM. No external asset or network is used during playback.
+diff --git a/app/src/main/assets/page-turn-rustle.pcm b/app/src/main/assets/page-turn-rustle.pcm
+new file mode 100644
+index 0000000000000000000000000000000000000000..8044906fdf237352aa7f202215663e42ab803413
+GIT binary patch
+literal 35348
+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
+L|63XVzux~pUa<d}
+
+literal 0
+HcmV?d00001
+
+diff --git a/app/src/main/assets/paged-engine.js b/app/src/main/assets/paged-engine.js
+index dd3b4fdde07c94531935fe6ae880ca6976a520e9..e6a1ada67b948585c23882c4886ee371ffe12f8f 100644
+--- a/app/src/main/assets/paged-engine.js
++++ b/app/src/main/assets/paged-engine.js
+@@ -155,6 +155,9 @@
+     pendingLayoutRefresh: false,
+     neighborLayoutDirty: false,
+     styleAnchor: null,
++    viewportAnchor: null,
++    measuredViewportW: 0,
++    measuredViewportH: 0,
+     holdingChapter: false,
+     chapterHoldSequence: 0,
+     neighbors: { next: null, prev: null },
+@@ -552,7 +555,39 @@
+     callBridge('onUserPageNavigation');
+   }
+ 
++  function findVisibleAnchor() {
++    if (!S.enabled || !document.body) return null;
++      var nodes = document.body.querySelectorAll('.lexi-s[data-idx]');
++      for (var i = 0; i < nodes.length; i++) {
++        var rects = sentenceRects(nodes[i]);
++        for (var j = 0; j < rects.length; j++) {
++          var rect = rects[j];
++          if (!visibleRect(rect)) continue;
++          var range = null;
++          // On WebViews with caretRangeFromPoint, preserve a real character
++          // position even if a long sentence spans two pages.
++          try {
++            if (document.caretRangeFromPoint) {
++              var x = Math.max(1, Math.min(viewportW() - 1, rect.left + 2));
++              var y = Math.max(1, Math.min(viewportH() - 1, (rect.top + rect.bottom) / 2));
++              var caret = document.caretRangeFromPoint(x, y);
++              if (caret && nodes[i].contains(caret.startContainer)) {
++                range = caret.cloneRange();
++                if (range.startContainer.nodeType === 3 &&
++                    range.startOffset < range.startContainer.length)
++                  range.setEnd(range.startContainer, range.startOffset + 1);
++              }
++            }
++          } catch (e) {}
++          return { element: nodes[i], range: range, relativeLine: j / Math.max(1, rects.length) };
++        }
++      }
++    return null;
++  }
++
+   function notifyPageState() {
++    // Store a text fragment at the last committed page, before Android changes its viewport.
++    S.viewportAnchor = findVisibleAnchor();
+     global.__lexiCurrentPage = S.index;
+     global.__lexiTotalPages = S.total;
+     // Report the actual visible page separately from the saved destination.
+@@ -1616,32 +1651,7 @@
+       // changing the viewport width. Refresh its single probe on the final recalc.
+       S.neighborLayoutDirty=true;
+       if (!S.enabled || S.turn || S.holdingChapter || !document.body) return API;
+-      var nodes = document.body.querySelectorAll('.lexi-s[data-idx]');
+-      for (var i = 0; i < nodes.length; i++) {
+-        var rects = sentenceRects(nodes[i]);
+-        for (var j = 0; j < rects.length; j++) {
+-          var rect = rects[j];
+-          if (!visibleRect(rect)) continue;
+-          var range = null;
+-          // On WebViews with caretRangeFromPoint, preserve a real character
+-          // position even if a long sentence spans two pages.
+-          try {
+-            if (document.caretRangeFromPoint) {
+-              var x = Math.max(1, Math.min(viewportW() - 1, rect.left + 2));
+-              var y = Math.max(1, Math.min(viewportH() - 1, (rect.top + rect.bottom) / 2));
+-              var caret = document.caretRangeFromPoint(x, y);
+-              if (caret && nodes[i].contains(caret.startContainer)) {
+-                range = caret.cloneRange();
+-                if (range.startContainer.nodeType === 3 &&
+-                    range.startOffset < range.startContainer.length)
+-                  range.setEnd(range.startContainer, range.startOffset + 1);
+-              }
+-            }
+-          } catch (e) {}
+-          S.styleAnchor = { element: nodes[i], range: range, relativeLine: j / Math.max(1, rects.length) };
+-          return API;
+-        }
+-      }
++      S.styleAnchor = findVisibleAnchor();
+       return API;
+     },
+ 
+@@ -1668,6 +1678,18 @@
+       if (typeof global.__lexiPagedMode === 'boolean' && global.__lexiPagedMode !== S.enabled) {
+         S.enabled = global.__lexiPagedMode;
+       }
++      // Height is memoized for turn frames; invalidate before measuring reflow.
++      S.vh = 0;
++      var nextViewportW = viewportW(), nextViewportH = viewportH();
++      if (typeof jumpToPage !== 'number' && !S.styleAnchor && S.measuredViewportW > 0 &&
++          (nextViewportW !== S.measuredViewportW || nextViewportH !== S.measuredViewportH)) {
++        // Native resize can happen before JS sees the new dimensions. Use the
++        // prior committed page's fragment, not geometry captured after reflow.
++        S.styleAnchor = S.viewportAnchor;
++        S.neighborLayoutDirty = true;
++      }
++      S.measuredViewportW = nextViewportW;
++      S.measuredViewportH = nextViewportH;
+       applyModeStyles();
+       if (global.lexiApplyTypographyAids && document.body && global.__lexiTypographyConfig) {
+         global.lexiApplyTypographyAids(document.body, global.__lexiTypographyConfig);
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index b05df4f9bc86aa440232ee94473e269f6f14fa6b..2affe232886f4209fd179066f7c1bec8b6fbd1c0 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -241,7 +241,7 @@ private fun selectedTabFor(route: String?): String? = when (route) {
+ class MainActivity : ComponentActivity() {
+     private val deepLinkFlow = MutableStateFlow<OverlayDeepLinkRequest?>(null)
+     private val openRecentExportsFlow = MutableStateFlow(false)
+-    private val openEpubUriFlow = MutableStateFlow<android.net.Uri?>(null)
++    private val openEpubUriFlow = MutableStateFlow<Pair<android.net.Uri, String?>?>(null)
+     private var volumeKeyHandler: ((Int) -> Boolean)? = null
+ 
+     override fun onCreate(savedInstanceState: Bundle?) {
+@@ -315,11 +315,12 @@ class MainActivity : ComponentActivity() {
+     private fun handleViewEpubIntent(intent: Intent?) {
+         if (intent?.action != Intent.ACTION_VIEW) return
+         val uri = intent.data
++        val mimeType = intent.type
+         // Clear immediately so rotation never replays the import.
+         intent.action = null
+         intent.data = null
+         if (uri != null) {
+-            openEpubUriFlow.value = uri
++            openEpubUriFlow.value = uri to mimeType
+         }
+     }
+ 
+@@ -344,7 +345,7 @@ private fun LexiVoiceAppRoot(
+     onConsumeDeepLink: () -> Unit,
+     openRecentExportsFlow: MutableStateFlow<Boolean>,
+     onConsumeOpenRecentExports: () -> Unit,
+-    openEpubUriFlow: MutableStateFlow<android.net.Uri?>,
++    openEpubUriFlow: MutableStateFlow<Pair<android.net.Uri, String?>?>,
+     onConsumeOpenEpubUri: () -> Unit,
+     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit
+ ) {
+@@ -390,10 +391,11 @@ private fun LexiVoiceAppRoot(
+     // An .epub opened from a file manager or a share sheet (cold or warm) arrives as a VIEW
+     // intent. Import it with full content validation and open the reader only on success.
+     LaunchedEffect(pendingOpenEpubUri) {
+-        val uri = pendingOpenEpubUri ?: return@LaunchedEffect
++        val (uri, mimeType) = pendingOpenEpubUri ?: return@LaunchedEffect
+         onConsumeOpenEpubUri()
+         libraryViewModel.importSingleEpub(
+             uri = uri,
++            mimeTypeHint = mimeType,
+             onRejected = { reason ->
+                 android.widget.Toast.makeText(
+                     context,
+diff --git a/app/src/main/java/com/example/audiobook/FolderSyncMapImport.kt b/app/src/main/java/com/example/audiobook/FolderSyncMapImport.kt
+index 397b4ba4867b2c0e57dc343f02896aa6677cbef1..0f9175d509dfcca30ece4fc6f79eb6f9216f1869 100644
+--- a/app/src/main/java/com/example/audiobook/FolderSyncMapImport.kt
++++ b/app/src/main/java/com/example/audiobook/FolderSyncMapImport.kt
+@@ -26,9 +26,25 @@ object FolderSyncMapImport {
+     internal class AudioFolderIndex(entries: List<Pair<String, String>>) {
+         private val byName = entries.groupBy { it.first.lowercase(java.util.Locale.ROOT) }
+             .mapValues { (_, matches) -> matches.map { it.second }.distinct() }
+-        private val uris = entries.mapTo(HashSet()) { it.second }
++        private val entriesByUri = entries.groupBy { it.second }
++        private val uris = entriesByUri.keys
+ 
+         fun contains(uri: String): Boolean = uri in uris
++        fun matchesName(uri: String, name: String): Boolean = name.isBlank() ||
++            entriesByUri[uri].orEmpty().any { it.first.equals(name, ignoreCase = true) }
++
++        /** Count distinct audio files, not map chapters (one M4B can span many). */
++        fun coverageProblem(chapters: List<SyncMapChapterEntry>): String? {
++            val mapped = chapters.mapTo(HashSet()) { it.fileUri }
++            val unmapped = (uris - mapped).map { uri -> entriesByUri.getValue(uri).first().first }
++            if (unmapped.isEmpty()) return null
++            val examples = unmapped.sorted().take(5).joinToString(", ")
++            return "The sync map covers ${mapped.size} of ${uris.size} audio files in the selected folder. " +
++                "${unmapped.size} audio file(s) have no map entry: $examples" +
++                (if (unmapped.size > 5) ", …" else "") +
++                ". Nothing was imported. Choose the folder containing only the mapped audio, " +
++                "correct the map, or scan the audio without the map."
++        }
+         fun candidates(fileName: String): List<String> =
+             byName[fileName.lowercase(java.util.Locale.ROOT)].orEmpty()
+     }
+@@ -68,7 +84,8 @@ object FolderSyncMapImport {
+         map: BookSyncMap,
+         fallbackFolderUri: String,
+         exists: (uri: String, isDirectPath: Boolean) -> Boolean,
+-        findByFileName: (fileName: String) -> List<String>
++        findByFileName: (fileName: String) -> List<String>,
++        matchesExistingName: (uri: String, fileName: String) -> Boolean = { _, _ -> true }
+     ): Resolution {
+         var repaired = 0
+         val missing = mutableListOf<String>()
+@@ -76,7 +93,7 @@ object FolderSyncMapImport {
+ 
+         val chapters = map.chapters.sortedBy { it.chapterIndex }.map { chapter ->
+             val uri = chapter.fileUri
+-            if (uri.isNotBlank() && exists(uri, chapter.isDirectPath)) {
++            if (uri.isNotBlank() && exists(uri, chapter.isDirectPath) && matchesExistingName(uri, chapter.fileName)) {
+                 return@map chapter.withDirectPathMatchingUri()
+             }
+             val name = chapter.fileName
+@@ -113,6 +130,51 @@ object FolderSyncMapImport {
+         )
+     }
+ 
++    /** Validate map-supplied timing before timeline calculation or publication. */
++    fun timingProblem(map: BookSyncMap): String? {
++        if (map.chapterOffset < 0 || map.sentenceOffset < 0) return "Negative map offset."
++        var totalMs = 0L
++        for (chapter in map.chapters) {
++            chapterTimingProblem(chapter, map.chapterOffset, map.sentenceOffset)?.let { return it }
++            // flattenToTimeline's end calculations must not wrap Long, including legacy
++            // minimum sentence duration handling near the end of an entry.
++            if (chapter.durationMs > Long.MAX_VALUE - 100L - totalMs) return "Audio duration overflows the timeline."
++            totalMs += chapter.durationMs
++        }
++        return null
++    }
++
++    /** For scans, retain independent valid entries while treating bad timing as unmapped.
++     * The caller must never rewrite the user's malformed map with this filtered copy.
++     */
++    internal fun usableTimingsForScan(map: BookSyncMap): BookSyncMap? {
++        if (map.chapterOffset < 0 || map.sentenceOffset < 0) return null
++        val usable = map.copy(chapters = map.chapters.filter {
++            chapterTimingProblem(it, map.chapterOffset, map.sentenceOffset) == null
++        })
++        return usable.takeIf { it.chapters.isNotEmpty() && timingProblem(it) == null }
++    }
++
++    internal fun chapterTimingProblem(
++        chapter: SyncMapChapterEntry,
++        chapterOffset: Int,
++        sentenceOffset: Int
++    ): String? {
++        val label = chapter.fileName.ifBlank { chapter.title }
++        if (chapter.durationMs <= 0L) return "Invalid audio duration for $label (${chapter.durationMs} ms)."
++        if (chapter.chapterIndex < 0 || chapter.chapterIndex.toLong() + chapterOffset > Int.MAX_VALUE) {
++            return "Invalid chapter index for $label."
++        }
++        for (sentence in chapter.sentences) {
++            val shift = if (chapter.chapterIndex == 0) sentenceOffset else 0
++            if (sentence.sentenceIndex < 0 || sentence.sentenceIndex.toLong() + shift > Int.MAX_VALUE ||
++                sentence.offsetMs < 0L || sentence.endOffsetMs <= sentence.offsetMs ||
++                sentence.offsetMs >= chapter.durationMs || sentence.endOffsetMs > chapter.durationMs
++            ) return "Invalid sentence timing for $label."
++        }
++        return null
++    }
++
+     /**
+      * One playlist entry per audio file, spanning that file's first chapter to its last.
+      *
+diff --git a/app/src/main/java/com/example/audiobook/SyncAlignmentModels.kt b/app/src/main/java/com/example/audiobook/SyncAlignmentModels.kt
+index 086bedc6030fdd16780c1e2e6bb0a5b17f7a7359..bc3726c422a3bc9ce67abbc86d3a3440299d45a6 100644
+--- a/app/src/main/java/com/example/audiobook/SyncAlignmentModels.kt
++++ b/app/src/main/java/com/example/audiobook/SyncAlignmentModels.kt
+@@ -361,7 +361,7 @@ object SyncAlignmentSerializer {
+         var cursorMs = 0L
+ 
+         sorted.forEachIndexed { ordinalIdx, ch ->
+-            val dur = ch.durationMs.coerceAtLeast(100L)
++            val dur = ch.durationMs.takeIf { it > 0L } ?: 100L
+             val chStart = cursorMs
+             val chEnd = chStart + dur
+ 
+@@ -391,7 +391,7 @@ object SyncAlignmentSerializer {
+ 
+             ch.sentences.forEach { s ->
+                 val segStart = chStart + s.offsetMs
+-                val segEnd = (chStart + s.endOffsetMs).coerceAtLeast(segStart + 50L)
++                val segEnd = (chStart + s.endOffsetMs).coerceAtLeast(segStart + 50L).coerceAtMost(chEnd)
+                 segments.add(
+                     SyncAlignmentSegment(
+                         chapterIndex = ch.chapterIndex,
+@@ -498,9 +498,8 @@ object SyncAlignmentSerializer {
+                     )
+                 }
+             } else if (text.startsWith("{")) {
+-                decodeBookSyncMap(text)?.let { bsm ->
+-                    flattenToTimeline(bsm).segments
+-                }.orEmpty()
++                decodeBookSyncMap(text)?.takeIf { FolderSyncMapImport.timingProblem(it) == null }
++                    ?.let { bsm -> flattenToTimeline(bsm).segments }.orEmpty()
+             } else {
+                 emptyList()
+             }
+diff --git a/app/src/main/java/com/example/data/db/Daos.kt b/app/src/main/java/com/example/data/db/Daos.kt
+index 8f08a4cbe8974a346c83c0e2b2a8130b371887a2..cf73595eb990b7c5fcd53164d56acb5364fd1717 100644
+--- a/app/src/main/java/com/example/data/db/Daos.kt
++++ b/app/src/main/java/com/example/data/db/Daos.kt
+@@ -174,6 +174,9 @@ interface BookDao {
+     @Query("UPDATE books SET isAliasHidden = :isAliasHidden, aliasOfId = :aliasOfId WHERE id = :bookId")
+     suspend fun updateBookAliasState(bookId: Long, isAliasHidden: Boolean, aliasOfId: Long?)
+ 
++    @Query("UPDATE books SET provenance = 'MANUAL_IMPORT' WHERE id = :bookId")
++    suspend fun markBookManuallyImported(bookId: Long)
++
+     @Query("UPDATE books SET availabilityState = :availabilityState WHERE id = :bookId")
+     suspend fun updateBookAvailability(bookId: Long, availabilityState: String)
+ 
+diff --git a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+index 5748765900804d7ae113eaca66f2bec4ce0bd2a2..e9ddc5dd1efa306e157c78fa7fdb9c292ec839ff 100644
+--- a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
++++ b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+@@ -701,6 +701,11 @@ class AudiobookRepository(
+         if (map.chapters.isEmpty()) {
+             return@withContext FolderImportResult.Unreadable("sync_map.json lists no chapters")
+         }
++        FolderSyncMapImport.timingProblem(map)?.let { problem ->
++            return@withContext FolderImportResult.Unreadable(
++                "sync_map.json: $problem Nothing was imported. Correct the map or scan the audio without it."
++            )
++        }
+         // null means "ask the user", "" means "the user said no book", anything else is
+         // the book they picked — so a refusal is never mistaken for an unanswered question.
+         val link: Pair<String, Boolean>? = when {
+@@ -722,7 +727,8 @@ class AudiobookRepository(
+             map = map,
+             fallbackFolderUri = folderUri,
+             exists = { uri, _ -> index.contains(uri) },
+-            findByFileName = index::candidates
++            findByFileName = index::candidates,
++            matchesExistingName = index::matchesName
+         )
+         if (resolution.ambiguousNames.isNotEmpty()) {
+             return@withContext FolderImportResult.AmbiguousAudio(resolution.ambiguousNames)
+@@ -731,6 +737,10 @@ class AudiobookRepository(
+             return@withContext FolderImportResult.MissingAudio(resolution.missingPaths)
+         }
+ 
++        index.coverageProblem(resolution.map.chapters)?.let { problem ->
++            return@withContext FolderImportResult.Unreadable(problem)
++        }
++
+         // Where this volume starts in the book, captured before the map is renumbered: the row
+         // keeps it so the reader can open the volume the book is at.
+         val bookChapterStart = resolution.map.chapterOffset
+@@ -1598,8 +1608,12 @@ class AudiobookRepository(
+                     runCatching { SyncAlignmentSerializer.decodeBookSyncMap(f.readText()) }
+                         .getOrNull()?.let { f to it }
+                 }
+-                val existingSync = SyncMapMerger.merge(decodedSyncs.map { it.second })
+-                if (existingSync != null && decodedSyncs.size > 1) {
++                val validSyncs = decodedSyncs.mapNotNull { FolderSyncMapImport.usableTimingsForScan(it.second) }
++                val existingSync = SyncMapMerger.merge(validSyncs)
++                    ?.takeIf { FolderSyncMapImport.timingProblem(it) == null }
++                val allMapsValid = decodedSyncs.size == syncMapFiles.size &&
++                    decodedSyncs.all { FolderSyncMapImport.timingProblem(it.second) == null }
++                if (existingSync != null && allMapsValid && validSyncs.size > 1) {
+                     val consolidated = decodedSyncs
+                         .firstOrNull { it.first.name.equals(SYNC_MAP_FILE_NAME, ignoreCase = true) }
+                         ?.second
+@@ -1718,8 +1732,12 @@ class AudiobookRepository(
+                         }
+                     }.getOrNull()
+                 }
+-                val existingSync = SyncMapMerger.merge(decodedSyncs)
+-                if (existingSync != null && decodedSyncs.size > 1) {
++                val validSyncs = decodedSyncs.mapNotNull(FolderSyncMapImport::usableTimingsForScan)
++                val existingSync = SyncMapMerger.merge(validSyncs)
++                    ?.takeIf { FolderSyncMapImport.timingProblem(it) == null }
++                val allMapsValid = decodedSyncs.size == syncMapUris.size &&
++                    decodedSyncs.all { FolderSyncMapImport.timingProblem(it) == null }
++                if (existingSync != null && allMapsValid && validSyncs.size > 1) {
+                     val consolidatedUri = findChildDocument(dirUri, SYNC_MAP_FILE_NAME)
+                     val consolidated = consolidatedUri?.let { uri ->
+                         runCatching {
+diff --git a/app/src/main/java/com/example/data/repo/LibraryRepository.kt b/app/src/main/java/com/example/data/repo/LibraryRepository.kt
+index 3ad9ac3bdcf54e7e89c7b8af581c5ac8c7bf60ca..b1caacbd2b2fd4a153950e116cbdd1a0ffb5074b 100644
+--- a/app/src/main/java/com/example/data/repo/LibraryRepository.kt
++++ b/app/src/main/java/com/example/data/repo/LibraryRepository.kt
+@@ -249,6 +249,25 @@ class LibraryRepository(
+ 
+     suspend fun getBookByFileKey(fileKey: String): BookEntity? = bookDao.getBookByFileKey(fileKey)
+ 
++    /**
++     * Read routes proven to point to the same EPUB by canonical claim. Keep fileKey
++     * stable for audiobook links, bookmarks, export metadata and reading progress.
++     * A watched-tree grant can still read a book whose original ACTION_VIEW grant
++     * expired, even if its watch membership has since been removed.
++     */
++    suspend fun getAlternateEpubReadUris(fileKey: String): List<String> = withContext(Dispatchers.IO) {
++        val book = bookDao.getBookByFileKey(fileKey) ?: return@withContext emptyList()
++        val canonicalKey = book.canonicalFileKey ?: return@withContext emptyList()
++        mediaAliasDao?.findForTarget(MediaAliasType.EPUB.name, book.id).orEmpty()
++            .asSequence()
++            .filter { it.rawUri != fileKey && (it.isDirectPath || it.rawUri.startsWith("content://")) }
++            .filter { it.canonicalKey == canonicalKey }
++            .sortedByDescending { it.lastSeenAt }
++            .map { if (it.isDirectPath && it.rawUri.startsWith("/")) Uri.fromFile(File(it.rawUri)).toString() else it.rawUri }
++            .distinct()
++            .toList()
++    }
++
+     suspend fun findBookByCanonicalFileKey(canonicalFileKey: String): BookEntity? =
+         bookDao.getBooksByCanonicalFileKey(canonicalFileKey)
+             .firstOrNull { !it.isAliasHidden && !it.isIntentionalDuplicate }
+@@ -447,6 +466,7 @@ class LibraryRepository(
+                             canonicalFolderKey = canonicalFolder,
+                             availabilityState = MediaAvailabilityState.AVAILABLE.name
+                         )
++                        bookDao.markBookManuallyImported(existing.id)
+                         bookDao.getBookById(existing.id) ?: existing
+                     } else {
+                         val insertedId = bookDao.insertBookIgnore(entity)
+diff --git a/app/src/main/java/com/example/data/repo/MediaIdentityCoordinator.kt b/app/src/main/java/com/example/data/repo/MediaIdentityCoordinator.kt
+index d26d1b78140d31babb01edc8c7571e972107732a..48a2bce078c0c783ee8224ac23f4f96aabf7af06 100644
+--- a/app/src/main/java/com/example/data/repo/MediaIdentityCoordinator.kt
++++ b/app/src/main/java/com/example/data/repo/MediaIdentityCoordinator.kt
+@@ -323,6 +323,18 @@ class MediaIdentityCoordinator(
+                             lastSeenAt = nowMs
+                         )
+                     )
++                    if (provenance == MediaProvenance.MANUAL_IMPORT) {
++                        bookDao.markBookManuallyImported(exactExisting.id)
++                        if (candidate.fileKey.startsWith("content://")) {
++                            grantDao.insertGrantIgnore(
++                                UriGrantEntity(
++                                    treeOrDocUri = candidate.fileKey,
++                                    ownerType = GrantOwnerType.BOOK_ROW.name,
++                                    ownerId = exactExisting.id.toString()
++                                )
++                            )
++                        }
++                    }
+                     val refreshed = bookDao.getBookById(exactExisting.id) ?: exactExisting
+                     return@withTransaction BookClaimResult(
+                         bookId = refreshed.id,
+@@ -379,6 +391,9 @@ class MediaIdentityCoordinator(
+                                 )
+                             )
+                         }
++                        if (provenance == MediaProvenance.MANUAL_IMPORT) {
++                            bookDao.markBookManuallyImported(existing.id)
++                        }
+                         val refreshed = bookDao.getBookById(existing.id) ?: existing
+                         return@withTransaction BookClaimResult(
+                             bookId = refreshed.id,
+diff --git a/app/src/main/java/com/example/epub/DocumentEpubImport.kt b/app/src/main/java/com/example/epub/DocumentEpubImport.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..2bce055ba0cb76c7bf870711dfaa9c57933bee1f
+--- /dev/null
++++ b/app/src/main/java/com/example/epub/DocumentEpubImport.kt
+@@ -0,0 +1,391 @@
++package com.example.epub
++
++import android.content.Context
++import android.net.Uri
++import android.provider.OpenableColumns
++import androidx.core.content.FileProvider
++import org.jsoup.Jsoup
++import org.jsoup.nodes.Element
++import org.jsoup.nodes.Node
++import org.jsoup.nodes.TextNode
++import org.jsoup.parser.Parser
++import java.io.File
++import java.io.IOException
++import java.io.InputStream
++import java.io.OutputStream
++import java.nio.ByteBuffer
++import java.nio.charset.CodingErrorAction
++import java.security.MessageDigest
++import java.util.zip.CRC32
++import java.util.zip.ZipEntry
++import java.util.zip.ZipOutputStream
++
++/**
++ * Manual non-EPUB imports are converted to an independent, app-owned EPUB.
++ * The input URI is never altered or deleted. Device-wide scans remain EPUB-only.
++ */
++internal object DocumentEpubImport {
++    private const val MAX_SOURCE = 32 * 1024 * 1024
++    private const val MAX_TEXT = 32 * 1024 * 1024
++    private const val MAX_CHAPTERS = 10_000
++    private const val MAX_EPUB_TEXT_CHARS = 48 * 1024 * 1024
++    enum class Format { EPUB, TXT, FB2, MOBI }
++    data class Chapter(val title: String, val body: String)
++    data class Book(val title: String, val author: String, val chapters: List<Chapter>)
++
++    fun format(name: String, mime: String?): Format {
++        val ext = name.substringAfterLast('.', "").lowercase()
++        return when {
++            ext == "epub" -> Format.EPUB
++            ext == "txt" -> Format.TXT
++            ext == "fb2" -> Format.FB2
++            ext == "mobi" -> Format.MOBI
++            mime == "text/plain" -> Format.TXT
++            mime == "application/x-fictionbook+xml" || mime == "application/fb2+xml" || mime == "application/x-fictionbook" -> Format.FB2
++            mime == "application/x-mobipocket-ebook" || mime == "application/vnd.amazon.mobi8-ebook" -> Format.MOBI
++            else -> Format.EPUB // preserve existing validation of generic/opaque EPUBs
++        }
++    }
++
++    fun prepare(context: Context, uri: Uri, mimeHint: String? = null): Uri {
++        val resolver = context.contentResolver
++        val name = runCatching {
++            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
++                if (it.moveToFirst()) it.getString(0) else null
++            }
++        }.getOrNull() ?: uri.lastPathSegment ?: "Imported"
++        val type = format(name, mimeHint ?: runCatching { resolver.getType(uri) }.getOrNull())
++        if (type == Format.EPUB) return uri
++        val bytes = resolver.openInputStream(uri)?.use(::boundedRead) ?: throw IOException("File is unavailable")
++        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
++        val directory = File(context.filesDir, "converted_books")
++        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create converted-book storage")
++        val target = File(directory, "${type.name.lowercase()}-$digest.epub")
++        // A previous, complete copy can be reused only if it remains readable.
++        val validExisting = target.isFile &&
++            EpubParser.indexEpubForLibrary(context, target.absolutePath, true, target.name) is EpubParser.EpubIndexResult.Valid
++        if (!validExisting) {
++            val book = decode(type, name, bytes)
++            val temporary = File.createTempFile("convert-", ".tmp", directory)
++            try {
++                temporary.outputStream().buffered().use { writeEpub(book, "urn:sha256:$digest", it) }
++                val indexed = EpubParser.indexEpubForLibrary(context, temporary.absolutePath, true, "${book.title}.epub")
++                if (indexed !is EpubParser.EpubIndexResult.Valid) throw IOException("Converted EPUB did not pass validation")
++                // Same-directory atomic renewal; never modify the external source document.
++                if (!temporary.renameTo(target)) throw IOException("Could not save converted EPUB")
++            } finally {
++                temporary.delete()
++            }
++        }
++        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
++    }
++
++    private fun boundedRead(input: InputStream): ByteArray {
++        val output = java.io.ByteArrayOutputStream()
++        val block = ByteArray(8192)
++        while (true) {
++            val n = input.read(block)
++            if (n < 0) break
++            if (output.size() > MAX_SOURCE - n) throw IOException("Document exceeds the 32 MiB import limit")
++            output.write(block, 0, n)
++        }
++        return output.toByteArray()
++    }
++
++    internal fun decode(type: Format, fileName: String, bytes: ByteArray): Book {
++        require(bytes.isNotEmpty() && bytes.size <= MAX_SOURCE) { "Document is empty or exceeds 32 MiB" }
++        val fallback = fileName.substringBeforeLast('.').ifBlank { "Imported book" }
++        return when (type) {
++            Format.TXT -> plainText(fallback, decodeText(bytes))
++            Format.FB2 -> fb2(fallback, decodeText(bytes))
++            Format.MOBI -> mobi(fallback, bytes)
++            Format.EPUB -> error("Existing EPUBs do not need conversion")
++        }.also {
++            require(it.chapters.size in 1..MAX_CHAPTERS) { "No readable chapters or too many chapters" }
++            require(it.chapters.sumOf { item -> item.body.length.toLong() } <= MAX_EPUB_TEXT_CHARS) {
++                "Converted document exceeds the text output limit"
++            }
++        }
++    }
++
++    private fun decodeText(bytes: ByteArray): String {
++        val (encoding, start) = when {
++            bytes.size >= 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xfe.toByte() -> Charsets.UTF_16LE to 2
++            bytes.size >= 2 && bytes[0] == 0xfe.toByte() && bytes[1] == 0xff.toByte() -> Charsets.UTF_16BE to 2
++            bytes.size >= 3 && bytes[0] == 0xef.toByte() && bytes[1] == 0xbb.toByte() && bytes[2] == 0xbf.toByte() -> Charsets.UTF_8 to 3
++            else -> Charsets.UTF_8 to 0
++        }
++        val text = try {
++            encoding.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
++                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes, start, bytes.size - start)).toString()
++        } catch (e: java.nio.charset.CharacterCodingException) {
++            throw IOException("Unsupported text encoding; use UTF-8 or UTF-16 with a byte-order mark", e)
++        }
++        require(!text.contains('\u0000')) { "Not a supported text document" }
++        return text
++    }
++
++    private fun xml(text: String): String = buildString {
++        for (c in text) when (c) {
++            '&' -> append("&amp;")
++            '<' -> append("&lt;")
++            '>' -> append("&gt;")
++            '"' -> append("&quot;")
++            '\'' -> append("&apos;")
++            else -> if (c >= ' ' || c == '\n' || c == '\r' || c == '\t') append(c)
++        }
++    }
++
++    // Only safe structural/inline elements; no active HTML, stylesheet, href or image fetch.
++    // Never use supplied markup verbatim. Unknown wrappers retain their readable descendants.
++    private fun safeMarkup(node: Node, depth: Int = 0): String {
++        require(depth < 128) { "Document markup nesting exceeds limit" }
++        if (node is TextNode) return xml(node.wholeText)
++        if (node !is Element) return ""
++        val tag = node.tagName().substringAfter(':').lowercase()
++        if (tag in setOf("script", "style", "binary", "head", "iframe", "object", "svg")) return ""
++        if (tag in setOf("image", "img")) return xml(node.attr("alt"))
++        if (tag == "br" || tag == "empty-line") return "<br/>"
++        val name = when (tag) {
++            "emphasis" -> "em"
++            "strikethrough" -> "s"
++            "subtitle" -> "h2"
++            "v" -> "p"
++            "cite" -> "blockquote"
++            in setOf("p","div","h1","h2","h3","h4","h5","h6","blockquote","ul","ol","li",
++                "em","i","b","strong","s","u","sup","sub","pre","code","table","thead","tbody","tr","th","td") -> tag
++            else -> null
++        }
++        val body = node.childNodes().joinToString("") { safeMarkup(it, depth+1) }
++        return if (name == null) body else "<$name>$body</$name>"
++    }
++
++    private fun plainText(title: String, text: String): Book {
++        val chapters = mutableListOf<Chapter>()
++        val body = StringBuilder()
++        var chapterTitle = title
++        fun flush() {
++            if (body.isNotBlank()) {
++                require(chapters.size < MAX_CHAPTERS) { "Too many chapters" }
++                chapters += Chapter(chapterTitle, body.toString())
++                body.setLength(0)
++            }
++        }
++        val heading = Regex("(?i)^\\s*(chapter|volume|part|book)\\s+(?:[0-9]+|[ivxlcdm]+)\\b.*$")
++        text.lineSequence().forEach { line ->
++            if (heading.matches(line) && line.length < 240) {
++                flush()
++                chapterTitle = line.trim()
++                body.append("<h1>").append(xml(chapterTitle)).append("</h1>")
++            } else if (line.isNotBlank()) {
++                body.append("<p>").append(xml(line)).append("</p>")
++            }
++            // Bound WebView-sized chapter payloads for large TXT novels without headings.
++            if (body.length > 200_000) { flush(); chapterTitle = "Part ${chapters.size + 1}" }
++        }
++        flush()
++        return Book(title, "Unknown", chapters)
++    }
++
++    // No XML entity resolution / network loading in Jsoup XML parser. Refuse DTDs anyway.
++    private fun fb2(fallback: String, text: String): Book {
++        require(!Regex("(?i)<!DOCTYPE|<!ENTITY").containsMatchIn(text)) { "FB2 DTDs/entities are unsupported" }
++        val doc = Jsoup.parse(text, "", Parser.xmlParser())
++        val root = doc.children().firstOrNull { it.tagName().substringAfter(':').equals("FictionBook", true) }
++            ?: throw IOException("Not a FictionBook document")
++        val titleInfo = root.getElementsByTag("title-info").firstOrNull()
++        val title = titleInfo?.getElementsByTag("book-title")?.firstOrNull()?.text()?.ifBlank { fallback } ?: fallback
++        val author = titleInfo?.getElementsByTag("author")?.joinToString(", ") { it.text() }?.ifBlank { "Unknown" } ?: "Unknown"
++        val chapters = mutableListOf<Chapter>()
++        fun emit(el: Element, fallbackTitle: String, depth: Int = 0) {
++            require(depth < 128) { "FB2 section nesting exceeds limit" }
++            val heading = el.children().firstOrNull { it.tagName() == "title" }?.text()?.ifBlank { fallbackTitle } ?: fallbackTitle
++            val body = StringBuilder()
++            fun flush() {
++                if (body.isNotBlank()) {
++                    require(chapters.size < MAX_CHAPTERS) { "Too many chapters" }
++                    chapters += Chapter(heading, body.toString())
++                    body.setLength(0)
++                }
++            }
++            el.children().forEach { child ->
++                if (child.tagName() == "section") { flush(); emit(child, heading, depth + 1) }
++                else if (child.tagName() == "title") body.append("<h1>").append(xml(child.text())).append("</h1>")
++                else if (child.tagName() == "empty-line") body.append("<p>&#160;</p>")
++                else if (child.tagName() != "binary" && child.tagName() != "image" && child.text().isNotBlank()) {
++                    // Retain readable content, but discard external references and active markup.
++                    body.append(safeMarkup(child))
++                }
++                if (body.length > 200_000) flush()
++            }
++            flush()
++        }
++        root.children().filter { it.tagName() == "body" }.forEach { emit(it, title) }
++        return Book(title, author, chapters)
++    }
++
++    private fun mobi(fallback: String, bytes: ByteArray): Book {
++        fun u16(pos: Int): Int {
++            require(pos >= 0 && pos <= bytes.size - 2) { "Truncated MOBI" }
++            return ((bytes[pos].toInt() and 255) shl 8) or (bytes[pos+1].toInt() and 255)
++        }
++        fun u32(pos: Int): Long = (u16(pos).toLong() shl 16) or u16(pos+2).toLong()
++        fun int(pos: Int): Int = u32(pos).also { require(it <= Int.MAX_VALUE) { "MOBI offset is invalid" } }.toInt()
++        require(bytes.size >= 86 && String(bytes, 60, 8, Charsets.US_ASCII) == "BOOKMOBI") { "Unsupported MOBI container" }
++        val count = u16(76)
++        require(count > 1 && count <= (bytes.size - 78) / 8) { "MOBI record directory is invalid" }
++        val offsets = (0 until count).map { int(78 + 8 * it) } + bytes.size
++        require(offsets.first() >= 78 + count * 8 && offsets.zipWithNext().all { (a,b) -> a < b && b <= bytes.size }) { "MOBI offsets are invalid" }
++        val h = offsets[0]
++        require(offsets[1] - h >= 40 && String(bytes,h+16,4,Charsets.US_ASCII) == "MOBI") { "MOBI header is invalid" }
++        val compression = u16(h)
++        val textLength = int(h+4)
++        val records = u16(h+8)
++        require(u16(h+12) == 0) { "DRM/encrypted MOBI is not supported" }
++        require(compression == 1 || compression == 2) { "Only uncompressed and PalmDOC MOBI are supported" }
++        require(textLength in 1..MAX_TEXT && records in 1 until count) { "Invalid MOBI text size" }
++        val headerLength = int(h+20)
++        require(headerLength >= 24 && h.toLong() + 16 + headerLength <= offsets[1]) { "Invalid MOBI header length" }
++        val encoding = when (int(h+28)) {
++            65001 -> Charsets.UTF_8
++            1252 -> charset("windows-1252")
++            else -> throw IOException("Unsupported MOBI text encoding")
++        }
++        require(int(h+36) < 8) { "KF8/AZW3 MOBI is not supported" }
++        val extras = if (headerLength >= 0xf4 && h+0xf4 <= offsets[1]) u16(h+0xf2) else 0
++        val output = java.io.ByteArrayOutputStream()
++        for (i in 1..records) {
++            val start = offsets[i]
++            var end = offsets[i+1]
++            // MOBI extra-record data is stored as backwards varints (bit 0 = multibyte overlap).
++            var flags = extras ushr 1
++            while (flags != 0) {
++                if (flags and 1 != 0) {
++                    var value = 0
++                    var shift = 0
++                    var found = false
++                    for (j in 1..4) {
++                        require(end-j >= start) { "Truncated MOBI trailing data" }
++                        val b = bytes[end-j].toInt() and 255
++                        value = value or ((b and 127) shl shift)
++                        shift += 7
++                        if (b and 128 != 0) { found = true; break }
++                    }
++                    require(found && value in 1..(end-start)) { "Invalid MOBI trailing data" }
++                    end -= value
++                }
++                flags = flags ushr 1
++            }
++            if (extras and 1 != 0) {
++                require(end > start) { "Truncated MOBI overlap" }
++                val tail = (bytes[end-1].toInt() and 3) + 1
++                require(tail <= end-start) { "Invalid MOBI overlap" }
++                end -= tail
++            }
++            val record = bytes.copyOfRange(start, end)
++            val remaining = MAX_TEXT - output.size()
++            val decoded = if (compression == 2) palmDoc(record, minOf(remaining, 65_536)) else record
++            require(decoded.size <= remaining) { "Expanded MOBI exceeds text limit" }
++            output.write(decoded)
++        }
++        val raw = output.toByteArray()
++        require(raw.size >= textLength) { "MOBI text is truncated" }
++        val html = encoding.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw,0,textLength)).toString()
++        val doc = Jsoup.parse(html)
++        val title = doc.title().ifBlank { fallback }
++        val chapterList = mutableListOf<Chapter>()
++        var body = StringBuilder()
++        var heading = title
++        fun flush() {
++            if (body.isNotBlank()) { require(chapterList.size < MAX_CHAPTERS) { "Too many chapters" }; chapterList += Chapter(heading, body.toString()); body = StringBuilder() }
++        }
++        fun visit(node: Node, depth: Int = 0) {
++            require(depth < 128) { "MOBI markup nesting exceeds limit" }
++            if (node is Element) {
++                val tag = node.tagName().lowercase()
++                if (tag in setOf("div", "section", "article", "body")) {
++                    node.childNodes().forEach { visit(it, depth+1) }
++                    return
++                }
++                if (tag.matches(Regex("h[1-6]"))) {
++                    flush()
++                    heading = node.text().ifBlank { title }
++                } else if (tag == "mbp:pagebreak") {
++                    flush()
++                    return
++                }
++            }
++            val safe = safeMarkup(node, depth)
++            if (safe.isNotBlank()) {
++                if (node is TextNode) body.append("<p>").append(safe).append("</p>") else body.append(safe)
++            }
++            if (body.length > 200_000) flush()
++        }
++        doc.body().childNodes().forEach { visit(it) }
++        flush()
++        return if (chapterList.isEmpty()) plainText(title, doc.body().wholeText()) else Book(title, "Unknown", chapterList)
++    }
++
++    internal fun palmDoc(input: ByteArray, limit: Int): ByteArray {
++        require(limit in 0..MAX_TEXT)
++        val out = ByteArray(limit)
++        var i = 0
++        var n = 0
++        fun add(value: Byte) {
++            require(n < out.size) { "PalmDOC record exceeds limit" }
++            out[n] = value
++            n += 1
++        }
++        while (i < input.size) {
++            val b = input[i].toInt() and 255
++            i += 1
++            when (b) {
++                in 1..8 -> { require(i+b <= input.size) { "Truncated PalmDOC literal" }; repeat(b) { add(input[i]); i += 1 } }
++                in 0x80..0xbf -> {
++                    require(i < input.size) { "Truncated PalmDOC back-reference" }
++                    val pair = (b shl 8) or (input[i].toInt() and 255)
++                    i += 1
++                    val distance = (pair ushr 3) and 0x7ff
++                    require(distance in 1..n) { "Invalid PalmDOC back-reference" }
++                    repeat((pair and 7)+3) { add(out[n-distance]) }
++                }
++                in 0xc0..0xff -> { add(32.toByte()); add((b xor 0x80).toByte()) }
++                else -> add(b.toByte())
++            }
++        }
++        return out.copyOf(n)
++    }
++
++    internal fun writeEpub(book: Book, identifier: String, stream: OutputStream) {
++        val ns = "http://www.w3.org/1999/xhtml"
++        ZipOutputStream(stream).use { zip ->
++            fun entry(name: String, text: String, stored: Boolean = false) {
++                val bytes = text.toByteArray(Charsets.UTF_8)
++                val item = ZipEntry(name)
++                if (stored) {
++                    item.method = ZipEntry.STORED
++                    item.size = bytes.size.toLong()
++                    item.crc = CRC32().apply { update(bytes) }.value
++                }
++                zip.putNextEntry(item)
++                zip.write(bytes)
++                zip.closeEntry()
++            }
++            entry("mimetype","application/epub+zip",true)
++            entry("META-INF/container.xml", """<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
++            val manifest = StringBuilder()
++            val spine = StringBuilder()
++            val nav = StringBuilder()
++            book.chapters.forEachIndexed { i, chapter ->
++                val id = "ch${i+1}"
++                val name = "$id.xhtml"
++                manifest.append("""<item id="$id" href="$name" media-type="application/xhtml+xml"/>""")
++                spine.append("""<itemref idref="$id"/>""")
++                nav.append("""<li><a href="$name">${xml(chapter.title)}</a></li>""")
++                entry("OEBPS/$name", """<?xml version="1.0" encoding="UTF-8"?><html xmlns="$ns"><head><title>${xml(chapter.title)}</title></head><body>${chapter.body}</body></html>""")
++            }
++            entry("OEBPS/nav.xhtml", """<?xml version="1.0"?><html xmlns="$ns" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Contents</title></head><body><nav epub:type="toc"><h1>Contents</h1><ol>$nav</ol></nav></body></html>""")
++            entry("OEBPS/content.opf", """<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">${xml(identifier)}</dc:identifier><dc:title>${xml(book.title)}</dc:title><dc:creator>${xml(book.author)}</dc:creator><dc:language>und</dc:language><meta property="dcterms:modified">2020-01-01T00:00:00Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>$manifest</manifest><spine>$spine</spine></package>""")
++        }
++    }
++}
+diff --git a/app/src/main/java/com/example/epub/EpubParser.kt b/app/src/main/java/com/example/epub/EpubParser.kt
+index 8a7bc9deaddc7a3b0ea33f898d239322b1ae3bca..adea810a7865875576fa6cdc83b18a866c96728f 100644
+--- a/app/src/main/java/com/example/epub/EpubParser.kt
++++ b/app/src/main/java/com/example/epub/EpubParser.kt
+@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
+ import android.net.Uri
+ import android.util.Xml
+ import com.example.audiobook.CanonicalMediaIdentity
++import com.example.LexiVoiceApplication
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.runBlocking
+ import com.example.data.db.PronunciationRuleEntity
+ import com.example.tts.PronunciationProcessor
+ import org.jsoup.Jsoup
+@@ -2562,7 +2565,7 @@ document.addEventListener('selectionchange', function() {
+             val file=if(isDirectPath)File(fileKey).takeIf{it.isFile&&it.canRead()} else {
+                 val temp=File.createTempFile("lexi_font_scan_",".epub",context.cacheDir)
+                 temporary=temp
+-                context.contentResolver.openInputStream(Uri.parse(fileKey))?.use{input->
++                openEphemeralReadStream(context, fileKey)?.use{input->
+                     temp.outputStream().use{output->
+                         val buffer=ByteArray(32768)
+                         while(shouldContinue()){
+@@ -3291,10 +3294,32 @@ document.addEventListener('selectionchange', function() {
+         return if (isDirectPath) {
+             File(fileKey).takeIf { it.exists() && it.canRead() }
+         } else {
+-            copyUriToTemp(context, Uri.parse(fileKey))
++            copyUriToTemp(context, Uri.parse(fileKey)) ?: run {
++                // Only after the original URI cannot be read. No path/name guesses,
++                // no mutation of the identity key, and all alternate content routes
++                // are staged into a temp file just like the primary route.
++                alternateReadUris(context, fileKey).firstNotNullOfOrNull {
++                    copyUriToTemp(context, Uri.parse(it))
++                }
++            }
+         }
+     }
+ 
++    private fun alternateReadUris(context: Context, fileKey: String): List<String> {
++        val app = context.applicationContext as? LexiVoiceApplication ?: return emptyList()
++        return runCatching {
++            runBlocking(Dispatchers.IO) {
++                app.libraryRepository.getAlternateEpubReadUris(fileKey)
++            }
++        }.getOrDefault(emptyList())
++    }
++
++    private fun openEphemeralReadStream(context: Context, fileKey: String): InputStream? {
++        fun open(rawUri: String): InputStream? =
++            runCatching { context.contentResolver.openInputStream(Uri.parse(rawUri)) }.getOrNull()
++        return open(fileKey) ?: alternateReadUris(context, fileKey).firstNotNullOfOrNull(::open)
++    }
++
+     private fun copyUriToTemp(context: Context, uri: Uri): File? {
+         if (com.example.export.StoragePreflight.preflightTempEpubStaging(context, uri) is com.example.export.PreflightVerdict.Insufficient) {
+             return null
+diff --git a/app/src/main/java/com/example/ui/LibraryViewModel.kt b/app/src/main/java/com/example/ui/LibraryViewModel.kt
+index db44b1a128ec961f891c814e36e61fd2231830a0..d64f1392f5322ab1dcf424f64fcc1eb8379f60a5 100644
+--- a/app/src/main/java/com/example/ui/LibraryViewModel.kt
++++ b/app/src/main/java/com/example/ui/LibraryViewModel.kt
+@@ -372,6 +372,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
+         uri: Uri,
+         allowIntentionalDuplicate: Boolean = false,
+         onRejected: (String) -> Unit = {},
++        mimeTypeHint: String? = null,
+         onImported: (Long) -> Unit
+     ) {
+         runCatching {
+@@ -381,9 +382,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
+             )
+         }
+         viewModelScope.launch {
++            val epubUri = try {
++                withContext(Dispatchers.IO) {
++                    com.example.epub.DocumentEpubImport.prepare(app, uri, mimeTypeHint)
++                }
++            } catch (e: kotlinx.coroutines.CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                onRejected("Could not convert document: ${e.message ?: "Unknown format error"}")
++                return@launch
++            }
+             when (
+                 val result = libraryRepo.importSingleEpubUriChecked(
+-                    uri = uri,
++                    uri = epubUri,
+                     allowIntentionalDuplicate = allowIntentionalDuplicate
+                 )
+             ) {
+diff --git a/app/src/main/java/com/example/ui/components/EpubWebView.kt b/app/src/main/java/com/example/ui/components/EpubWebView.kt
+index 22b5cfa21beea81796fe5b2dc0b3cc188d4dbd2f..c9bfa78e39fb74e344ee0f19f6514b5805d26aae 100644
+--- a/app/src/main/java/com/example/ui/components/EpubWebView.kt
++++ b/app/src/main/java/com/example/ui/components/EpubWebView.kt
+@@ -757,7 +757,8 @@ fun EpubWebView(
+      */
+     wordPaint: com.example.tts.WordPaintFrame? = null,
+     onScreenfulsChanged: ((Int,Int) -> Unit)? = null,
+-    modifier: Modifier = Modifier
++    modifier: Modifier = Modifier,
++    onDocumentPresented: () -> Unit = {}
+ ) {
+     val context = LocalContext.current
+     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
+@@ -786,6 +787,8 @@ fun EpubWebView(
+     val latestScreenfuls by rememberUpdatedState(onScreenfulsChanged)
+     val latestOnScroll by rememberUpdatedState(onScrollChanged)
+     val latestOnScrollFraction by rememberUpdatedState(onScrollFractionChanged)
++    val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
++    val latestFractionTrigger by rememberUpdatedState(scrollFractionTrigger)
+     val latestOnTextSelected by rememberUpdatedState(onTextSelectedWithSentence)
+     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
+     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
+@@ -1355,13 +1358,22 @@ val initPage = latestInitialPage
+ val initAnchor = latestInitialAnchor
+ val activeIdx = latestActiveSentence
+ val restoreY = if (!initialScrollApplied.get()) latestInitialScrollY else 0
+-surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, activeIdx, restoreY, isPagedNow), canPresent = { isRequested(wv) && wv.chapterLoadToken == token }) {
++// If a mode-switch fraction is queued, restore it before the visual-state
++// handshake, rather than paint the old Flow offset and move on the next frame.
++val initialFraction = latestFractionTrigger?.takeUnless { it.second == lastHandledFractionTs }
++val fractionScript = initialFraction?.let {
++    val fraction = it.first.coerceIn(0f, 1f)
++    "window.scrollTo({top:Math.max(0,document.documentElement.scrollHeight-window.innerHeight)*$fraction,behavior:'instant'});"
++}.orEmpty()
++surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, activeIdx, restoreY, isPagedNow) + "\n" + fractionScript, canPresent = { isRequested(wv) && wv.chapterLoadToken == token }) {
+     if (!isRequested(wv) || wv.chapterLoadToken != token) return@present
+     consecutiveRendererFailures = 0
+     initialScrollApplied.set(true)
+     wv.initializedChapterToken = token
+     // Publishing the loaded key only now keeps queued effects away from the outgoing document.
+     pageLoadedKey = lastLoadedKey
++    initialFraction?.let { lastHandledFractionTs = it.second }
++    latestOnDocumentPresented()
+     // The real restored position becomes authoritative. Loading-time scroll events were suppressed.
+     latestOnScroll(wv.scrollY)
+     latestOnScrollFraction(wv.currentScrollFraction())
+diff --git a/app/src/main/java/com/example/ui/components/KaraokeLine.kt b/app/src/main/java/com/example/ui/components/KaraokeLine.kt
+index 02ce41ddcfc978931f6151bb0e04c4e7685ac7ca..5a5e468d2ed5489762419776775dedc3ef202c8a 100644
+--- a/app/src/main/java/com/example/ui/components/KaraokeLine.kt
++++ b/app/src/main/java/com/example/ui/components/KaraokeLine.kt
+@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Shadow
+ import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.luminance
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.text.AnnotatedString
+@@ -223,19 +224,12 @@ private fun AnnotatedString.Builder.appendActivePiece(
+     }
+ }
+ 
+-/**
+- * The amber the spoken word's letters take.
+- *
+- * `tertiary` is the app's readable amber: the deeper gold (#8C6214) on the light scheme and
+- * the brighter one (#E9B872) on the dark scheme, and the scheme already follows the system
+- * setting. So the word reads as amber in both modes without a second colour table and
+- * without an in-app switch.
+- *
+- * The letters carry the accent; the glow is only the halo around them. On dense body text
+- * a shadow alone is barely visible, which is why the colour does the work.
+- */
++/** Dedicated playback accent, independent of the app's tertiary/chrome palette. */
++internal fun wordAccentForSurface(surface: Color): Color =
++    if (surface.luminance() < 0.5f) Color(0xFFE9B872) else Color(0xFF8C6214)
++
+ @Composable
+-fun rememberWordAccentColor(): Color = MaterialTheme.colorScheme.tertiary
++fun rememberWordAccentColor(): Color = wordAccentForSurface(MaterialTheme.colorScheme.surface)
+ 
+ /**
+  * The soft accent on the word being spoken.
+diff --git a/app/src/main/java/com/example/ui/components/PageTurnSoundPlayer.kt b/app/src/main/java/com/example/ui/components/PageTurnSoundPlayer.kt
+index 302c1135198329a452edbf027953ffda2004bf0f..fa4a046accfa5493f7e07e910d87698157529d62 100644
+--- a/app/src/main/java/com/example/ui/components/PageTurnSoundPlayer.kt
++++ b/app/src/main/java/com/example/ui/components/PageTurnSoundPlayer.kt
+@@ -8,119 +8,33 @@ import android.media.AudioTrack
+ import android.util.Log
+ import java.util.concurrent.Executors
+ import java.util.concurrent.atomic.AtomicBoolean
+-import kotlin.math.PI
+-import kotlin.math.abs
+-import kotlin.math.pow
+-import kotlin.math.sin
+-import kotlin.math.sqrt
+ 
+ private const val TAG = "LexiPageTurnSfx"
+ 
+-/**
+- * Generates a natural, gentle single-sheet paper-rustle PCM sample.
+- *
+- * Uses Paul Kellet pink-filtered noise shaped by a gentle sweeping bandpass and an
+- * asymmetric lift -> brush -> settle envelope so it sounds like physical paper turning
+- * on a phone speaker rather than a beep, click, or harsh white-noise burst.
+- * Deterministic and offline so tests can verify duration, envelope, and bounds on the JVM.
+- */
+-internal fun generatePageTurnNoisePcm(
+-    sampleRate: Int = 24_000,
+-    durationMs: Int = 190
+-): ShortArray {
+-    val safeRate = sampleRate.coerceIn(8_000, 48_000)
+-    val safeDuration = durationMs.coerceIn(20, 400)
+-    val count = ((safeRate.toLong() * safeDuration) / 1000L).toInt().coerceAtLeast(1)
+-    val raw = DoubleArray(count)
+-
+-    // Deterministic LCG noise so output is reproducible and needs no external audio asset.
+-    var seed = 0x51A7BEEFL
+-    // Paul Kellet refined pink-noise filter state (warmer, softer than white noise).
+-    var b0 = 0.0
+-    var b1 = 0.0
+-    var b2 = 0.0
+-    var b3 = 0.0
+-    var b4 = 0.0
+-    var b5 = 0.0
+-    var b6 = 0.0
+-
+-    var lpState1 = 0.0
+-    var lpState2 = 0.0
+-    var hpPrevIn = 0.0
+-    var hpState = 0.0
+-    val dt = 1.0 / safeRate
+-
+-    for (i in 0 until count) {
+-        seed = seed * 1664525L + 1013904223L
+-        val white = (((seed ushr 16) and 0xFFFFL).toDouble() / 32768.0) - 1.0
+-
+-        b0 = 0.99886 * b0 + white * 0.0555179
+-        b1 = 0.99332 * b1 + white * 0.0750759
+-        b2 = 0.96900 * b2 + white * 0.1538520
+-        b3 = 0.86650 * b3 + white * 0.3104856
+-        b4 = 0.55000 * b4 + white * 0.5329522
+-        b5 = -0.7616 * b5 - white * 0.0168980
+-        val pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11
+-        b6 = white * 0.115926
+-
+-        val p = if (count <= 1) 1.0 else i.toDouble() / (count - 1).toDouble()
+-        // Sweeping warm bandpass (1.2-2.2 kHz LP, 240-420 Hz HP) with 2-pole LP roll-off so
+-        // sibilant hiss is tamed into a soft single-page paper brush.
+-        val arch = sin(p * PI)
+-        val lpCutoffHz = 1200.0 + 1000.0 * arch
+-        val hpCutoffHz = 240.0 + 180.0 * arch
+-
+-        val lpOmega = 2.0 * PI * lpCutoffHz * dt
+-        val lpAlpha = (lpOmega / (lpOmega + 1.0)).coerceIn(0.04, 0.90)
+-        lpState1 += lpAlpha * (pink - lpState1)
+-        lpState2 += lpAlpha * (lpState1 - lpState2)
+-
+-        val hpRc = 1.0 / (2.0 * PI * hpCutoffHz)
+-        val hpAlpha = (hpRc / (hpRc + dt)).coerceIn(0.05, 0.99)
+-        hpState = hpAlpha * (hpState + lpState2 - hpPrevIn)
+-        hpPrevIn = lpState2
+-
+-        // Smooth C1-continuous Hann-tapered paper-brush envelope: gentle lift -> soft crest -> tapered settle.
+-        val env = when {
+-            p < 0.14 -> {
+-                val u = p / 0.14
+-                (0.5 - 0.5 * kotlin.math.cos(PI * u)) * 0.52
+-            }
+-            p < 0.48 -> {
+-                val u = (p - 0.14) / 0.34
+-                0.52 + 0.48 * (0.5 - 0.5 * kotlin.math.cos(PI * u))
+-            }
+-            else -> {
+-                val u = (p - 0.48) / 0.52
+-                (0.5 + 0.5 * kotlin.math.cos(PI * u)).pow(1.35)
+-            }
++// Bundled, real single-sheet paper recording. See page-turn-rustle.LICENSE.txt.
++internal const val PAGE_TURN_SAMPLE_RATE = 24_000
++internal const val PAGE_TURN_ASSET = "page-turn-rustle.pcm"
++
++/** Read bounded little-endian signed 16-bit mono PCM; reject malformed assets. */
++internal fun readPageTurnPcm(input: java.io.InputStream): ShortArray {
++    val maxBytes = PAGE_TURN_SAMPLE_RATE * 2 // at most one second
++    val data = ByteArray(maxBytes)
++    var count = 0
++    while (count < data.size) {
++        val read = input.read(data, count, data.size - count)
++        if (read < 0) break
++        if (read == 0) {
++            val byte = input.read()
++            if (byte < 0) break
++            data[count++] = byte.toByte()
++        } else {
++            count += read
+         }
+-        // Subtle slow paper-fiber motion without rapid flutter or harsh transients.
+-        val grain = 0.90 + 0.07 * sin(2.0 * PI * (p * 1.6 + 0.15)) + 0.03 * sin(2.0 * PI * (p * 3.4))
+-        raw[i] = hpState * env * grain
+     }
+-
+-    // Force exact zero endpoints to prevent start/stop DC clicks.
+-    raw[0] = 0.0
+-    raw[count - 1] = 0.0
+-
+-    // Soft, gentle paper-brush RMS (~0.092 FS) and conservative peak ceiling (<= 0.36 FS).
+-    val maxAbs = raw.maxOf { abs(it) }.coerceAtLeast(1e-6)
+-    val rms = sqrt(raw.sumOf { it * it } / count).coerceAtLeast(1e-6)
+-    val targetRms = 0.092
+-    val maxPeak = 0.36
+-    val gain = minOf(targetRms / rms, maxPeak / maxAbs)
+-
+-    val pcm = ShortArray(count)
+-    for (i in 0 until count) {
+-        val v = (raw[i] * gain).coerceIn(-maxPeak, maxPeak)
+-        pcm[i] = (v * Short.MAX_VALUE).toInt()
+-            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+-            .toShort()
++    require(count > 0 && count % 2 == 0 && input.read() == -1) { "Invalid page-turn PCM asset" }
++    return ShortArray(count / 2) { i ->
++        ((data[i * 2].toInt() and 0xff) or (data[i * 2 + 1].toInt() shl 8)).toShort()
+     }
+-    pcm[0] = 0
+-    pcm[count - 1] = 0
+-    return pcm
+ }
+ 
+ internal interface StaticTrackInitOps {
+@@ -216,10 +130,9 @@ private class AndroidStaticAudioTrackBackend(
+  */
+ internal class PageTurnSoundPlayer(
+     private val context: Context? = null,
+-    private val sampleRate: Int = 24_000,
+-    private val durationMs: Int = 190,
+     private val runAsync: Boolean = true,
+     private val backendFactory: ((ShortArray, Int) -> PageTurnAudioBackend?)? = null,
++    private val sampleProvider: (() -> ShortArray)? = null,
+     private val logger: (level: String, message: String, error: Throwable?) -> Unit = ::defaultLog
+ ) {
+     private val lock = Any()
+@@ -227,7 +140,16 @@ internal class PageTurnSoundPlayer(
+     private var backend: PageTurnAudioBackend? = null
+     private val loggedInit = AtomicBoolean(false)
+     private val loggedFailure = AtomicBoolean(false)
+-    private val pcm: ShortArray by lazy { generatePageTurnNoisePcm(sampleRate, durationMs) }
++    // The asset is read once on the existing playback worker. No synthesized-noise fallback:
++    // a damaged/missing asset should be silent and logged, not resurrect the harsh sound.
++    private val pcm: ShortArray? by lazy {
++        runCatching {
++            val samples = sampleProvider?.invoke() ?: requireNotNull(context).assets
++                .open(PAGE_TURN_ASSET).use(::readPageTurnPcm)
++            require(samples.isNotEmpty())
++            samples
++        }.onFailure { logFailureOnce("Unable to read bundled paper rustle", it) }.getOrNull()
++    }
+     private val executor by lazy {
+         Executors.newSingleThreadExecutor { runnable ->
+             Thread(runnable, "lexi-page-turn-sfx").apply { isDaemon = true }
+@@ -316,12 +238,12 @@ internal class PageTurnSoundPlayer(
+     private fun ensureBackendLocked(): PageTurnAudioBackend? {
+         backend?.takeIf { it.isInitialized }?.let { return it }
+         releaseBackendLocked()
+-        val samples = pcm
++        val samples = pcm ?: return null
+         val created = try {
+             if (backendFactory != null) {
+-                backendFactory.invoke(samples, sampleRate)
++                backendFactory.invoke(samples, PAGE_TURN_SAMPLE_RATE)
+             } else {
+-                createAndroidTrackBackend(samples, sampleRate)
++                createAndroidTrackBackend(samples, PAGE_TURN_SAMPLE_RATE)
+             }
+         } catch (t: Throwable) {
+             logFailureOnce("Failed to create page-turn AudioTrack", t)
+@@ -334,7 +256,7 @@ internal class PageTurnSoundPlayer(
+         }
+         backend = created
+         if (loggedInit.compareAndSet(false, true)) {
+-            logger("I", "Initialized page-turn rustle (${samples.size} samples @ ${sampleRate}Hz, ${volumeSummary()})", null)
++            logger("I", "Initialized page-turn rustle (${samples.size} samples @ ${PAGE_TURN_SAMPLE_RATE}Hz, ${volumeSummary()})", null)
+         }
+         return created
+     }
+diff --git a/app/src/main/java/com/example/ui/components/PagedReader.kt b/app/src/main/java/com/example/ui/components/PagedReader.kt
+index 89d9f15e02d7e2e1aa380b656ef65e1b6b0f8929..db2e4c99a7bd6303b01d63dad1620d0795edfbce 100644
+--- a/app/src/main/java/com/example/ui/components/PagedReader.kt
++++ b/app/src/main/java/com/example/ui/components/PagedReader.kt
+@@ -451,7 +451,8 @@ fun PagedReader(
+     onHighlightTapped: (Long) -> Unit = {},
+     /** The word being spoken, painted over the sentence highlight. See EpubWebView. */
+     wordPaint: com.example.tts.WordPaintFrame? = null,
+-    modifier: Modifier = Modifier
++    modifier: Modifier = Modifier,
++    onDocumentPresented: () -> Unit = {}
+ ) {
+     val context = LocalContext.current
+     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
+@@ -487,6 +488,7 @@ fun PagedReader(
+     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
+     val latestOnProgressRatioChanged by rememberUpdatedState(onProgressRatioChanged)
+     val latestOnVisibleSentenceChanged by rememberUpdatedState(onVisibleSentenceChanged)
++    val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
+     val latestOnUserPageNavigation by rememberUpdatedState(onUserPageNavigation)
+     val latestFollowSpeech by rememberUpdatedState(followSpeech)
+     val latestJumpToHighlight by rememberUpdatedState(jumpToHighlightedSentence)
+@@ -1189,6 +1191,7 @@ fun PagedReader(
+                                         consecutiveRendererFailures = 0
+                                         wv.presentedChapterToken = token
+                                         pageLoadedKey = lastLoadedKey
++                                        latestOnDocumentPresented()
+                                         wv.pendingPageState?.let { state ->
+                                             latestOnPageStateChanged(state.page, state.total)
+                                             latestOnProgressRatioChanged(state.savedRatio)
+diff --git a/app/src/main/java/com/example/ui/screens/LibraryScreen.kt b/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+index d69af45f152b477b1b70c98e207246d4bcf22104..9dd78ebe1aca3578e73cab7462f95c5dae5d4eb7 100644
+--- a/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+@@ -740,14 +740,14 @@ fun LibraryScreen(
+                 )
+                 ListItem(
+                     headlineContent = { Text(stringResource(R.string.library_add_import)) },
+-                    supportingContent = { Text("A single EPUB file from anywhere on this device.") },
++                    supportingContent = { Text("EPUB or text conversion from UTF-8/UTF-16 TXT and FB2, or classic DRM-free MOBI. Converted books retain text and basic formatting, not illustrations or complex styling.") },
+                     leadingContent = {
+                         Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
+                     },
+                     modifier = Modifier
+                         .clickable {
+                             showAddMenu = false
+-                            singleEpubLauncher.launch(arrayOf("application/epub+zip", "*/*"))
++                            singleEpubLauncher.launch(arrayOf("*/*"))
+                         }
+                         .testTag("library_add_open_epub")
+                 )
+diff --git a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+index b0fb2ca0f6f0ecc1928fec2e3186680b0e7f1fb5..6448b9c65938d24e0a0eae6e15afed58bf5c844e 100644
+--- a/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ReaderScreen.kt
+@@ -96,6 +96,9 @@ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.zIndex
++import androidx.compose.ui.input.pointer.PointerEventPass
++import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.draw.clipToBounds
+@@ -435,6 +438,12 @@ fun ReaderScreen(
+     var lastReaderMode by remember(readerSessionId, uiState.book?.id, uiState.currentChapterIndex) {
+         mutableStateOf(readerSettings.readingMode)
+     }
++    // Hold only the already presented renderer during a same-chapter mode
++    // switch. The incoming engine prepares behind it and signals visual readiness.
++    var presentedReaderMode by remember(readerSessionId, uiState.book?.id, uiState.currentChapterIndex, uiState.navigationSeq) {
++        mutableStateOf<ReaderMode?>(null)
++    }
++    val modeHandoffPending = presentedReaderMode != null && presentedReaderMode != readerSettings.readingMode
+     // A fractional jump belongs to the chapter it was issued for.
+     var scrollFractionTrigger by remember(bookId, uiState.currentChapterIndex, readerSettings.readingMode) { mutableStateOf<Pair<Float, Long>?>(null) }
+     // Phase 15.2 — following the spoken sentence. One flag drives both the scroll and the
+@@ -580,6 +589,14 @@ fun ReaderScreen(
+     var readerForeground by remember(readerSessionId) {
+         mutableStateOf(readerLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+     }
++    LaunchedEffect(modeHandoffPending, readerSettings.readingMode, readerForeground) {
++        if (modeHandoffPending && readerForeground) {
++            // Surface watchdog exposes a retry after eight seconds. Do not
++            // indefinitely hide its error controls behind the old renderer.
++            kotlinx.coroutines.delay(9_000)
++            presentedReaderMode = readerSettings.readingMode
++        }
++    }
+     val timeClock = remember(readerSessionId) { com.example.ui.ReaderForegroundClock() }
+     val flushViewport by rememberUpdatedState<() -> Unit>({
+         if (!viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId) {
+@@ -1229,10 +1246,15 @@ fun ReaderScreen(
+                             uiState.jumpHighlightSentenceIndex
+                         }
+ 
+-                        if (readerSettings.readingMode == ReaderMode.PAGED) {
+-                            // Paged mode is its own surface with its own engine. The scroll
+-                            // reader is not mounted at all while this is up, so its physics
+-                            // and its follow behaviour cannot be disturbed by pagination.
++                        val renderModes = listOfNotNull(
++                            readerSettings.readingMode,
++                            presentedReaderMode?.takeIf { it != readerSettings.readingMode }
++                        )
++                        for (renderMode in renderModes) key(renderMode) {
++                            val isTargetMode = renderMode == readerSettings.readingMode
++                            Box(Modifier.fillMaxSize().zIndex(if (isTargetMode) 0f else 1f)) {
++                        if (renderMode == ReaderMode.PAGED) {
++                            // Both engines coexist only during the short visual handoff.
+                             PagedReader(
+                                 fileKey = book.fileKey,
+                                 isDirectPath = book.isDirectPath,
+@@ -1242,7 +1264,7 @@ fun ReaderScreen(
+                                 // a wrong chapter as the newly requested neighbour.
+                                 prevChapterPayload = prevChapterNeighbor?.takeIf { it.chapterIndex == payload.chapterIndex - 1 },
+                                 nextChapterPayload = nextChapterNeighbor?.takeIf { it.chapterIndex == payload.chapterIndex + 1 },
+-                                readerSettings = readerSettings.forReaderDocument(),
++                                readerSettings = readerSettings.copy(readingMode = renderMode).forReaderDocument(),
+                                 activeSentenceIndex = activeGlobalIdx,
+                                 hasPrevChapter = uiState.currentChapterIndex > 0,
+                                 hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
+@@ -1250,29 +1272,34 @@ fun ReaderScreen(
+                                 wordPaint = wordPaintFrame,
+                                 enableSentenceTap = false,
+                                 onSentenceTapped = { _ -> },
+-                                onPrevChapterRequested = {
++                                onPrevChapterRequested = request@{
++                                    if (!isTargetMode) return@request
+                                     if (uiState.currentChapterIndex > 0) {
+                                         viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
+                                     }
+                                 },
+-                                onNextChapterRequested = {
++                                onNextChapterRequested = request@{
++                                    if (!isTargetMode) return@request
+                                     if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
+                                         viewModel.selectChapter(uiState.currentChapterIndex + 1)
+                                     } else if (!book.isFinished) {
+                                         showFinishBookDialog = true
+                                     }
+                                 },
+-                                onEndOfBookReached = {
++                                onEndOfBookReached = request@{
++                                    if (!isTargetMode) return@request
+                                     if (uiState.currentChapterIndex >= uiState.chapters.lastIndex && !book.isFinished) {
+                                         showFinishBookDialog = true
+                                     }
+                                 },
+-                                onTextSelectedWithSentence = { selected, sentIdx ->
++                                onTextSelectedWithSentence = selection@{ selected, sentIdx ->
++                                    if (!isTargetMode) return@selection
+                                     selectedWordForRule = selected.trim()
+                                     selectedSentenceForAction = sentIdx
+                                 },
+-                                onHighlightTapped = { id -> noteTargetId = id },
+-                                onTextSelectedWithRect = { rectInfo ->
++                                onHighlightTapped = { id -> if (isTargetMode) noteTargetId = id },
++                                onTextSelectedWithRect = selection@{ rectInfo ->
++                                    if (!isTargetMode) return@selection
+                                     selectionRectInfo = rectInfo
+                                     if (rectInfo.text.isNotBlank()) {
+                                         selectedWordForRule = rectInfo.text.trim()
+@@ -1287,43 +1314,45 @@ fun ReaderScreen(
+                                 initialProgressRatio = chapterProgressRatio
+                                     .takeIf { it > 0f && (chapterPresented || uiState.initialPageOnLoad == 0) },
+                                 initialAnchorOnLoad = uiState.initialAnchorOnLoad,
+-                                targetPageTrigger = targetPageTrigger,
+-                                pageFlipTrigger = pageFlipTrigger,
+-                                ratioJumpTrigger = scrollFractionTrigger,
+-                                webActionTrigger = webActionTrigger,
+-                                targetAnchorTrigger = targetAnchorTrigger,
++                                targetPageTrigger = targetPageTrigger.takeIf { isTargetMode },
++                                pageFlipTrigger = pageFlipTrigger.takeIf { isTargetMode },
++                                ratioJumpTrigger = scrollFractionTrigger.takeIf { isTargetMode },
++                                webActionTrigger = webActionTrigger.takeIf { isTargetMode },
++                                targetAnchorTrigger = targetAnchorTrigger.takeIf { isTargetMode },
+                                 onPageStateChanged = { cur, tot ->
+-                                    if (!viewportFrozen) {
++                                    if (isTargetMode && !viewportFrozen) {
+                                         currentPage = cur
+                                         totalPages = tot
+                                     }
+                                 },
+-                                followSpeech = followEnabled && isTtsPlayingThisBook,
+-                                jumpToHighlightedSentence = !isTtsPlayingThisBook && uiState.jumpHighlightSentenceIndex >= 0,
+-                                onUserPageNavigation = { followEnabled = false },
++                                followSpeech = isTargetMode && followEnabled && isTtsPlayingThisBook,
++                                jumpToHighlightedSentence = isTargetMode && !isTtsPlayingThisBook && uiState.jumpHighlightSentenceIndex >= 0,
++                                onUserPageNavigation = { if (isTargetMode) followEnabled = false },
+                                 onVisibleSentenceChanged = { idx ->
+-                                    if (!viewportFrozen) pagedVisibleSentence = idx
++                                    if (isTargetMode && !viewportFrozen) pagedVisibleSentence = idx
+                                 },
+                                 onProgressRatioChanged = { ratio ->
+-                                    if (!viewportFrozen) {
++                                    if (isTargetMode && !viewportFrozen) {
+                                         viewportPresented = true
+                                         chapterPresented = true
+                                         chapterProgressRatio = ratio
+                                         viewModel.savePagedRatio(ratio)
+                                     }
+                                 },
+-                                onCenterTapped = toggleReaderChrome,
+-                                gestureControls = readerGestures,
+-                                onTapZone = readerTap,
+-                                onPageTurnHaptic = pageTurnHaptic,
+-                                onPageTurnSound = pageTurnSound,
+-                                onExternalLinkClicked = { url -> pendingExternalUrl = url },
+-                                onInternalLinkClicked = { rawHref ->
++                                onCenterTapped = { if (isTargetMode) toggleReaderChrome() },
++                                gestureControls = readerGestures.takeIf { isTargetMode },
++                                onTapZone = readerTap.takeIf { isTargetMode },
++                                onPageTurnHaptic = { if (isTargetMode) pageTurnHaptic() },
++                                onPageTurnSound = { if (isTargetMode) pageTurnSound() },
++                                onExternalLinkClicked = { url -> if (isTargetMode) pendingExternalUrl = url },
++                                onInternalLinkClicked = targetLink@{ rawHref ->
++                                    if (!isTargetMode) return@targetLink
+                                     viewModel.navigateToInternalLink(rawHref) { anchor ->
+                                         targetAnchorTrigger = anchor to System.nanoTime()
+                                     }
+                                 },
+-                                onFootnoteLinkClicked = { payloadJson ->
++                                onFootnoteLinkClicked = targetLink@{ payloadJson ->
++                                    if (!isTargetMode) return@targetLink
+                                     viewModel.onFootnoteReferenceClicked(
+                                         payloadJson = payloadJson,
+                                         currentScrollOffset = 0,
+@@ -1331,13 +1360,15 @@ fun ReaderScreen(
+                                         isPagedMode = true
+                                     )
+                                 },
+-                                onFootnoteBacklinkClicked = { rawHref ->
++                                onFootnoteBacklinkClicked = targetLink@{ rawHref ->
++                                    if (!isTargetMode) return@targetLink
+                                     viewModel.handleFootnoteBacklink(
+                                         rawHref = rawHref,
+                                         onSameChapterAnchor = { anchor -> targetAnchorTrigger = anchor to System.nanoTime() },
+                                         onSameChapterRestore = restoreSameChapterFootnoteOrigin
+                                     )
+                                 },
++                                onDocumentPresented = { if (isTargetMode) presentedReaderMode = renderMode },
+                                 modifier = Modifier.fillMaxSize()
+                             )
+                         } else {
+@@ -1345,7 +1376,7 @@ fun ReaderScreen(
+                                 fileKey = book.fileKey,
+                                 isDirectPath = book.isDirectPath,
+                                 chapterPayload = payload,
+-                                readerSettings = readerSettings.forReaderDocument(),
++                                readerSettings = readerSettings.copy(readingMode = renderMode).forReaderDocument(),
+                                 activeSentenceIndex = activeGlobalIdx,
+                                 hasPrevChapter = uiState.currentChapterIndex > 0,
+                                 hasNextChapter = uiState.currentChapterIndex < uiState.chapters.lastIndex,
+@@ -1353,7 +1384,8 @@ fun ReaderScreen(
+                                 wordPaint = wordPaintFrame,
+                                 enableSentenceTap = false,
+                                 onSentenceTapped = { _ -> },
+-                                onPullPrevChapter = {
++                                onPullPrevChapter = request@{
++                                    if (!isTargetMode) return@request
+                                     pullCommitting = true
+                                     followEnabled = false
+                                     if (uiState.currentChapterIndex > 0) {
+@@ -1363,7 +1395,8 @@ fun ReaderScreen(
+                                         viewModel.selectChapter(uiState.currentChapterIndex - 1, jumpToEnd = true)
+                                     }
+                                 },
+-                                onPullNextChapter = {
++                                onPullNextChapter = request@{
++                                    if (!isTargetMode) return@request
+                                     pullCommitting = true
+                                     followEnabled = false
+                                     if (uiState.currentChapterIndex < uiState.chapters.lastIndex) {
+@@ -1375,7 +1408,8 @@ fun ReaderScreen(
+                                         showFinishBookDialog = true
+                                     }
+                                 },
+-                                onEndOfBookReached = {
++                                onEndOfBookReached = request@{
++                                    if (!isTargetMode) return@request
+                                     if (uiState.currentChapterIndex >= uiState.chapters.lastIndex && !book.isFinished) {
+                                         showFinishBookDialog = true
+                                     }
+@@ -1383,19 +1417,19 @@ fun ReaderScreen(
+                                 // Handed back to the WebView once, on the first page load after a
+                                 // configuration change; the WebView ignores it for later loads.
+                                 initialScrollY = latestScrollY,
+-                                scrollFractionTrigger = scrollFractionTrigger,
++                                scrollFractionTrigger = scrollFractionTrigger.takeIf { isTargetMode },
+                                 onScreenfulsChanged = if (readerSettings.footer.enabled &&
+                                     (readerSettings.footer.chapterPages || readerSettings.footer.bookPages)) { page, count ->
+-                                    if (!viewportFrozen) scrollScreenfuls = page to count
++                                    if (isTargetMode && !viewportFrozen) scrollScreenfuls = page to count
+                                 } else null,
+                                 onScrollFractionChanged = { fraction ->
+-                                    if (!viewportFrozen) chapterProgressRatio = fraction
++                                    if (isTargetMode && !viewportFrozen) chapterProgressRatio = fraction
+                                 },
+-                                followTrigger = followTrigger,
++                                followTrigger = followTrigger.takeIf { isTargetMode },
+                                 followAnchorFraction = 0.4f,
+-                                focusMode = followEnabled && isTtsPlayingThisBook,
+-                                onUserScrollStarted = { followEnabled = false; autoScrollRequested = false },
+-                                autoScrollEnabled = autoScrollRequested && !viewportFrozen && !ttsState.isPlaying &&
++                                focusMode = isTargetMode && followEnabled && isTtsPlayingThisBook,
++                                onUserScrollStarted = { if (isTargetMode) { followEnabled = false; autoScrollRequested = false } },
++                                autoScrollEnabled = isTargetMode && autoScrollRequested && !viewportFrozen && !ttsState.isPlaying &&
+                                     footnotePopup == null &&
+                                     !showAppearanceSheet && !showTtsSheet && !showMoreMenu && !showTocSheet &&
+                                     !showBookmarksSheet && !showImagesDrawer && !showNotesDrawer && !showSearchSheet && !showEditedTermsSheet &&
+@@ -1403,9 +1437,9 @@ fun ReaderScreen(
+                                     !showCharacterCastSheet && !noteDraftOpen && noteTargetId == null &&
+                                     selectedWordForRule.isBlank(),
+                                 autoScrollSpeed = readerSettings.focus.scrollSpeed,
+-                                onAutoScrollStopped = { autoScrollRequested = false },
++                                onAutoScrollStopped = { if (isTargetMode) autoScrollRequested = false },
+                                 onScrollChanged = { y ->
+-                                    if (!viewportFrozen) {
++                                    if (isTargetMode && !viewportFrozen) {
+                                         viewportPresented = true
+                                         chapterPresented = true
+                                         latestScrollY = y
+@@ -1413,12 +1447,14 @@ fun ReaderScreen(
+                                         viewModel.saveScrollProgressDebounced(y)
+                                     }
+                                 },
+-                                onTextSelectedWithSentence = { selected, sentIdx ->
++                                onTextSelectedWithSentence = selection@{ selected, sentIdx ->
++                                    if (!isTargetMode) return@selection
+                                     selectedWordForRule = selected.trim()
+                                     selectedSentenceForAction = sentIdx
+                                 },
+-                                onHighlightTapped = { id -> noteTargetId = id },
+-                                onTextSelectedWithRect = { rectInfo ->
++                                onHighlightTapped = { id -> if (isTargetMode) noteTargetId = id },
++                                onTextSelectedWithRect = selection@{ rectInfo ->
++                                    if (!isTargetMode) return@selection
+                                     selectionRectInfo = rectInfo
+                                     if (rectInfo.text.isNotBlank()) {
+                                         selectedWordForRule = rectInfo.text.trim()
+@@ -1429,30 +1465,32 @@ fun ReaderScreen(
+                                 },
+                                 initialPageOnLoad = if (chapterPresented) 0 else uiState.initialPageOnLoad,
+                                 initialAnchorOnLoad = uiState.initialAnchorOnLoad,
+-                                targetPageTrigger = targetPageTrigger,
+-                                pageFlipTrigger = pageFlipTrigger,
+-                                webActionTrigger = webActionTrigger,
+-                                targetAnchorTrigger = targetAnchorTrigger,
+-                                targetScrollYTrigger = targetScrollYTrigger,
++                                targetPageTrigger = targetPageTrigger.takeIf { isTargetMode },
++                                pageFlipTrigger = pageFlipTrigger.takeIf { isTargetMode },
++                                webActionTrigger = webActionTrigger.takeIf { isTargetMode },
++                                targetAnchorTrigger = targetAnchorTrigger.takeIf { isTargetMode },
++                                targetScrollYTrigger = targetScrollYTrigger.takeIf { isTargetMode },
+                                 onPageStateChanged = { cur, tot ->
+-                                    if (!viewportFrozen) {
++                                    if (isTargetMode && !viewportFrozen) {
+                                         currentPage = cur
+                                         totalPages = tot
+                                     }
+                                 },
+-                                onCenterTapped = toggleReaderChrome,
+-                                gestureControls = readerGestures,
+-                                onTapZone = readerTap,
+-                                onPageTurnHaptic = pageTurnHaptic,
++                                onCenterTapped = { if (isTargetMode) toggleReaderChrome() },
++                                gestureControls = readerGestures.takeIf { isTargetMode },
++                                onTapZone = readerTap.takeIf { isTargetMode },
++                                onPageTurnHaptic = { if (isTargetMode) pageTurnHaptic() },
+                                 onExternalLinkClicked = { url ->
+-                                    pendingExternalUrl = url
++                                    if (isTargetMode) pendingExternalUrl = url
+                                 },
+-                                onInternalLinkClicked = { rawHref ->
++                                onInternalLinkClicked = targetLink@{ rawHref ->
++                                    if (!isTargetMode) return@targetLink
+                                     viewModel.navigateToInternalLink(rawHref) { anchor ->
+                                         targetAnchorTrigger = anchor to System.nanoTime()
+                                     }
+                                 },
+-                                onFootnoteLinkClicked = { payloadJson ->
++                                onFootnoteLinkClicked = targetLink@{ payloadJson ->
++                                    if (!isTargetMode) return@targetLink
+                                     viewModel.onFootnoteReferenceClicked(
+                                         payloadJson = payloadJson,
+                                         currentScrollOffset = latestScrollY,
+@@ -1460,17 +1498,20 @@ fun ReaderScreen(
+                                         isPagedMode = false
+                                     )
+                                 },
+-                                onFootnoteBacklinkClicked = { rawHref ->
++                                onFootnoteBacklinkClicked = targetLink@{ rawHref ->
++                                    if (!isTargetMode) return@targetLink
+                                     viewModel.handleFootnoteBacklink(
+                                         rawHref = rawHref,
+                                         onSameChapterAnchor = { anchor -> targetAnchorTrigger = anchor to System.nanoTime() },
+                                         onSameChapterRestore = restoreSameChapterFootnoteOrigin
+                                     )
+                                 },
++                                onDocumentPresented = { if (isTargetMode) presentedReaderMode = renderMode },
+                                 modifier = Modifier.fillMaxSize().graphicsLayer {
+                                     translationY = pullPaperOffsetDp.dp.toPx()
+                                 },
+-                                onPullProgress = { dir, progress ->
++                                onPullProgress = pullProgress@{ dir, progress ->
++                                    if (!isTargetMode) return@pullProgress
+                                     pullDirection = when (dir) {
+                                         ChapterPullDirection.NEXT -> 1
+                                         ChapterPullDirection.PREV -> -1
+@@ -1485,6 +1526,19 @@ fun ReaderScreen(
+                                     }
+                                 }
+                             )
++                        }
++                            }
++                        }
++                        if (modeHandoffPending) {
++                            // The outgoing surface is display-only; don't replay a
++                            // tap or swipe in either engine before the handoff.
++                            Box(Modifier.matchParentSize().zIndex(2f).pointerInput(Unit) {
++                                awaitPointerEventScope {
++                                    while (true) {
++                                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
++                                    }
++                                }
++                            })
+                         }
+                         SeamlessChapterTransitionBanner(
+                             chapterTitle = seamlessBannerTitle,
+@@ -1655,6 +1709,87 @@ fun ReaderScreen(
+                 }
+             }
+ 
++            // In-layout bottom chrome: never cover chapter text, even while fading.
++            AnimatedVisibility(
++                // The docked player appears when the reader asks for it (play, or the
++                // audio control) and goes away when it is collapsed or the chrome is
++                // hidden. It must never be pinned by the playback state alone: doing that
++                // left the appearance bar unreachable while TTS kept running.
++                visible = showReaderChrome || showAudioPlayerBar,
++                enter = fadeIn(),
++                exit = fadeOut(),
++                modifier = Modifier.fillMaxWidth()
++            ) {
++                Column(
++                    modifier = Modifier.fillMaxWidth(),
++                    horizontalAlignment = Alignment.End
++                ) {
++                if (showAudioPlayerBar && isTtsPlayingThisBook && !followEnabled) {
++                    // Follow yields to the user and offers itself back (Phase 15.2).
++                    Surface(
++                        color = MaterialTheme.colorScheme.secondaryContainer,
++                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
++                        shape = RoundedCornerShape(50)
++                    ) {
++                        Text(
++                            text = "Follow",
++                            style = MaterialTheme.typography.labelMedium,
++                            modifier = Modifier
++                                .testTag("reader_follow_chip")
++                                .clickable {
++                                    followEnabled = true
++                                    followTrigger = ttsState.sentenceIndex to System.nanoTime()
++                                }
++                                .padding(horizontal = 12.dp, vertical = 6.dp)
++                        )
++                    }
++                    Spacer(Modifier.height(8.dp))
++                }
++                if (showAudioPlayerBar) {
++                    ReaderAudioPlayerDockedBar(
++                        ttsState = ttsState,
++                        onOpenControlsSheet = { showTtsSheet = true },
++                        onPlayClick = triggerReadAloudAction,
++                        onStopAndClose = {
++                            viewModel.stopTtsPlayback()
++                            followEnabled = false
++                            showAudioPlayerBar = false
++                        }
++                    )
++                } else {
++                    val barChapters = uiState.chapters
++                    val barCurrent = barChapters.getOrNull(uiState.currentChapterIndex)
++                    val barNumberedTotal = barChapters.count { !it.isFrontMatter }
++                    val barPosition = barChapters.take(uiState.currentChapterIndex + 1)
++                        .count { !it.isFrontMatter }
++                    ReaderAppearanceBottomBar(
++                        readerSettings = readerSettings,
++                        currentChapterIndex = uiState.currentChapterIndex,
++                        totalChapters = uiState.chapters.size,
++                        chapterNumberOverride = barPosition.takeIf { barNumberedTotal > 0 },
++                        chapterTotalOverride = barNumberedTotal.takeIf { it > 0 },
++                        isFrontMatterChapter = barCurrent?.isFrontMatter == true,
++                        currentPage = currentPage,
++                        totalPages = totalPages,
++                        isTtsActive = isTtsPlayingThisBook,
++                        onSelectChapter = { chIdx -> viewModel.selectChapter(chIdx) },
++                        onJumpToPage = { pg ->
++                            followEnabled = false
++                            targetPageTrigger = pg to System.nanoTime()
++                        },
++                        onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
++                        onOpenTypographySheet = { initialReaderOptionsTab=0;showAppearanceSheet = true },
++                        onOpenContents = { showTocSheet=true },
++                        onOpenThemes = { initialReaderOptionsTab=1;showAppearanceSheet=true },
++                        onReadAloudClick = { triggerReadAloudAction() },
++                        onOpenMore = { showMoreMenu = true },
++                        showSeek=toolbarPreferences.showSeek,
++                        customShortcuts=bottomToolbarItems
++                    )
++                }
++                }
++            }
++
+             // Quiet 24.dp Running Footer
+             if (!uiState.isLoading && uiState.errorMessage == null && uiState.chapters.isNotEmpty()) {
+                 val chapterTitle = uiState.webChapterPayload?.chapterTitle
+@@ -1686,92 +1821,6 @@ fun ReaderScreen(
+             }
+         }
+ 
+-        // Top bar moved inside the Column above the reading Box (D1).
+-
+-        // Floating Bottom Appearance Capsule or Docked TTS Bar
+-        AnimatedVisibility(
+-            // The docked player appears when the reader asks for it (play, or the
+-            // audio control) and goes away when it is collapsed or the chrome is
+-            // hidden. It must never be pinned by the playback state alone: doing that
+-            // left the appearance bar unreachable while TTS kept running.
+-            visible = showReaderChrome || showAudioPlayerBar,
+-            enter = fadeIn(),
+-            exit = fadeOut(),
+-            modifier = Modifier
+-                .align(Alignment.BottomCenter)
+-                .navigationBarsPadding()
+-                .padding(bottom = 18.dp)
+-        ) {
+-            Column(
+-                modifier = Modifier.fillMaxWidth(),
+-                horizontalAlignment = Alignment.End
+-            ) {
+-            if (showAudioPlayerBar && isTtsPlayingThisBook && !followEnabled) {
+-                // Follow yields to the user and offers itself back (Phase 15.2).
+-                Surface(
+-                    color = MaterialTheme.colorScheme.secondaryContainer,
+-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+-                    shape = RoundedCornerShape(50)
+-                ) {
+-                    Text(
+-                        text = "Follow",
+-                        style = MaterialTheme.typography.labelMedium,
+-                        modifier = Modifier
+-                            .testTag("reader_follow_chip")
+-                            .clickable {
+-                                followEnabled = true
+-                                followTrigger = ttsState.sentenceIndex to System.nanoTime()
+-                            }
+-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+-                    )
+-                }
+-                Spacer(Modifier.height(8.dp))
+-            }
+-            if (showAudioPlayerBar) {
+-                ReaderAudioPlayerDockedBar(
+-                    ttsState = ttsState,
+-                    onOpenControlsSheet = { showTtsSheet = true },
+-                    onPlayClick = triggerReadAloudAction,
+-                    onStopAndClose = {
+-                        viewModel.stopTtsPlayback()
+-                        followEnabled = false
+-                        showAudioPlayerBar = false
+-                    }
+-                )
+-            } else {
+-                val barChapters = uiState.chapters
+-                val barCurrent = barChapters.getOrNull(uiState.currentChapterIndex)
+-                val barNumberedTotal = barChapters.count { !it.isFrontMatter }
+-                val barPosition = barChapters.take(uiState.currentChapterIndex + 1)
+-                    .count { !it.isFrontMatter }
+-                ReaderAppearanceBottomBar(
+-                    readerSettings = readerSettings,
+-                    currentChapterIndex = uiState.currentChapterIndex,
+-                    totalChapters = uiState.chapters.size,
+-                    chapterNumberOverride = barPosition.takeIf { barNumberedTotal > 0 },
+-                    chapterTotalOverride = barNumberedTotal.takeIf { it > 0 },
+-                    isFrontMatterChapter = barCurrent?.isFrontMatter == true,
+-                    currentPage = currentPage,
+-                    totalPages = totalPages,
+-                    isTtsActive = isTtsPlayingThisBook,
+-                    onSelectChapter = { chIdx -> viewModel.selectChapter(chIdx) },
+-                    onJumpToPage = { pg ->
+-                        followEnabled = false
+-                        targetPageTrigger = pg to System.nanoTime()
+-                    },
+-                    onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
+-                    onOpenTypographySheet = { initialReaderOptionsTab=0;showAppearanceSheet = true },
+-                    onOpenContents = { showTocSheet=true },
+-                    onOpenThemes = { initialReaderOptionsTab=1;showAppearanceSheet=true },
+-                    onReadAloudClick = { triggerReadAloudAction() },
+-                    onOpenMore = { showMoreMenu = true },
+-                    showSeek=toolbarPreferences.showSeek,
+-                    customShortcuts=bottomToolbarItems
+-                )
+-            }
+-            }
+-        }
+-
+         // Native paint-only overlays are independent of document layout and never take
+         // pointer input. They do not alter the EPUB, app theme, or page geometry.
+         if (readerSettings.themeDecor.warmth > 0) Box(
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 15aea218e5eb3b8d5746eda43df37b81e233036d..8d4bffa2f883f7c01f6ee7f23db82312c85b1143 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -78,7 +78,7 @@
+     <string name="library_no_match_body">Clear a filter to see more books.</string>
+     <string name="library_scanning">Scanning…</string>
+     <string name="library_add_books">Add books</string>
+-    <string name="library_add_import">Import an EPUB file</string>
++    <string name="library_add_import">Import a book file</string>
+     <string name="library_add_folder">Add a folder</string>
+     <string name="library_refresh">Refresh library</string>
+     <string name="library_find_device">Find books on device</string>
+diff --git a/app/src/main/res/xml/update_file_paths.xml b/app/src/main/res/xml/update_file_paths.xml
+index fef6489b5bb71991fd14eeafc48cfce45548e6cb..9b44b5b633a4b89d614dd20546449a7748ca0be3 100644
+--- a/app/src/main/res/xml/update_file_paths.xml
++++ b/app/src/main/res/xml/update_file_paths.xml
+@@ -5,4 +5,6 @@
+     <files-path name="character_casts" path="character_casts/" />
+     <!-- A copy of the book made for the share sheet; cleared by the system with the cache. -->
+     <cache-path name="shared_books" path="share/" />
++    <!-- Converted documents are durable private EPUB copies, never the originals. -->
++    <files-path name="converted_books" path="converted_books/" />
+ </paths>
+diff --git a/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt b/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
+index c1fe368f6223c26b7ee2ab0196c23585bb5ac5e9..93cab3cc6ff2455621eb5b0ce45e58127f1e2e79 100644
+--- a/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
++++ b/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
+@@ -431,4 +431,68 @@ class FolderSyncMapImportTest {
+         assertEquals(first, resolved.map.chapters.single().fileUri)
+     }
+ 
++    @Test
++    fun malformedDurationRejectedBeforeFlatteningAndScanKeepsValidChapters() {
++        val chapters = listOf(
++            chapter(0, "1.mp3", "$root/1.mp3", 1_500L, 0),
++            chapter(1, "2.mp3", "$root/2.mp3", -200L, 0),
++            chapter(2, "3.mp3", "$root/3.mp3", 1_600L, 0)
++        )
++        val bad = map(chapters)
++        assertTrue(FolderSyncMapImport.timingProblem(bad)!!.contains("2.mp3"))
++        val usable = FolderSyncMapImport.usableTimingsForScan(bad)
++        assertEquals(listOf(chapters[0], chapters[2]), usable!!.chapters)
++        assertNull(FolderSyncMapImport.timingProblem(map(chapters.map { it.copy(durationMs = 1_568L) })))
++        assertTrue(FolderSyncMapImport.timingProblem(map(listOf(chapters[0].copy(durationMs = 0L)))) != null)
++        assertTrue(FolderSyncMapImport.timingProblem(map(listOf(chapters[0].copy(durationMs = Long.MAX_VALUE)))) != null)
++    }
++
++    @Test
++    fun outOfBoundsSentenceAndChapterOffsetAreRejected() {
++        val valid = chapter(0, "1.mp3", "$root/1.mp3")
++        assertNull(FolderSyncMapImport.timingProblem(map(listOf(valid)).copy(chapterOffset = 99)))
++        assertTrue(FolderSyncMapImport.timingProblem(map(listOf(valid.copy(chapterIndex = Int.MAX_VALUE))).copy(chapterOffset = 1)) != null)
++        for ((start, end) in listOf(-1L to 5L, 10L to 5L, 10L to 60_001L)) {
++            val bad = valid.copy(sentences = listOf(sentence(0).copy(offsetMs = start, endOffsetMs = end)))
++            assertTrue(FolderSyncMapImport.timingProblem(map(listOf(bad))) != null)
++        }
++    }
++
++    @Test
++    fun missingMapEntriesReportedAndRepeatedFileCountsOnlyOnce() {
++        val a = "$root/1.m4b"
++        val b = "$root/2.mp3"
++        val c = "$root/3.mp3"
++        val index = FolderSyncMapImport.AudioFolderIndex(listOf("1.m4b" to a, "2.mp3" to b, "3.mp3" to c))
++        val listed = listOf(chapter(0, "1.m4b", a), chapter(1, "1.m4b", a), chapter(2, "2.mp3", b))
++        val warning = index.coverageProblem(listed)!!
++        assertTrue(warning.contains("2 of 3 audio files"))
++        assertTrue(warning.contains("3.mp3"))
++        assertNull(index.coverageProblem(listed + chapter(3, "3.mp3", c)))
++    }
++
++    @Test
++    fun exactUriWithConflictingFileNameIsNotTrusted() {
++        val a = "$root/1.mp3"
++        val b = "$root/2.mp3"
++        val index = FolderSyncMapImport.AudioFolderIndex(listOf("1.mp3" to a, "2.mp3" to b))
++        val wrong = map(listOf(chapter(0, "2.mp3", a)))
++        val resolved = FolderSyncMapImport.resolve(wrong, root, { uri, _ -> index.contains(uri) }, index::candidates, index::matchesName)
++        assertEquals(b, resolved.map.chapters.single().fileUri)
++        assertEquals(1, resolved.repairedPaths)
++    }
++
++    @Test
++    fun validShortDurationAndEndOfChapterTimingRemainBounded() {
++        val first = chapter(0, "1.mp3", "$root/1.mp3", 85L, 0).copy(
++            sentences = listOf(sentence(0).copy(offsetMs = 70L, endOffsetMs = 85L))
++        )
++        val second = chapter(1, "2.mp3", "$root/2.mp3", 120L, 0)
++        val source = map(listOf(first, second))
++        assertNull(FolderSyncMapImport.timingProblem(source))
++        val timeline = SyncAlignmentSerializer.flattenToTimeline(source)
++        assertEquals(85L, timeline.chapterFiles[1].startMs)
++        assertEquals(205L, timeline.totalDurationMs)
++        assertEquals(85L, timeline.segments.single().endMs)
++    }
+ }
+diff --git a/app/src/test/java/com/example/data/repo/IndependentFolderScopesTest.kt b/app/src/test/java/com/example/data/repo/IndependentFolderScopesTest.kt
+index 67506e5d94a9fde5165ec4d0aea79fa8b990ba99..b496f9f815fc1b3bf6b0e4f876502738d47bcb7f 100644
+--- a/app/src/test/java/com/example/data/repo/IndependentFolderScopesTest.kt
++++ b/app/src/test/java/com/example/data/repo/IndependentFolderScopesTest.kt
+@@ -70,6 +70,47 @@ class IndependentFolderScopesTest {
+         )
+     }
+ 
++    @Test
++    fun `manually imported EPUB retains its key progress and proven alternate routes after scope removal`() = runTest {
++        val db = openDb()
++        val libRepo = createLibraryRepo(db)
++        val coordinator = MediaIdentityCoordinator(db)
++        val parent = "content://com.android.externalstorage.documents/tree/primary%3AQA3"
++        val child = "content://com.android.externalstorage.documents/tree/primary%3AQA3%2FExternal"
++        val picker = "content://com.android.externalstorage.documents/document/primary%3AQA3%2FExternal%2FNew.epub"
++        val parentRoute = "$parent/document/primary%3AQA3%2FExternal%2FNew.epub"
++        val childRoute = "$child/document/primary%3AQA3%2FExternal%2FNew.epub"
++
++        val entity = BookEntity(fileKey = picker, folderKey = "Imported", isDirectPath = false,
++            title = "Verify8", author = "QA", chapterCount = 3)
++        val imported = coordinator.claimAndUpsertBook(entity, provenance = MediaProvenance.MANUAL_IMPORT)
++        val id = imported.bookId
++        db.bookDao().updateReadingProgress(id, 0, 10, 100, .33f, 999L)
++        coordinator.claimAndUpsertBook(entity.copy(fileKey = parentRoute, folderKey = parent),
++            provenance = MediaProvenance.AUTO_SCAN)
++        coordinator.claimAndUpsertBook(entity.copy(fileKey = childRoute, folderKey = child),
++            provenance = MediaProvenance.AUTO_SCAN)
++        libRepo.removeFolder(parent)
++        libRepo.removeFolder(child)
++
++        val retained = db.bookDao().getBookById(id)!!
++        assertEquals(picker, retained.fileKey)
++        assertEquals(MediaProvenance.MANUAL_IMPORT.name, retained.provenance)
++        assertEquals(10, retained.currentSentenceIndex)
++        assertEquals(.33f, retained.progressPercent, .001f)
++        assertEquals(setOf(parentRoute, childRoute), libRepo.getAlternateEpubReadUris(picker).toSet())
++        assertEquals(1, db.bookDao().getAllBooksOnce().size)
++
++        // Exact reimport of a scanned row is also a manual claim, not a disposable scan.
++        val exact = "content://com.android.externalstorage.documents/document/primary%3AQA3%2FAnother.epub"
++        val scanned = coordinator.claimAndUpsertBook(entity.copy(fileKey = exact, folderKey = parent),
++            provenance = MediaProvenance.AUTO_SCAN)
++        coordinator.claimAndUpsertBook(entity.copy(fileKey = exact, folderKey = "Imported"),
++            provenance = MediaProvenance.MANUAL_IMPORT)
++        libRepo.removeFolder(parent)
++        assertEquals(MediaProvenance.MANUAL_IMPORT.name, db.bookDao().getBookById(scanned.bookId)!!.provenance)
++    }
++
+     @Test
+     fun `adding and removing shared SAF folder keeps EPUB_WATCH and AUDIO_WATCH completely independent`() = runTest {
+         val db = openDb()
+diff --git a/app/src/test/java/com/example/epub/DocumentEpubImportTest.kt b/app/src/test/java/com/example/epub/DocumentEpubImportTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..16d5a1620c0d77c14e1863e9b49d39a1ce766c66
+--- /dev/null
++++ b/app/src/test/java/com/example/epub/DocumentEpubImportTest.kt
+@@ -0,0 +1,93 @@
++package com.example.epub
++
++import java.io.ByteArrayOutputStream
++import java.nio.ByteBuffer
++import java.util.zip.ZipInputStream
++import org.junit.Assert.*
++import org.junit.Test
++
++class DocumentEpubImportTest {
++    @Test
++    fun txtProducesOrderedReadableEpubAndEscapedText() {
++        val book = DocumentEpubImport.decode(DocumentEpubImport.Format.TXT, "Novel.txt",
++            "Chapter 1\nOne < two & three.\nChapter 2\nFinal.".toByteArray())
++        assertEquals(listOf("Chapter 1","Chapter 2"), book.chapters.map { it.title })
++        val stream = ByteArrayOutputStream()
++        DocumentEpubImport.writeEpub(book, "urn:test", stream)
++        val contents = linkedMapOf<String,String>()
++        ZipInputStream(stream.toByteArray().inputStream()).use { zip ->
++            while (true) {
++                val e = zip.nextEntry ?: break
++                if (contents.isEmpty()) assertEquals(0, e.method)
++                contents[e.name] = zip.readBytes().toString(Charsets.UTF_8)
++            }
++        }
++        assertEquals("application/epub+zip", contents["mimetype"])
++        assertTrue(contents["OEBPS/ch1.xhtml"]!!.contains("One &lt; two &amp; three."))
++        assertTrue(contents["OEBPS/ch2.xhtml"]!!.contains("Final."))
++        assertTrue(contents["OEBPS/content.opf"]!!.contains("idref=\"ch2\""))
++    }
++
++    @Test
++    fun fb2MetadataAndNestedSectionsInOrder() {
++        val fb = """<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><book-title>Fable</book-title><author><first-name>A</first-name><last-name>B</last-name></author></title-info></description><body><section><title><p>First</p></title><p>Alpha.</p><section><title><p>Nested</p></title><p>Beta.</p></section><p>Gamma.</p></section></body></FictionBook>"""
++        val book = DocumentEpubImport.decode(DocumentEpubImport.Format.FB2,"book.fb2",fb.toByteArray())
++        assertEquals("Fable", book.title)
++        assertTrue(book.author.contains("A") && book.author.contains("B"))
++        assertTrue(book.chapters[0].body.contains("Alpha"))
++        assertTrue(book.chapters[1].body.contains("Beta"))
++        assertTrue(book.chapters[2].body.contains("Gamma"))
++    }
++
++    @Test(expected = IllegalArgumentException::class)
++    fun refusesFb2EntityDefinitions() {
++        DocumentEpubImport.decode(DocumentEpubImport.Format.FB2,"book.fb2",
++            """<!DOCTYPE FictionBook [<!ENTITY ext SYSTEM "file:///secret">]><FictionBook/>""".toByteArray())
++    }
++
++    @Test
++    fun palmDocDecodesLiteralAndRepeatedMatch() {
++        assertEquals("abcabc", String(DocumentEpubImport.palmDoc(byteArrayOf(97,98,99,0x80.toByte(),0x18),32)))
++        assertEquals(" A", String(DocumentEpubImport.palmDoc(byteArrayOf(0xc1.toByte()),32)))
++    }
++
++    @Test(expected = IllegalArgumentException::class)
++    fun rejectsInvalidMobiBackReference() {
++        DocumentEpubImport.palmDoc(byteArrayOf(0x80.toByte(),0x18),32)
++    }
++
++    private fun mobi(encryption: Int = 0): ByteArray {
++        val html = "<html><head><title>Mobi book</title></head><body><p>Page one</p></body></html>".toByteArray()
++        val h = 96
++        val data = h+64
++        val buf = ByteBuffer.allocate(data+html.size)
++        buf.position(60); buf.put("BOOKMOBI".toByteArray())
++        buf.putShort(76,2); buf.putInt(78,h); buf.putInt(86,data)
++        buf.putShort(h,1); buf.putInt(h+4,html.size); buf.putShort(h+8,1)
++        buf.putShort(h+12,encryption.toShort())
++        buf.position(h+16); buf.put("MOBI".toByteArray())
++        buf.putInt(h+20,48); buf.putInt(h+28,65001); buf.putInt(h+36,6)
++        buf.position(data); buf.put(html)
++        return buf.array()
++    }
++
++    @Test
++    fun drmFreeMobiProducesReadableContent() {
++        val book = DocumentEpubImport.decode(DocumentEpubImport.Format.MOBI,"book.mobi",mobi())
++        assertEquals("Mobi book",book.title)
++        assertTrue(book.chapters.single().body.contains("Page one"))
++    }
++
++    @Test(expected = IllegalArgumentException::class)
++    fun encryptedMobiRejected() {
++        DocumentEpubImport.decode(DocumentEpubImport.Format.MOBI,"book.mobi",mobi(1))
++    }
++
++    @Test
++    fun mimeRecognizesOpaqueDocumentUris() {
++        assertEquals(DocumentEpubImport.Format.FB2,DocumentEpubImport.format("opaque","application/x-fictionbook+xml"))
++        assertEquals(DocumentEpubImport.Format.MOBI,DocumentEpubImport.format("opaque","application/x-mobipocket-ebook"))
++        assertEquals(DocumentEpubImport.Format.TXT,DocumentEpubImport.format("opaque","text/plain"))
++        assertEquals(DocumentEpubImport.Format.EPUB,DocumentEpubImport.format("novel.epub","text/plain"))
++    }
++}
+diff --git a/app/src/test/java/com/example/manifest/EpubOpenWithManifestTest.kt b/app/src/test/java/com/example/manifest/EpubOpenWithManifestTest.kt
+index 5a035e11f989726bf78dc5a9e882e0300757685f..27c33e9c1bbccea8ce5d56815589ee6f8cb20b40 100644
+--- a/app/src/test/java/com/example/manifest/EpubOpenWithManifestTest.kt
++++ b/app/src/test/java/com/example/manifest/EpubOpenWithManifestTest.kt
+@@ -89,6 +89,24 @@ class EpubOpenWithManifestTest {
+         )
+     }
+ 
++    @Test
++    fun matchesSupportedDocumentTypesWithOpaqueUris() {
++        listOf("text/plain", "application/x-fictionbook+xml", "application/x-mobipocket-ebook").forEach { type ->
++            val intent = Intent(Intent.ACTION_VIEW).apply {
++                setDataAndType(Uri.parse("content://com.example.provider/document/12345"), type)
++                addCategory(Intent.CATEGORY_DEFAULT)
++            }
++            assertTrue("Expected open-with for $type", resolvesMainActivity(intent))
++        }
++        listOf("txt", "fb2", "mobi").forEach { extension ->
++            val intent = Intent(Intent.ACTION_VIEW).apply {
++                setDataAndType(Uri.parse("content://com.example.provider/doc/book.$extension"), "application/octet-stream")
++                addCategory(Intent.CATEGORY_DEFAULT)
++            }
++            assertTrue("Expected extension fallback for $extension", resolvesMainActivity(intent))
++        }
++    }
++
+     @Test
+     fun doesNotMatchAudioZipOrGenericOctetStream() {
+         val mp3Intent = Intent(Intent.ACTION_VIEW).apply {
+diff --git a/app/src/test/java/com/example/ui/components/AudiobookWordAccentTest.kt b/app/src/test/java/com/example/ui/components/AudiobookWordAccentTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e869b46b307cb64031a55b239509d16f1e0870d
+--- /dev/null
++++ b/app/src/test/java/com/example/ui/components/AudiobookWordAccentTest.kt
+@@ -0,0 +1,21 @@
++package com.example.ui.components
++
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.luminance
++import com.example.ui.theme.SurfaceDark
++import com.example.ui.theme.SurfaceLight
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class AudiobookWordAccentTest {
++    @Test fun playbackRetainsOriginalGoldAcrossThemes() {
++        assertEquals(Color(0xFF8C6214), wordAccentForSurface(SurfaceLight))
++        assertEquals(Color(0xFFE9B872), wordAccentForSurface(SurfaceDark))
++        for (surface in listOf(SurfaceLight, SurfaceDark)) {
++            val fg = wordAccentForSurface(surface).luminance()
++            val bg = surface.luminance()
++            assertTrue((maxOf(fg, bg) + .05f) / (minOf(fg, bg) + .05f) >= 4.5f)
++        }
++    }
++}
+diff --git a/app/src/test/java/com/example/ui/components/PageTurnSoundPlayerTest.kt b/app/src/test/java/com/example/ui/components/PageTurnSoundPlayerTest.kt
+index b684cae44a1b166907d9a1fd6f89bc66047dae23..371c331e8f2604481ce29f3d5c5d0e559fe3c187 100644
+--- a/app/src/test/java/com/example/ui/components/PageTurnSoundPlayerTest.kt
++++ b/app/src/test/java/com/example/ui/components/PageTurnSoundPlayerTest.kt
+@@ -7,53 +7,31 @@ import kotlin.math.abs
+ import kotlin.math.sqrt
+ 
+ class PageTurnSoundPlayerTest {
+-    @Test fun generatesExpectedPaperRustleDurationAndGentleEnvelope() {
+-        val pcm = generatePageTurnNoisePcm()
+-        assertEquals((24_000 * 190) / 1000, pcm.size)
++    private fun actualAsset(): java.io.File = sequenceOf(
++        java.io.File("src/main/assets/$PAGE_TURN_ASSET"),
++        java.io.File("app/src/main/assets/$PAGE_TURN_ASSET")
++    ).first { it.isFile }
++
++    @Test fun bundledRecordingIsAudibleBoundedAndTapered() {
++        val pcm = actualAsset().inputStream().use(::readPageTurnPcm)
++        val duration = pcm.size.toDouble() / PAGE_TURN_SAMPLE_RATE
++        assertTrue(duration in 0.5..0.9)
+         assertEquals(0.toShort(), pcm.first())
+         assertEquals(0.toShort(), pcm.last())
+-
+         val peak = pcm.maxOf { abs(it.toInt()) }
+-        val maxAllowedPeak = (0.40 * Short.MAX_VALUE).toInt()
+-        val rms = sqrt(pcm.sumOf { it.toDouble() * it.toDouble() } / pcm.size)
+-        val minExpectedRms = 0.07 * Short.MAX_VALUE
+-        val maxExpectedRms = 0.11 * Short.MAX_VALUE
+-
+-        assertTrue("Expected audible paper-rustle peak, got peak=$peak", peak >= 5_500)
+-        assertTrue("Expected gentle bounded peak (<= $maxAllowedPeak), got peak=$peak", peak <= maxAllowedPeak)
+-        assertTrue(
+-            "Expected gentle paper-rustle RMS in $minExpectedRms..$maxExpectedRms, got rms=$rms",
+-            rms in minExpectedRms..maxExpectedRms
+-        )
+-
+-        // Edges should taper smoothly without a sharp click transient
+-        assertTrue("Expected soft attack sample[1]=${pcm[1]}", abs(pcm[1].toInt()) < 300)
+-        assertTrue("Expected soft release sample[n-2]=${pcm[pcm.size - 2]}", abs(pcm[pcm.size - 2].toInt()) < 300)
+-
+-        // Mid-brush energy should comfortably exceed the tail energy
+-        val midStart = (pcm.size * 0.20).toInt()
+-        val midEnd = (pcm.size * 0.60).toInt()
+-        val tailStart = (pcm.size * 0.85).toInt()
+-        val midRms = sqrt((midStart until midEnd).sumOf { idx ->
+-            val v = pcm[idx].toDouble()
+-            v * v
+-        } / (midEnd - midStart))
+-        val tailRms = sqrt((tailStart until pcm.size).sumOf { idx ->
+-            val v = pcm[idx].toDouble()
+-            v * v
+-        } / (pcm.size - tailStart))
+-        assertTrue("Expected mid-page brush ($midRms) to exceed tail settle ($tailRms)", midRms > tailRms * 2.0)
++        val rms = sqrt(pcm.sumOf { it.toDouble() * it.toDouble() } / pcm.size) / Short.MAX_VALUE
++        assertTrue(peak in 5000..8500)
++        assertTrue(rms in 0.035..0.070)
++        assertTrue(abs(pcm[1].toInt()) < 300)
++        assertTrue(abs(pcm[pcm.size - 2].toInt()) < 300)
+     }
+ 
+-    @Test fun outputIsDeterministicAndClampsExtremeArguments() {
+-        val a = generatePageTurnNoisePcm(24_000, 190)
+-        val b = generatePageTurnNoisePcm(24_000, 190)
+-        assertArrayEquals(a, b)
+-
+-        val minClamped = generatePageTurnNoisePcm(100, 1)
+-        assertEquals((8_000 * 20) / 1000, minClamped.size)
+-        val maxClamped = generatePageTurnNoisePcm(192_000, 5_000)
+-        assertEquals((48_000 * 400) / 1000, maxClamped.size)
++    @Test fun pcmReaderUsesSignedLittleEndianAndRejectsInvalidSizes() {
++        val pcm = readPageTurnPcm(byteArrayOf(0x34, 0x12, -1, -1).inputStream())
++        assertArrayEquals(shortArrayOf(0x1234, -1), pcm)
++        for (bytes in listOf(byteArrayOf(), byteArrayOf(1), ByteArray(PAGE_TURN_SAMPLE_RATE * 2 + 2))) {
++            assertTrue(runCatching { readPageTurnPcm(bytes.inputStream()) }.isFailure)
++        }
+     }
+ 
+     @Test fun recreatesTrackWhenReloadFailsAndAlwaysReleasesOnStopError() {
+@@ -64,6 +42,7 @@ class PageTurnSoundPlayerTest {
+ 
+         val player = PageTurnSoundPlayer(
+             runAsync = false,
++            sampleProvider = { shortArrayOf(0, 20, 0) },
+             backendFactory = { _, _ ->
+                 creations++
+                 val isFirst = creations == 1
+diff --git a/tools/verify-injected-js.mjs b/tools/verify-injected-js.mjs
+index c33c758d229c182f0768fae2779e80986fc084df..094143fe0cc82a7a936142e4a74f6349f84e30fd 100644
+--- a/tools/verify-injected-js.mjs
++++ b/tools/verify-injected-js.mjs
+@@ -269,6 +269,25 @@ function checkPagedTurnLifecycle(engine) {
+     }};
+   }
+ 
++  {
++    const f = fixture(), columns = [1];
++    f.addSentence(42, columns);
++    f.api.goToPage(1, false);
++    // Simulate the same sentence moving a column as toolbar geometry changes.
++    columns[0] = 2;
++    f.doc.documentElement.clientHeight = 620;
++    f.api.recalc();
++    const shrunk = f.api.getState().page;
++    columns[0] = 1;
++    f.doc.documentElement.clientHeight = 800;
++    f.api.recalc();
++    const grown = f.api.getState().page;
++    f.api.goToPage(3, false);
++    if (shrunk === 2 && grown === 1 && f.api.getState().page === 3)
++      pass('viewport height change retains committed visible fragment and explicit turn still wins');
++    else fail('viewport resize lost visible fragment');
++  }
++
+   {
+     const f=fixture();
+     const config={marginPx:20,marginLeftPx:12,marginRightPx:36,marginTopPx:20,marginBottomPx:40,wideSpread:true};
+@@ -919,7 +938,7 @@ function checkPagedTtsFollow() {
+       reader.includes('TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE') &&
+       reader.includes('val visible = pagedVisibleSentence.takeIf') &&
+       reader.includes('val startIdx = visible ?: savedStart') &&
+-      reader.includes('onUserPageNavigation = { followEnabled = false }') &&
++      reader.includes('onUserPageNavigation = { if (isTargetMode) followEnabled = false }') &&
+       paged.includes('window.LexiPaged.setSpeechFollow($followSpeech)') &&
+       paged.includes('lexiHighlightSentence($activeSentenceIndex, $navigate, $jumpToHighlightedSentence)') &&
+       paged.includes('latestOnVisibleSentenceChanged(state.visibleSentence)'))
+@@ -970,12 +989,24 @@ function checkReaderExitViewport() {
+       utility.includes('freeze();exit()'))
+     pass('restore freezes and awaits previous viewport writes before merging');
+   else fail('restore freezes and awaits previous viewport writes before merging');
+-  if (reader.includes('onProgressRatioChanged = { ratio ->\n                                    if (!viewportFrozen)') &&
+-      reader.includes('onScrollChanged = { y ->\n                                    if (!viewportFrozen)') &&
+-      reader.includes('if (!viewportFrozen) chapterProgressRatio = fraction') &&
+-      (reader.match(/onPageStateChanged = \{ cur, tot ->\s+if \(!viewportFrozen\)/g) || []).length === 2)
++  if (/onProgressRatioChanged = \{ ratio ->\s+if \(isTargetMode && !viewportFrozen\)/.test(reader) &&
++      /onScrollChanged = \{ y ->\s+if \(isTargetMode && !viewportFrozen\)/.test(reader) &&
++      reader.includes('if (isTargetMode && !viewportFrozen) chapterProgressRatio = fraction') &&
++      (reader.match(/onPageStateChanged = \{ cur, tot ->\s+if \(isTargetMode && !viewportFrozen\)/g) || []).length === 2)
+     pass('late exit-time page and scroll reports cannot update the saved viewport');
+   else fail('late exit-time page and scroll reports cannot update the saved viewport');
++  const paged = read('app/src/main/java/com/example/ui/components/PagedReader.kt');
++  const flow = read('app/src/main/java/com/example/ui/components/EpubWebView.kt');
++  if (reader.includes('for (renderMode in renderModes) key(renderMode)') &&
++      reader.includes('presentedReaderMode?.takeIf { it != readerSettings.readingMode }') &&
++      reader.includes('if (modeHandoffPending)') &&
++      reader.indexOf('In-layout bottom chrome') < reader.indexOf('Quiet 24.dp Running Footer') &&
++      paged.includes('latestOnDocumentPresented()') &&
++      flow.includes('latestOnDocumentPresented()') &&
++      flow.includes('+ "\\n" + fractionScript, canPresent'))
++    pass('same-chapter mode handoff retains outgoing surface until incoming visual state; bottom chrome precedes footer');
++  else fail('mode handoff or bottom chrome regression');
++
+ }
+ 
+ function checkReaderViewportResume() {
