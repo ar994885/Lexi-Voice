@@ -391,23 +391,23 @@
         'column-fill:auto!important;-webkit-column-fill:auto!important;' +
         'transform-origin:0 0!important;' +
         'word-wrap:break-word!important;overflow-wrap:break-word!important;}' +
-        'html>body a,html>body li,html>body p,html>body blockquote,html>body div,html>body span,' +
-        'html>body h1,html>body h2,html>body h3,html>body h4,html>body h5,html>body h6,' +
-        'html>body td,html>body th,html>body code,html>body pre,' +
-        '#lexi-turn-stage .lexi-clone a,#lexi-turn-stage .lexi-clone li,#lexi-turn-stage .lexi-clone p,' +
-        '#lexi-turn-stage .lexi-clone blockquote,#lexi-turn-stage .lexi-clone div,#lexi-turn-stage .lexi-clone span,' +
-        '#lexi-turn-stage .lexi-clone td,#lexi-turn-stage .lexi-clone th,#lexi-turn-stage .lexi-clone code,' +
-        '#lexi-turn-stage .lexi-clone pre{' +
+        // Identical selectors for the live body, stage copies AND offstage
+        // measurement bodies. The old lists omitted clone divs and headings
+        // from max-width, making decorated panels jump at the reveal swap.
+        'html body a:not([data-lexi-number-link]),html body li,html body p,html body blockquote,html body div,html body span,' +
+        'html body h1,html body h2,html body h3,html body h4,html body h5,html body h6,' +
+        'html body td,html body th,html body code,html body pre{' +
         'overflow-wrap:anywhere!important;word-break:break-word!important;box-sizing:border-box!important;}' +
-        'html>body a,html>body li,html>body p,html>body blockquote,html>body div,' +
-        'html>body ol,html>body ul,html>body table,html>body pre,' +
-        'html>body h1,html>body h2,html>body h3,html>body h4,html>body h5,html>body h6,' +
-        '#lexi-turn-stage .lexi-clone a,#lexi-turn-stage .lexi-clone li,#lexi-turn-stage .lexi-clone p,' +
-        '#lexi-turn-stage .lexi-clone ol,#lexi-turn-stage .lexi-clone ul,#lexi-turn-stage .lexi-clone table,' +
-        '#lexi-turn-stage .lexi-clone pre{' +
+        'html body a:not([data-lexi-number-link]),html body li,html body p,html body blockquote,html body div,' +
+        'html body ol,html body ul,html body table,html body pre,' +
+        'html body h1,html body h2,html body h3,html body h4,html body h5,html body h6{' +
         'max-width:100%!important;box-sizing:border-box!important;}' +
-        'html>body table,#lexi-turn-stage .lexi-clone table{table-layout:fixed!important;}' +
-        'html>body pre,#lexi-turn-stage .lexi-clone pre{white-space:pre-wrap!important;}' +
+        // A publisher's numeric chip width may be content-box and its padding
+        // almost as wide as the number. Preserve its box model and keep the
+        // complete number together; other prose/links still wrap safely.
+        'html body a[data-lexi-number-link]{white-space:nowrap!important;overflow-wrap:normal!important;word-break:normal!important;}' +
+        'html body table{table-layout:fixed!important;}' +
+        'html body pre{white-space:pre-wrap!important;}' +
         'figure,img,svg,table,pre,h1,h2,h3,h4,h5,h6{break-inside:avoid-column;-webkit-column-break-inside:avoid;}' +
         'p,li,blockquote{orphans:2;widows:2;}' +
         'img,svg,video,figure{max-width:100%!important;max-height:calc(100vh - ' + (vertical + 28) + 'px)!important;' +
@@ -681,6 +681,20 @@
       }
     }
     applyColumnFrame(el, layoutGeometry(viewportW(), viewportH(), CFG), false);
+  }
+
+  function markNumericLinks(root) {
+    if (!root || !root.querySelectorAll) return;
+    var links = root.querySelectorAll('a[href]');
+    for (var i=0; i<links.length; i++) {
+      var link = links[i];
+      // Only short standalone numbers, not prose, dates or long numeric URLs.
+      if (/^[0-9]{1,6}$/.test(String(link.textContent || '').trim())) {
+        link.setAttribute('data-lexi-number-link', '');
+      } else if (link.hasAttribute('data-lexi-number-link')) {
+        link.removeAttribute('data-lexi-number-link');
+      }
+    }
   }
 
   function cloneClassName(publisherClass) {
@@ -1101,6 +1115,16 @@
   }
 
   function renderTurn(turn) {
+    if (turn.realPrevious) return; // retain outgoing paint until the real chapter is ready
+    if (turn.liveStrip) {
+      // Legacy marquee has an internal browser animation, not a CSS animation;
+      // cloning/revealing it restarts the banner. Slide the real paginated
+      // strip for these adjacent pages so the original animation survives.
+      var fractionalPage = S.index + (turn.targetPageIndex - S.index) * turn.progress;
+      if (document.body) document.body.style.setProperty('transform',
+        restingTransform(fractionalPage, S.pageW), 'important');
+      return;
+    }
     if (!S.stage) return;
     S.stage.style.width = S.pageW + 'px';
     S.stage.style.height = viewportH() + 'px';
@@ -1112,6 +1136,18 @@
   /* 9. TURN LIFECYCLE                                                      */
   /* ====================================================================== */
 
+  function hasNativeMarqueeOnTurn(target) {
+    if (target.targetKind !== 'same-chapter' || !document.body) return false;
+    var nodes = document.body.querySelectorAll('marquee');
+    var delta = (target.targetPageIndex - S.index) * S.pageW;
+    var left = Math.min(0, delta), right = Math.max(S.pageW, delta + S.pageW);
+    for (var i=0; i<nodes.length; i++) {
+      var rect = nodes[i].getBoundingClientRect();
+      if (rect.right > left && rect.left < right && rect.bottom > 0 && rect.top < viewportH()) return true;
+    }
+    return false;
+  }
+
   function startTurn(direction, target, fingerYRatio) {
     if (CFG.pageAnimation === 'NONE') {
       commitTurn({
@@ -1121,16 +1157,22 @@
       });
       return;
     }
-    if (!S.stage || S.stageStale) buildStage();
+    var liveStrip = hasNativeMarqueeOnTurn(target);
+    var realPrevious = target.targetKind === 'prev-chapter' &&
+      (!S.neighbors.prev || S.neighbors.prev.needsRealPrevious || S.neighborLayoutDirty);
+    if (liveStrip || realPrevious) hideStage();
+    else if (!S.stage || S.stageStale) buildStage();
     S.turn = {
       direction: direction,
       progress: 0.02,
       fingerYRatio: fingerYRatio == null ? 0.56 : fingerYRatio,
       targetKind: target.targetKind,
       targetPageIndex: target.targetPageIndex,
+      liveStrip: liveStrip,
+      realPrevious: realPrevious,
       animating: false
     };
-    S.stage.classList.add('lexi-on');
+    if (!liveStrip && !realPrevious && S.stage) S.stage.classList.add('lexi-on');
     renderTurn(S.turn);
   }
 
@@ -1195,10 +1237,11 @@
       S.raf = null;
     }
 
-    if (CFG.pageAnimation === 'NONE') {
+    if (CFG.pageAnimation === 'NONE' || turn.realPrevious) {
       if (commit) commitTurn(turn);
       else {
         hideStage();
+        if (turn.liveStrip) jumpTo(S.index, false);
         S.turn = null;
         flushPendingLayout();
       }
@@ -1227,6 +1270,7 @@
         if (commit) commitTurn(turn);
         else {
           hideStage();
+          if (turn.liveStrip) jumpTo(S.index, false);
           S.turn = null;
           flushPendingLayout();
         }
@@ -1237,7 +1281,7 @@
   }
 
   function flip(delta, fingerYRatio) {
-    if (!S.enabled) return false;
+    if (!S.enabled || S.holdingChapter) return false;
     var dir = delta >= 0 ? 'next' : 'prev';
     var target = canTurn(dir);
     if (!target.allowed) {
@@ -1254,6 +1298,7 @@
       }
       commitTurn(S.turn);
       S.turn = null;
+      if (S.holdingChapter) return false;
     }
 
     userPageNavigation();
@@ -1289,7 +1334,7 @@
   }
 
   function onDown(x, y, id) {
-    if (!S.enabled) return;
+    if (!S.enabled || S.holdingChapter) return;
     if (selectionNonEmpty()) return;
 
     if (S.turn && S.turn.animating) {
@@ -1299,6 +1344,7 @@
       }
       commitTurn(S.turn);
       S.turn = null;
+      if (S.holdingChapter) return;
     }
 
     var t = now();
@@ -1450,6 +1496,7 @@
         G.mode = 'pending';
         if (S.turn && !S.turn.animating) {
           hideStage();
+          if (S.turn.liveStrip) jumpTo(S.index, false);
           S.turn = null;
           flushPendingLayout();
         }
@@ -1532,6 +1579,7 @@
       if (scripts[i].parentNode) scripts[i].parentNode.removeChild(scripts[i]);
     }
     rebaseAssets(holder, baseUrl);
+    markNumericLinks(holder);
     stripIds(holder);
     var cleanBodyHtml = holder.innerHTML;
     var bodyClass = extractBodyClass(html);
@@ -1558,7 +1606,14 @@
       } catch (e) {}
     }
 
-    S.neighbors[kind] = { html: html, bodyHtml: cleanBodyHtml, bodyClass: bodyClass, baseUrl: baseUrl, pages: pages };
+    S.neighbors[kind] = { html: html, bodyHtml: cleanBodyHtml, bodyClass: bodyClass, baseUrl: baseUrl, pages: pages,
+      // The synchronous probe did not wait for these intrinsic sizes. An
+      // image-rich previous chapter can briefly show page 1 instead of its
+      // actual last page. Keep the outgoing live surface until Android's
+      // double-buffer has positioned/presented the real previous chapter.
+      needsRealPrevious: /<(?:img|svg|picture|video|object|iframe|math|marquee)\b/i.test(cleanBodyHtml) ||
+        /<(?:img|svg|picture|video|object|iframe|math|marquee)\b/i.test(html)
+    };
     if (S.clones) {
       if (kind === 'next' && S.clones.neighborNext) {
         if (S.clones.neighborNext.parentNode) S.clones.neighborNext.parentNode.removeChild(S.clones.neighborNext);
@@ -1764,6 +1819,7 @@
       if (global.lexiApplyTypographyAids && document.body && global.__lexiTypographyConfig) {
         global.lexiApplyTypographyAids(document.body, global.__lexiTypographyConfig);
       }
+      markNumericLinks(document.body);
       var prevPageW = S.pageW;
       S.pageW = pageStep();
       var total = measureTotal();

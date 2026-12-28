@@ -222,8 +222,12 @@ function checkPagedTurnLifecycle(engine) {
     const positions = [];
     let manualEvents = 0;
     let committedTurns = 0;
+    const boundaryTurns = [];
+    const liveLinks = [], liveMarquees = [];
     const liveSentences = [];
     function selectSentences(selector) {
+      if (selector === 'a[href]') return liveLinks;
+      if (selector === 'marquee') return liveMarquees;
       const id = selector.match(/data-idx="(\d+)"/);
       if (id) return liveSentences.filter(node => node.getAttribute('data-idx') === id[1]);
       if (selector === '.lexi-s[data-idx]') return liveSentences;
@@ -236,14 +240,28 @@ function checkPagedTurnLifecycle(engine) {
     sandbox.LexiBridge = {
       onPagedPositionChanged(page,total,ratio,visible,token) { positions.push({page,total,ratio,visible,token}); },
       onPageStateChanged(page,total) { positions.push({page,total,ratio:total <= 1 ? 0 : page/(total-1),token:null}); },
-      onPageBoundaryReached() {},
+      onPageBoundaryReached(direction) { boundaryTurns.push(direction); },
       onUserPageNavigation() { manualEvents++; },
       onPageTurnCommitted() { committedTurns++; }
     };
     vm.runInContext(engine,vm.createContext(sandbox));
     // Let the engine's initial deferred measure finish.
     while (timers.length) timers.shift()();
-    return {api:sandbox.LexiPaged, doc, positions, created, get manualEvents() { return manualEvents; }, get committedTurns() { return committedTurns; },
+    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns,
+      addLink(text) {
+        const attrs = new Map([['href','chapter.xhtml']]);
+        const link = {textContent:text, getAttribute:k=>attrs.get(k) ?? null,
+          setAttribute:(k,v)=>attrs.set(k,v), hasAttribute:k=>attrs.has(k), removeAttribute:k=>attrs.delete(k)};
+        liveLinks.push(link);
+        return link;
+      },
+      addMarquee(page) {
+        liveMarquees.push({getBoundingClientRect:()=> {
+          const x=page*400 - sandbox.LexiPaged.getState().page*400 + 20;
+          return {left:x,right:x+200,top:100,bottom:140};
+        }});
+      },
+      get manualEvents() { return manualEvents; }, get committedTurns() { return committedTurns; },
       addSentence(idx, columns) {
         const rects = () => columns.map(col => {
           const x = col*400 - sandbox.LexiPaged.getState().page*400 + 20;
@@ -381,6 +399,66 @@ function checkPagedTurnLifecycle(engine) {
        style.getPropertyValue('padding-top')==='4.5em' && style.getPropertyValue('column-gap')==='')
       pass('leaving paged mode restores publisher inline frame values');
     else fail('paged frame leaked publisher overrides into flow');
+  }
+
+  {
+    const f = fixture();
+    const numeric = f.addLink('100'), prose = f.addLink('Chapter 100'), long=f.addLink('123456789');
+    f.api.recalc(0);
+    const css = f.doc.getElementById('paged-engine-style').textContent;
+    if (numeric.hasAttribute('data-lexi-number-link') && !prose.hasAttribute('data-lexi-number-link') &&
+        !long.hasAttribute('data-lexi-number-link') && css.includes('a:not([data-lexi-number-link])') &&
+        css.includes('a[data-lexi-number-link]{white-space:nowrap!important;overflow-wrap:normal!important;word-break:normal!important;}'))
+      pass('numeric navigation chips keep their publisher box model and complete numeral');
+    else fail('numeric navigation chips still subject to wrapping/box override');
+    numeric.textContent='A chapter'; f.api.recalc(0);
+    if(!numeric.hasAttribute('data-lexi-number-link'))pass('numeric link marker clears when text changes');
+    else fail('stale numeric link marker');
+    // One shared descendant selector covers actual body + non-live cloned
+    // bodies under html and the previously omitted div/heading max-width.
+    const widthRule=css.split('}').find(r=>r.includes('max-width:100%!important;box-sizing:border-box!important;') && r.includes('html body div'));
+    if(widthRule && widthRule.includes('html body h1') && !widthRule.includes('html>body') && !widthRule.includes('#lexi-turn-stage'))
+      pass('styled panels and headings use the same live, stage and probe geometry rules');
+    else fail('styled panel maximum width differs between live and stage');
+  }
+  {
+    const f = fixture();
+    f.addMarquee(1);
+    f.api.configure({pageAnimation:'CURL_SHADOW',speedMs:300});
+    f.api.flip(1);
+    const intermediate = f.doc.body.style.getPropertyValue('transform');
+    if (!f.doc.getElementById('lexi-turn-stage') && intermediate.startsWith('translate3d(-') && intermediate!=='translate3d(-400px, 0, 0)')
+      pass('adjacent native marquee turn moves live strip instead of restarting cloned banner');
+    else fail('native marquee still cloned or not translated');
+    f.finish();
+    if (f.api.getState().page===1 && f.committedTurns===1 && f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
+      pass('live-strip marquee turn commits exact page once');
+    else fail('live marquee turn failed to commit');
+    f.pointer('pointerdown',300,400,0);
+    f.pointer('pointermove',280,400,200);
+    f.pointer('pointercancel',280,400,10);
+    if (f.api.getState().page===1 && f.committedTurns===1 && f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
+      pass('cancelled live-strip drag restores exact page without commit');
+    else fail('cancelled live marquee drag lost position');
+  }
+  {
+    const f=fixture();
+    f.api.configure({pageAnimation:'CURL_SHADOW'});
+    f.api.setChapters({hasPrev:true,hasNext:true});
+    f.api.setNeighbor('prev','<html><body><img src="poster.jpg"><p>Second page</p></body></html>','https://example.invalid/');
+    f.api.flip(-1);
+    if (!f.doc.getElementById('lexi-turn-stage') && f.boundaryTurns.join(',')==='-1' &&
+        f.doc.body.style.getPropertyValue('transform')==='translate3d(0px, 0, 0)' && !f.api.flip(-1))
+      pass('image-rich previous chapter retains current surface and requests real last page exactly once');
+    else fail('image-rich previous chapter still reveals provisional first-page clone');
+    f.finish();
+    const plain=fixture();plain.api.configure({pageAnimation:'CURL_SHADOW'});
+    plain.api.setChapters({hasPrev:true,hasNext:true});
+    plain.api.setNeighbor('prev','<html><body><p>Plain previous</p></body></html>','https://example.invalid/');
+    plain.api.flip(-1);
+    if (plain.doc.getElementById('lexi-turn-stage'))pass('ordinary backward chapter turn retains selected animation');
+    else fail('plain previous chapter unnecessarily lost animation');
+    plain.finish();
   }
 
   {
