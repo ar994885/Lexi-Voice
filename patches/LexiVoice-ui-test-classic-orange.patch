@@ -1,0 +1,178 @@
+diff --git a/app/src/main/java/com/example/overlay/FloatingOverlayService.kt b/app/src/main/java/com/example/overlay/FloatingOverlayService.kt
+index 594fd13e662c3d66cb03066d6013fa96c66a9257..ea4d8f51c5f472020b350f203bbb7893aab548c6 100644
+--- a/app/src/main/java/com/example/overlay/FloatingOverlayService.kt
++++ b/app/src/main/java/com/example/overlay/FloatingOverlayService.kt
+@@ -273,7 +273,7 @@ class FloatingOverlayService : Service() {
+             setImageResource(R.drawable.ic_play_arrow)
+             background = GradientDrawable().apply {
+                 shape = GradientDrawable.OVAL
+-                setColor(Color.parseColor("#994626"))
++                setColor(Color.parseColor("#D97736"))
+             }
+             scaleType = ImageView.ScaleType.CENTER_INSIDE
+             contentDescription = "Play or pause"
+diff --git a/app/src/main/java/com/example/ui/theme/Color.kt b/app/src/main/java/com/example/ui/theme/Color.kt
+index 27bcb4171f7d89b1175fa5d949a003dd51ff5ec3..83985b9df1a47267dbe51951de90f8b3115e28f1 100644
+--- a/app/src/main/java/com/example/ui/theme/Color.kt
++++ b/app/src/main/java/com/example/ui/theme/Color.kt
+@@ -2,47 +2,49 @@ package com.example.ui.theme
+ 
+ import androidx.compose.ui.graphics.Color
+ 
+-// Paper, ink and oxidised copper. Book covers provide the rest of the colour.
++// Classic LexiVoice: original v0.1.0 amber, teal, gold and studio neutrals.
+ // The reader palettes below are independent of the app chrome.
+-val AccentPrimaryLight = Color(0xFF994626)
++// Classic orange, slightly deepened from #C96528 for normal text contrast.
++val AccentPrimaryLight = Color(0xFFB05721)
+ val AccentOnPrimaryLight = Color(0xFFFFFFFF)
+-val AccentContainerLight = Color(0xFFF6DED1)
+-val AccentOnContainerLight = Color(0xFF592714)
++val AccentContainerLight = Color(0xFFFFDCC7)
++val AccentOnContainerLight = Color(0xFF3E1800)
+ 
+-val NeutralSecondaryLight = Color(0xFF625C54)
++val NeutralSecondaryLight = Color(0xFF2A6F68)
+ val NeutralOnSecondaryLight = Color(0xFFFFFFFF)
+-val NeutralContainerLight = Color(0xFFE8E3DB)
+-val NeutralOnContainerLight = Color(0xFF37322C)
++val NeutralContainerLight = Color(0xFFB4EBE4)
++val NeutralOnContainerLight = Color(0xFF00201D)
+ 
+-val WarmTertiaryLight = Color(0xFF675B44)
+-val WarmContainerLight = Color(0xFFF0E5CF)
++val WarmTertiaryLight = Color(0xFF8C6214)
++val WarmContainerLight = Color(0xFFFFDFAA)
+ 
+-val BackgroundLight = Color(0xFFF8F6F1)
+-val SurfaceLight = Color(0xFFF8F6F1)
+-val SurfaceVariantLight = Color(0xFFE8E4DD)
+-val OnBackgroundLight = Color(0xFF24221F)
+-val OnSurfaceVariantLight = Color(0xFF625E57)
+-val OutlineLight = Color(0xFF81796F)
++val BackgroundLight = Color(0xFFFAF6F0)
++val SurfaceLight = Color(0xFFFFFDF9)
++val SurfaceVariantLight = Color(0xFFEDE6DA)
++val OnBackgroundLight = Color(0xFF171A21)
++val OnSurfaceVariantLight = Color(0xFF565C66)
++// Decorative borders use the historical outline via outlineVariant.
++val OutlineLight = Color(0xFF948A7A)
+ 
+-val BackgroundDark = Color(0xFF191816)
+-val SurfaceDark = Color(0xFF191816)
+-val SurfaceVariantDark = Color(0xFF302D29)
+-val OnBackgroundDark = Color(0xFFF1EDE5)
+-val OnSurfaceVariantDark = Color(0xFFB8B1A6)
+-val OutlineDark = Color(0xFF9A9084)
++val BackgroundDark = Color(0xFF10141B)
++val SurfaceDark = Color(0xFF171C26)
++val SurfaceVariantDark = Color(0xFF222936)
++val OnBackgroundDark = Color(0xFFF0ECE3)
++val OnSurfaceVariantDark = Color(0xFFA7AFB9)
++val OutlineDark = Color(0xFF6D788A)
+ 
+-val AccentPrimaryDark = Color(0xFFF0AB8A)
+-val AccentOnPrimaryDark = Color(0xFF43200F)
+-val AccentContainerDark = Color(0xFF512E20)
+-val AccentOnContainerDark = Color(0xFFFFDCCB)
++val AccentPrimaryDark = Color(0xFFF2A164)
++val AccentOnPrimaryDark = Color(0xFF4C2000)
++val AccentContainerDark = Color(0xFF6E330B)
++val AccentOnContainerDark = Color(0xFFFFDCC7)
+ 
+-val NeutralSecondaryDark = Color(0xFFD0C7B9)
+-val NeutralOnSecondaryDark = Color(0xFF332E28)
+-val NeutralContainerDark = Color(0xFF38342E)
+-val NeutralOnContainerDark = Color(0xFFEDE5D7)
++val NeutralSecondaryDark = Color(0xFF69C5BA)
++val NeutralOnSecondaryDark = Color(0xFF003732)
++val NeutralContainerDark = Color(0xFF0D504A)
++val NeutralOnContainerDark = Color(0xFFB4EBE4)
+ 
+-val WarmTertiaryDark = Color(0xFFD6C49F)
+-val WarmContainerDark = Color(0xFF483F2E)
++val WarmTertiaryDark = Color(0xFFE9B872)
++val WarmContainerDark = Color(0xFF5D4107)
+ 
+ // Reader Themes
+ enum class ReaderThemeMode(
+diff --git a/app/src/main/java/com/example/ui/theme/Theme.kt b/app/src/main/java/com/example/ui/theme/Theme.kt
+index b08631a96af130a10423fb93066416b7967cc522..0aa1764a8ad6b6414776e68176a871e05ce9e1f1 100644
+--- a/app/src/main/java/com/example/ui/theme/Theme.kt
++++ b/app/src/main/java/com/example/ui/theme/Theme.kt
+@@ -27,9 +27,9 @@ private val DarkColorScheme = darkColorScheme(
+     secondaryContainer = NeutralContainerDark,
+     onSecondaryContainer = NeutralOnContainerDark,
+     tertiary = WarmTertiaryDark,
+-    onTertiary = Color(0xFF39301F),
++    onTertiary = Color(0xFF482900),
+     tertiaryContainer = WarmContainerDark,
+-    onTertiaryContainer = Color(0xFFF0E4CB),
++    onTertiaryContainer = Color(0xFFFFDFAA),
+     background = BackgroundDark,
+     onBackground = OnBackgroundDark,
+     surface = SurfaceDark,
+@@ -37,17 +37,17 @@ private val DarkColorScheme = darkColorScheme(
+     surfaceVariant = SurfaceVariantDark,
+     onSurfaceVariant = OnSurfaceVariantDark,
+     outline = OutlineDark,
+-    outlineVariant = Color(0xFF3D3832),
++    outlineVariant = Color(0xFF313A4A),
+     surfaceTint = SurfaceDark,
+-    surfaceDim = Color(0xFF141310),
+-    surfaceBright = Color(0xFF39352F),
+-    surfaceContainerLowest = Color(0xFF12110F),
+-    surfaceContainerLow = Color(0xFF201E1B),
+-    surfaceContainer = Color(0xFF25221F),
+-    surfaceContainerHigh = Color(0xFF2C2925),
+-    surfaceContainerHighest = Color(0xFF34302B),
+-    inverseSurface = Color(0xFFF1EDE5),
+-    inverseOnSurface = Color(0xFF2A2722),
++    surfaceDim = Color(0xFF10141B),
++    surfaceBright = Color(0xFF373F4F),
++    surfaceContainerLowest = Color(0xFF0D1118),
++    surfaceContainerLow = Color(0xFF141922),
++    surfaceContainer = Color(0xFF191F29),
++    surfaceContainerHigh = Color(0xFF202632),
++    surfaceContainerHighest = Color(0xFF2B3340),
++    inverseSurface = Color(0xFFFAF6F0),
++    inverseOnSurface = Color(0xFF2A303C),
+     inversePrimary = AccentPrimaryLight
+ )
+ 
+@@ -63,7 +63,7 @@ private val LightColorScheme = lightColorScheme(
+     tertiary = WarmTertiaryLight,
+     onTertiary = Color.White,
+     tertiaryContainer = WarmContainerLight,
+-    onTertiaryContainer = Color(0xFF423721),
++    onTertiaryContainer = Color(0xFF2B1900),
+     background = BackgroundLight,
+     onBackground = OnBackgroundLight,
+     surface = SurfaceLight,
+@@ -71,17 +71,17 @@ private val LightColorScheme = lightColorScheme(
+     surfaceVariant = SurfaceVariantLight,
+     onSurfaceVariant = OnSurfaceVariantLight,
+     outline = OutlineLight,
+-    outlineVariant = Color(0xFFD8D2C8),
++    outlineVariant = Color(0xFFD6CEC2),
+     surfaceTint = SurfaceLight,
+-    surfaceDim = Color(0xFFE4DFD5),
+-    surfaceBright = Color(0xFFFFFCF7),
++    surfaceDim = Color(0xFFE2DACE),
++    surfaceBright = Color(0xFFFFFDF9),
+     surfaceContainerLowest = Color(0xFFFFFDF9),
+-    surfaceContainerLow = Color(0xFFF4F1EA),
+-    surfaceContainer = Color(0xFFEFECE4),
+-    surfaceContainerHigh = Color(0xFFE9E5DD),
+-    surfaceContainerHighest = Color(0xFFE1DCD3),
+-    inverseSurface = Color(0xFF302D28),
+-    inverseOnSurface = Color(0xFFF4EFE6),
++    surfaceContainerLow = Color(0xFFFAF6F0),
++    surfaceContainer = Color(0xFFF5EFE6),
++    surfaceContainerHigh = Color(0xFFEDE6DA),
++    surfaceContainerHighest = Color(0xFFE5DED2),
++    inverseSurface = Color(0xFF303641),
++    inverseOnSurface = Color(0xFFF0ECE3),
+     inversePrimary = AccentPrimaryDark
+ )
+ 
