@@ -479,6 +479,18 @@ class LibraryRepository(
         )
     }
 
+    /** Clear only book watch memberships; previously indexed books and all user data remain. */
+    suspend fun removeAllBookWatchFolders() = withContext(Dispatchers.IO) {
+        val scope = FolderScopeType.EPUB_WATCH.name
+        val paths = (folderDao.getAllFolders().map { it.uriOrPath } +
+            folderScopeDao?.getScopesByTypeOnce(scope).orEmpty().map { it.rawUriOrPath }).distinct()
+        for (path in paths) {
+            folderDao.deleteFolder(path)
+            folderScopeDao?.deleteScope(scope, path)
+            uriGrantDao?.removeGrant(path, GrantOwnerType.FOLDER_SCOPE.name, "$scope:$path")
+        }
+    }
+
     suspend fun updateReadingProgress(
         bookId: Long,
         chapterIndex: Int,

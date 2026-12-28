@@ -306,6 +306,7 @@ private fun ExportChaptersScreen(
     val persistedRecoverableLedger = remember(
         persistedLedgers,
         draft.sourceKey,
+        draft.selectedFolderUri,
         hasActiveTerminalRun,
         isOwnedRunRunning,
         isOtherRunRunning,
@@ -317,6 +318,7 @@ private fun ExportChaptersScreen(
             persistedLedgers.firstOrNull {
                 !it.isActive &&
                     it.sourceKey == draft.sourceKey &&
+                    it.matchesRecoveryDestination(draft.selectedFolderUri) &&
                     it.runId != draft.dismissedRunId &&
                     it.hasAnyFailedOrRemaining
             }

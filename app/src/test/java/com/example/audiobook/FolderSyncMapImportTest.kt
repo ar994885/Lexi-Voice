@@ -399,4 +399,36 @@ class FolderSyncMapImportTest {
             )
         )
     }
+    @Test
+    fun indexedFolderRepairsManyPathsButDoesNotTrustOutsideUris() {
+        val entries = (0 until 500).map { i -> "Chapter $i.mp3" to "$root/Chapter $i.mp3" }
+        val index = FolderSyncMapImport.AudioFolderIndex(entries)
+        val old = map((0 until 500).map { i -> chapter(i, "Chapter $i.mp3", "/elsewhere/Chapter $i.mp3", sentenceCount = 0) })
+        val result = FolderSyncMapImport.resolve(
+            old, root, { uri, _ -> index.contains(uri) }, index::candidates
+        )
+        assertTrue(result.isImportable)
+        assertEquals(500, result.repairedPaths)
+        assertEquals(entries.map { it.second }, result.map.chapters.map { it.fileUri })
+        assertFalse(index.contains("/elsewhere/Chapter 0.mp3"))
+    }
+
+    @Test
+    fun indexedFolderPreservesAmbiguityAndExactSelectedPath() {
+        val first = "$root/one/Chapter.mp3"
+        val second = "$root/two/chapter.mp3"
+        val index = FolderSyncMapImport.AudioFolderIndex(
+            listOf("Chapter.mp3" to first, "chapter.mp3" to second, "Chapter.mp3" to first)
+        )
+        assertEquals(setOf(first, second), index.candidates("CHAPTER.MP3").toSet())
+        val stale = map(listOf(chapter(0, "Chapter.mp3", "/outside/Chapter.mp3")))
+        val ambiguous = FolderSyncMapImport.resolve(stale, root, { uri, _ -> index.contains(uri) }, index::candidates)
+        assertFalse(ambiguous.isImportable)
+        assertEquals(listOf("Chapter.mp3"), ambiguous.ambiguousNames)
+        val selected = map(listOf(chapter(0, "Chapter.mp3", first)))
+        val resolved = FolderSyncMapImport.resolve(selected, root, { uri, _ -> index.contains(uri) }, index::candidates)
+        assertTrue(resolved.isImportable)
+        assertEquals(first, resolved.map.chapters.single().fileUri)
+    }
+
 }

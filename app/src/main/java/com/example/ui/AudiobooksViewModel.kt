@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class AudiobooksViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as LexiVoiceApplication
@@ -99,6 +101,10 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             repo.removeAudioWatchFolder(rawUriOrPath)
         }
+    }
+
+    fun removeAllAudioWatchFolders() {
+        viewModelScope.launch { repo.removeAllAudioWatchFolders() }
     }
 
     fun refreshAudioWatchFolder(scope: FolderScopeEntity) {
@@ -246,19 +252,23 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
         }
         _folderImport.value = FolderImportState.Busy
         viewModelScope.launch {
-            val tree = runCatching { DocumentFile.fromTreeUri(app, treeUri) }.getOrNull()
-            val mapDoc = runCatching { tree?.findFile("sync_map.json") }.getOrNull()
-            if (mapDoc == null || !mapDoc.isFile) {
+            val mapDoc = withContext(Dispatchers.IO) {
+                val tree = runCatching { DocumentFile.fromTreeUri(app, treeUri) }.getOrNull()
+                runCatching { tree?.findFile("sync_map.json")?.takeIf { it.isFile } }.getOrNull()
+            }
+            if (mapDoc == null) {
                 _folderImport.value = FolderImportState.Message(
                     "That folder has no sync_map.json. Pick the folder the map sits in."
                 )
                 return@launch
             }
-            val text = runCatching {
-                app.contentResolver.openInputStream(mapDoc.uri)
-                    ?.bufferedReader()
-                    ?.use { it.readText() }
-            }.getOrNull()
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openInputStream(mapDoc.uri)
+                        ?.bufferedReader()
+                        ?.use { it.readText() }
+                }.getOrNull()
+            }
             if (text.isNullOrBlank()) {
                 _folderImport.value = FolderImportState.Message(
                     "sync_map.json could not be read. The folder permission may have expired — pick it again."

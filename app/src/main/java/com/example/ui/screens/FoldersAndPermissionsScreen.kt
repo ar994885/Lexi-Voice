@@ -101,6 +101,7 @@ fun FoldersAndPermissionsScreen(
     var showDirectPathDialog by remember { mutableStateOf(false) }
     var showNeedPermissionDialog by remember { mutableStateOf(false) }
     var pendingRemoveGroup by remember { mutableStateOf<CanonicalFolderGroup?>(null) }
+    var confirmRemoveAll by remember { mutableStateOf(false) }
     var customDirectPath by remember {
         mutableStateOf(Environment.getExternalStorageDirectory().absolutePath + "/Books")
     }
@@ -152,6 +153,11 @@ fun FoldersAndPermissionsScreen(
                     )
                 },
                 actions = {
+                    TextButton(
+                        onClick = { confirmRemoveAll = true },
+                        enabled = groups.isNotEmpty() && !scanProgress.isScanning,
+                        modifier = Modifier.testTag("book_folders_remove_all")
+                    ) { Text("Remove all") }
                     IconButton(
                         onClick = { viewModel.syncNow() },
                         modifier = Modifier.testTag("folders_refresh_all")
@@ -353,6 +359,27 @@ fun FoldersAndPermissionsScreen(
                 TextButton(onClick = { showNeedPermissionDialog = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    if (confirmRemoveAll) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAll = false },
+            title = { Text("Remove all book folders?") },
+            text = { Text("This clears only watched book folders. Audio folders, exclusions, all library entries, and progress stay unchanged. No files are deleted.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRemoveAll = false
+                        viewModel.removeAllBookWatchFolders()
+                    },
+                    enabled = !scanProgress.isScanning,
+                    modifier = Modifier.testTag("book_folders_remove_all_confirm")
+                ) { Text("Remove all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveAll = false }) { Text("Cancel") }
             }
         )
     }

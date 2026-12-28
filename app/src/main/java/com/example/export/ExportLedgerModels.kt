@@ -310,6 +310,10 @@ data class ExportRunLedger(
     val headline: String = "",
     val subheadline: String = ""
 ) {
+    /** An old failure is recoverable in this wizard only for its original selected root. */
+    fun matchesRecoveryDestination(selectedFolderUri: String): Boolean =
+        selectedFolderUri.isNotBlank() && outputTreeUri == selectedFolderUri
+
     val counts: ChapterCounts
         get() = ExportRunSummaryReducer.computeCounts(chapterResults)
 

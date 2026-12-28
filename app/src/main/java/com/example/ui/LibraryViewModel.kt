@@ -416,6 +416,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun removeAllBookWatchFolders() {
+        viewModelScope.launch {
+            _selectedFolderFilter.value = null
+            libraryRepo.removeAllBookWatchFolders()
+        }
+    }
+
     fun syncNow() {
         FolderSyncWorker.triggerImmediate(app)
         viewModelScope.launch {

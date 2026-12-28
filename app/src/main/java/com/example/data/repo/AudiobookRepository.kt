@@ -198,6 +198,18 @@ class AudiobookRepository(
         }
     }
 
+    /** Clear AUDIO_WATCH only; exclusions, export destinations, rows and grants stay intact. */
+    suspend fun removeAllAudioWatchFolders() = withContext(Dispatchers.IO) {
+        val dao = folderScopeDao ?: return@withContext
+        val scope = FolderScopeType.AUDIO_WATCH.name
+        for (target in dao.getScopesByTypeOnce(scope)) {
+            dao.deleteScope(scope, target.rawUriOrPath)
+            uriGrantDao?.removeGrant(
+                target.rawUriOrPath, GrantOwnerType.FOLDER_SCOPE.name, "$scope:${target.rawUriOrPath}"
+            )
+        }
+    }
+
     suspend fun refreshAudioWatchFolder(scope: FolderScopeEntity) = withContext(Dispatchers.IO) {
         val exclusionRules = getAudioExclusionRules()
         val discovered = HashSet<String>()
@@ -686,11 +698,31 @@ class AudiobookRepository(
         val map = SyncAlignmentSerializer.decodeBookSyncMap(mapText)
             ?: return@withContext FolderImportResult.Unreadable("sync_map.json could not be read")
 
+        if (map.chapters.isEmpty()) {
+            return@withContext FolderImportResult.Unreadable("sync_map.json lists no chapters")
+        }
+        // null means "ask the user", "" means "the user said no book", anything else is
+        // the book they picked — so a refusal is never mistaken for an unanswered question.
+        val link: Pair<String, Boolean>? = when {
+            chosenEpubKey == null -> resolveEpubForMap(map)
+                ?: return@withContext FolderImportResult.NeedsEpubChoice(
+                    mapTitle = map.bookTitle,
+                    mapEpubKey = map.sourceEpubKey,
+                    candidates = epubCandidatesFor(map)
+                )
+
+            chosenEpubKey.isBlank() -> null
+            else -> chosenEpubKey to chosenEpubIsDirect
+        }
+
+        // Enumerate the selected folder once, after the link decision. Old paths outside
+        // this folder are never trusted, even if they happen to remain readable.
+        val index = buildAudioFolderIndex(folderUri, isDirectPath)
         val resolution = FolderSyncMapImport.resolve(
             map = map,
             fallbackFolderUri = folderUri,
-            exists = { uri, direct -> audioFileExists(uri, direct) },
-            findByFileName = { name -> findAudioFileInFolder(folderUri, isDirectPath, name) }
+            exists = { uri, _ -> index.contains(uri) },
+            findByFileName = index::candidates
         )
         if (resolution.ambiguousNames.isNotEmpty()) {
             return@withContext FolderImportResult.AmbiguousAudio(resolution.ambiguousNames)
@@ -710,20 +742,6 @@ class AudiobookRepository(
             return@withContext FolderImportResult.Unreadable("sync_map.json lists no chapters")
         }
 
-        // null means "ask the user", "" means "the user said no book", anything else is
-        // the book they picked — so a refusal is never mistaken for an unanswered question.
-        val link: Pair<String, Boolean>? = when {
-            chosenEpubKey == null -> resolveEpubForMap(resolvedMap)
-                ?: return@withContext FolderImportResult.NeedsEpubChoice(
-                    mapTitle = resolvedMap.bookTitle,
-                    mapEpubKey = resolvedMap.sourceEpubKey,
-                    candidates = epubCandidatesFor(resolvedMap)
-                )
-
-            chosenEpubKey.isBlank() -> null
-            else -> chosenEpubKey to chosenEpubIsDirect
-        }
-
         val folderKey = "folder://${resolution.folderUri}"
         val canonicalFolder = CanonicalMediaIdentity.folderIdentityOf(resolution.folderUri)
         val foreignHint = resolvedMap.sourceEpubKey?.takeIf { it.isNotBlank() }
@@ -735,6 +753,11 @@ class AudiobookRepository(
         }
         val explicitChoiceMade = chosenEpubKey != null
 
+        val playlistFiles = FolderSyncMapImport.playlistFilesFor(flattened.chapterFiles)
+            ?: return@withContext FolderImportResult.Unreadable(
+                "This map returns to an audio file it already left (A → B → A). One playlist " +
+                    "entry per file cannot represent that order, so nothing was imported."
+            )
         // Decided here, not inherited: a replacement map with no sentence timings must leave
         // this audiobook with no timing file, or the reader keeps highlighting against
         // timings that belong to a map it no longer has.
@@ -747,11 +770,6 @@ class AudiobookRepository(
                 segments = flattened.segments
             )
         )
-        val playlistFiles = FolderSyncMapImport.playlistFilesFor(flattened.chapterFiles)
-            ?: return@withContext FolderImportResult.Unreadable(
-                "This map returns to an audio file it already left (A → B → A). One playlist " +
-                    "entry per file cannot represent that order, so nothing was imported."
-            )
         val existing = audiobookDao.getAudiobookByUri(folderKey)
             ?: canonicalFolder?.let {
                 audiobookDao.getFolderAudiobooksByCanonicalFolderKey(it)
@@ -953,60 +971,67 @@ class AudiobookRepository(
     private fun normalisedTitle(raw: String): String =
         raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
 
-    private fun audioFileExists(uri: String, isDirectPath: Boolean): Boolean = runCatching {
-        if (isDirectPath || uri.startsWith("/")) {
-            File(uri).isFile
-        } else {
-            DocumentFile.fromSingleUri(context, Uri.parse(uri))?.isFile == true
-        }
-    }.getOrDefault(false)
-
     /**
-     * Looks for one chapter's audio by name inside the imported folder.
-     *
-     * Depth-capped on purpose: this runs on a user-initiated import, not in a scan loop,
-     * and a whole-card walk would stall the import on a large library.
+     * Build a single bounded traversal index. Direct paths cannot escape the selected
+     * directory through symlinks; SAF entries are obtained only through the granted tree.
      */
-    private fun findAudioFileInFolder(
+    private fun buildAudioFolderIndex(
         folderUri: String,
-        isDirectPath: Boolean,
-        fileName: String
-    ): List<String> {
+        isDirectPath: Boolean
+    ): FolderSyncMapImport.AudioFolderIndex {
+        val entries = mutableListOf<Pair<String, String>>()
+        val visited = HashSet<String>()
+        val audioExtensions = setOf("mp3", "m4b", "m4a", "mp4", "aac", "wav", "flac",
+            "ogg", "oga", "opus", "mka", "wma", "amr", "aiff", "aif", "alac", "webm", "ac3")
+        fun audioName(name: String) = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in audioExtensions
         if (isDirectPath || folderUri.startsWith("/")) {
-            val root = File(folderUri)
-            if (!root.isDirectory) return emptyList()
-            return findFilesByName(root, fileName, 0)
-        }
-        val tree = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) }
-            .getOrNull() ?: return emptyList()
-        return findDocumentsByName(tree, fileName, 0)
-    }
-
-    private fun findFilesByName(dir: File, fileName: String, depth: Int): List<String> {
-        if (depth > MAX_AUDIO_SEARCH_DEPTH) return emptyList()
-        val children = dir.listFiles() ?: return emptyList()
-        val found = mutableListOf<String>()
-        children.filter { it.isFile && it.name.equals(fileName, ignoreCase = true) }
-            .forEach { found += it.absolutePath }
-        for (child in children) {
-            if (child.isDirectory && !child.name.startsWith(".")) {
-                found += findFilesByName(child, fileName, depth + 1)
+            val root = File(folderUri).canonicalFile
+            val prefix = root.path.trimEnd(File.separatorChar) + File.separator
+            fun visit(dir: File, depth: Int) {
+                if (depth > MAX_AUDIO_SEARCH_DEPTH || !visited.add(dir.canonicalPath)) return
+                for (child in (dir.listFiles() ?: error("Unable to list files in the selected audio folder."))) {
+                    val canonical = child.canonicalFile
+                    if (!canonical.path.startsWith(prefix)) continue
+                    if (child.isFile && audioName(child.name)) entries += child.name to child.absolutePath
+                    else if (child.isDirectory && !child.name.startsWith(".")) visit(canonical, depth + 1)
+                }
+            }
+            check(root.isDirectory) { "Selected audio folder is unavailable." }
+            visit(root, 0)
+        } else {
+            val treeUri = Uri.parse(folderUri)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            )
+            val queue = ArrayDeque<Pair<String, Int>>()
+            queue.add(DocumentsContract.getTreeDocumentId(treeUri) to 0)
+            while (queue.isNotEmpty()) {
+                val (id, depth) = queue.removeFirst()
+                if (depth > MAX_AUDIO_SEARCH_DEPTH || !visited.add(id)) continue
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, id)
+                val cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
+                    ?: error("Unable to list files in the selected audio folder.")
+                cursor.use { c ->
+                    val idColumn = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameColumn = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeColumn = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (c.moveToNext()) {
+                        val childId = c.getString(idColumn) ?: error("Audio folder returned an unreadable document.")
+                        val name = c.getString(nameColumn) ?: error("Audio folder returned an unnamed document.")
+                        val mime = c.getString(mimeColumn) ?: error("Audio folder returned an unknown document type.")
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            queue.add(childId to depth + 1)
+                        } else if (mime.startsWith("audio/", ignoreCase = true) || audioName(name)) {
+                            val document = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                            entries += name to document.toString()
+                        }
+                    }
+                }
             }
         }
-        return found
-    }
-
-    private fun findDocumentsByName(dir: DocumentFile, fileName: String, depth: Int): List<String> {
-        if (depth > MAX_AUDIO_SEARCH_DEPTH) return emptyList()
-        val found = mutableListOf<String>()
-        runCatching { dir.findFile(fileName) }.getOrNull()?.takeIf { it.isFile }
-            ?.let { found += it.uri.toString() }
-        for (child in runCatching { dir.listFiles() }.getOrDefault(emptyArray())) {
-            if (child.isDirectory) {
-                found += findDocumentsByName(child, fileName, depth + 1)
-            }
-        }
-        return found
+        return FolderSyncMapImport.AudioFolderIndex(entries)
     }
 
     /**

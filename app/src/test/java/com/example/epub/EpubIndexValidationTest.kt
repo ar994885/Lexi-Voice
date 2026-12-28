@@ -201,4 +201,40 @@ class EpubIndexValidationTest {
             assertEquals("Plus Book", (indexed as EpubParser.EpubIndexResult.Valid).metadata.title)
         }
     }
+    @Test
+    fun unclosedPackageOrEmptyPackageNeverIndexesEvenWithHtml() {
+        for (opf in listOf("<package>", "<package/>", "<package><metadata><title>Incomplete</title></metadata></package>")) {
+            val file = makeZip(mapOf(
+                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""",
+                "content.opf" to opf,
+                "ch1.xhtml" to "<html><body>Fallback text is not proof of a valid package</body></html>"
+            ))
+            ZipFile(file).use { zip ->
+                assertTrue(EpubParser.indexZipForLibrary(zip, "invalid.epub") is EpubParser.EpubIndexResult.Invalid)
+            }
+        }
+    }
+
+    @Test
+    fun repairablePublisherMetadataIsReadWithoutMutatingArchive() {
+        val file = makeZip(mapOf(
+            "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""",
+            "content.opf" to """<package><metadata><title>Books &amp; Tales &mdash; 1</title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""",
+            "ch1.xhtml" to "<html><body>Chapter one</body></html>"
+        ))
+        val before = file.readBytes()
+        ZipFile(file).use { zip ->
+            val result = EpubParser.indexZipForLibrary(zip, "repairable.epub")
+            assertTrue(result is EpubParser.EpubIndexResult.Valid)
+            assertEquals("Books & Tales — 1", (result as EpubParser.EpubIndexResult.Valid).metadata.title)
+        }
+        assertTrue(before.contentEquals(file.readBytes()))
+        assertEquals(
+            """<title>A &amp; B &#160; &amp; <![CDATA[C & D]]><!-- x & y --></title>""",
+            EpubParser.repairPackageXmlText("""<title>A & B &nbsp; &amp; <![CDATA[C & D]]><!-- x & y --></title>""")
+        )
+        val declared = """<!DOCTYPE package SYSTEM "file:///not-read"><package>&unknown;</package>"""
+        assertEquals(declared, EpubParser.repairPackageXmlText(declared))
+    }
+
 }

@@ -219,4 +219,45 @@ class IndependentFolderScopesTest {
         assertEquals(1, libRepo.allVisibleBooks.first().size)
         assertEquals("Keep EPUB", libRepo.allVisibleBooks.first().single().title)
     }
+    @Test
+    fun bulkRemovalClearsOnlyWatchMembershipAndKeepsExistingBooksAudioAndExclusions() = runTest {
+        val db = openDb()
+        val lib = createLibraryRepo(db)
+        val audio = createAudioRepo(db, lib)
+        val roots = listOf("SharedMedia", "OtherMedia").map {
+            "content://com.android.externalstorage.documents/tree/primary%3A$it"
+        }
+        for (root in roots) {
+            lib.addSafFolderAndScan(Uri.parse(root))
+            audio.addAudioWatchFolder(root, "Shared", false, scanAfter = false)
+            audio.addAudioExclusion(root, "Excluded", false, ExclusionExistingRowsAction.KEEP_VISIBLE)
+        }
+        val root = roots.first()
+        val book = BookEntity(
+            fileKey = "$root/keep.epub", folderKey = root, isDirectPath = false,
+            title = "Keep this EPUB", author = "A", provenance = MediaProvenance.AUTO_SCAN.name
+        )
+        db.bookDao().upsertBook(book)
+        val audiobook = AudiobookEntity(
+            title = "Keep audio", author = "A", fileUri = "$root/keep.mp3", isDirectPath = false,
+            durationMs = 60_000L, lastPositionMs = 17_000L, provenance = MediaProvenance.MANUAL_FILE.name
+        )
+        db.audiobookDao().upsertAudiobook(audiobook)
+        val oldBooks = db.bookDao().getAllBooksOnce()
+        val oldAudio = db.audiobookDao().getAllAudiobooksOnce()
+        lib.removeAllBookWatchFolders()
+        assertTrue(db.folderDao().getAllFolders().isEmpty())
+        assertTrue(db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.EPUB_WATCH.name).isEmpty())
+        assertEquals(2, db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.AUDIO_WATCH.name).size)
+        assertEquals(2, db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.AUDIO_EXCLUDED.name).size)
+        audio.removeAllAudioWatchFolders()
+        assertTrue(db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.AUDIO_WATCH.name).isEmpty())
+        assertEquals(2, db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.AUDIO_EXCLUDED.name).size)
+        assertEquals(oldBooks, db.bookDao().getAllBooksOnce())
+        assertEquals(oldAudio, db.audiobookDao().getAllAudiobooksOnce())
+        for (uri in roots) {
+            assertEquals(setOf("AUDIO_EXCLUDED:$uri"), db.uriGrantDao().getOwnersForUri(uri).map { it.ownerId }.toSet())
+        }
+    }
+
 }

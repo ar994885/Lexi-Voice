@@ -1178,6 +1178,10 @@ class ExportIntegrityAndRetryTest {
             ChapterExportStatus.NOT_ATTEMPTED, byIndex[1]?.status)
         assertEquals(ChapterExportStatus.NOT_ATTEMPTED, byIndex[2]?.status)
         assertTrue(reconciled.headline.contains("interrupted"))
+        assertTrue(reconciled.matchesRecoveryDestination("content://tree/exports"))
+        assertFalse(reconciled.matchesRecoveryDestination("content://tree/different"))
+        assertFalse(reconciled.matchesRecoveryDestination(""))
+
 
         // Bounded retention test: store retains at most MAX_PERSISTED_RUNS (10)
         for (i in 1..15) {

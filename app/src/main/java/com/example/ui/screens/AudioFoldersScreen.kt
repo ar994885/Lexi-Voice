@@ -126,6 +126,7 @@ fun AudioFoldersScreen(
     var showDirectExcludeDialog by remember { mutableStateOf(false) }
     var showNeedPermissionDialog by remember { mutableStateOf(false) }
     var pendingRemoveGroup by remember { mutableStateOf<CanonicalFolderGroup?>(null) }
+    var confirmRemoveAll by remember { mutableStateOf(false) }
     var pendingExclusion by remember { mutableStateOf<PendingAudioExclusion?>(null) }
     var customDirectPath by remember {
         mutableStateOf(Environment.getExternalStorageDirectory().absolutePath + "/Audiobooks")
@@ -219,6 +220,11 @@ fun AudioFoldersScreen(
                     )
                 },
                 actions = {
+                    TextButton(
+                        onClick = { confirmRemoveAll = true },
+                        enabled = watchGroups.isNotEmpty() && !isScanning,
+                        modifier = Modifier.testTag("audio_folders_remove_all")
+                    ) { Text("Remove all") }
                     IconButton(
                         onClick = { viewModel.scanFoldersForM4b() },
                         modifier = Modifier.testTag("audio_folders_refresh_all")
@@ -492,6 +498,27 @@ fun AudioFoldersScreen(
                 TextButton(onClick = { showNeedPermissionDialog = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    if (confirmRemoveAll) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveAll = false },
+            title = { Text("Remove all audio folders?") },
+            text = { Text("This clears only watched audio folders. Excluded folders, saved export folders, Book folders, all library entries, and progress stay unchanged. No files are deleted.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRemoveAll = false
+                        viewModel.removeAllAudioWatchFolders()
+                    },
+                    enabled = !isScanning,
+                    modifier = Modifier.testTag("audio_folders_remove_all_confirm")
+                ) { Text("Remove all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveAll = false }) { Text("Cancel") }
             }
         )
     }

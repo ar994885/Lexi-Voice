@@ -214,8 +214,10 @@ object EpubParser {
                 "EPUB package document could not be parsed: ${e.message ?: e.javaClass.simpleName}"
             )
         }
-        if (opf.spineEntries.isEmpty() && !hasReadableDoc) {
-            return EpubIndexResult.Invalid("EPUB contains no readable chapters.")
+        if (opf.spineEntries.none { (_, path) ->
+                getZipEntryIgnoreCase(zip, path)?.isDirectory == false
+            }) {
+            return EpubIndexResult.Invalid("EPUB package contains no readable manifest/spine documents.")
         }
 
         val coverPath = opf.coverHref?.let { href ->
@@ -276,7 +278,10 @@ object EpubParser {
                 val opf = zip.getInputStream(opfEntry).use { parseOpf(it, opfPath) }
 
                 val tocMap = buildTocTitleMap(zip, opf)
-                val spineEntries = opf.spineEntries.ifEmpty { fallbackSpineFromZip(zip) }
+                val spineEntries = opf.spineEntries
+                if (spineEntries.none { (_, path) -> getZipEntryIgnoreCase(zip, path)?.isDirectory == false }) {
+                    return EpubBookStructure(fallbackTitle, "Unknown Author", "", null, emptyList())
+                }
                 // The first document the table of contents calls a chapter. Everything before it is
                 // front matter (cover, information, synopsis); everything after it that the contents
                 // do not list is a continuation of the chapter before it, because converters split
@@ -2796,38 +2801,43 @@ document.addEventListener('selectionchange', function() {
             val rootfiles = mutableListOf<String>()
             try {
                 zip.getInputStream(containerEntry).use { stream ->
-                    val parser = Xml.newPullParser()
-                    parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                    parser.setInput(stream, "UTF-8")
-                    var depth = 0
-                    var rootCount = 0
-                    var rootName = ""
-                    var event = parser.eventType
-                    while (event != XmlPullParser.END_DOCUMENT) {
-                        when (event) {
-                            XmlPullParser.START_TAG -> {
-                                val local = parser.name.substringAfter(':').lowercase(Locale.ROOT)
-                                if (depth == 0) {
-                                    rootCount++
-                                    rootName = local
-                                }
-                                depth++
-                                if (local == "rootfile") {
-                                    val fullPath = parser.getAttributeValue(null, "full-path")
-                                    if (!fullPath.isNullOrBlank()) {
-                                        rootfiles += decodeHref(fullPath.trim())
+                    parsePackageXml(stream) { bytes ->
+                        val parsedRootfiles = mutableListOf<String>()
+                        val parser = Xml.newPullParser()
+                        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                        runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
+                        parser.setInput(bytes.inputStream(), "UTF-8")
+                        var depth = 0
+                        var rootCount = 0
+                        var rootName = ""
+                        var event = parser.eventType
+                        while (event != XmlPullParser.END_DOCUMENT) {
+                            when (event) {
+                                XmlPullParser.START_TAG -> {
+                                    val local = parser.name.substringAfter(':').lowercase(Locale.ROOT)
+                                    if (depth == 0) {
+                                        rootCount++
+                                        rootName = local
+                                    }
+                                    depth++
+                                    if (local == "rootfile") {
+                                        val fullPath = parser.getAttributeValue(null, "full-path")
+                                        if (!fullPath.isNullOrBlank()) {
+                                            parsedRootfiles += decodeHref(fullPath.trim())
+                                        }
                                     }
                                 }
+                                XmlPullParser.END_TAG -> {
+                                    depth--
+                                }
                             }
-                            XmlPullParser.END_TAG -> {
-                                depth--
-                            }
+                            event = parser.next()
                         }
-                        event = parser.next()
-                    }
-                    if (rootCount != 1 || rootName != "container") {
-                        return PackageInspection.Invalid("META-INF/container.xml does not have a valid container root element.")
-                    }
+                        check(rootCount == 1 && rootName == "container" && depth == 0) {
+                            "META-INF/container.xml does not have a valid closed container root element."
+                        }
+                        parsedRootfiles
+                    }.also { rootfiles.addAll(it) }
                 }
             } catch (e: Exception) {
                 return PackageInspection.Invalid(
@@ -2854,10 +2864,64 @@ document.addEventListener('selectionchange', function() {
     private fun findOpfPath(zip: ZipFile): String? =
         (inspectPackageContainer(zip) as? PackageInspection.Found)?.opfPath
 
-    private fun parseOpf(stream: InputStream, opfPath: String): OpfInfo {
+    private fun parseOpf(stream: InputStream, opfPath: String): OpfInfo =
+        parsePackageXml(stream) { bytes -> parseOpfOnce(bytes.inputStream(), opfPath) }
+
+    /**
+     * Narrow in-memory XML recovery for common publisher metadata mistakes.
+     * Never repair element structure, guess a spine, resolve external entities, or rewrite a ZIP.
+     */
+    private fun <T> parsePackageXml(stream: InputStream, parse: (ByteArray) -> T): T {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            check(output.size().toLong() + count <= 16L * 1024 * 1024) {
+                "EPUB package metadata exceeds the 16 MiB parsing limit."
+            }
+            output.write(buffer, 0, count)
+        }
+        val bytes = output.toByteArray()
+        return try {
+            parse(bytes)
+        } catch (first: Exception) {
+            val original = bytes.toString(Charsets.UTF_8)
+            val repaired = repairPackageXmlText(original)
+            if (repaired == original) throw first
+            try {
+                parse(repaired.toByteArray(Charsets.UTF_8))
+            } catch (_: Exception) {
+                throw first
+            }
+        }
+    }
+
+    internal fun repairPackageXmlText(xml: String): String {
+        // Leave declarations (and possible custom entity semantics) alone. Normal well-formed
+        // DOCTYPE documents already take the first parse path.
+        if (xml.contains("<!DOCTYPE", ignoreCase = true)) return xml
+        val named = mapOf(
+            "nbsp" to "160", "ndash" to "8211", "mdash" to "8212",
+            "lsquo" to "8216", "rsquo" to "8217", "ldquo" to "8220", "rdquo" to "8221",
+            "hellip" to "8230", "copy" to "169", "reg" to "174", "trade" to "8482"
+        )
+        val pattern = Regex("""(?s)<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|&(?:[A-Za-z][A-Za-z0-9._:-]*;|#[0-9]+;|#x[0-9a-fA-F]+;)?""")
+        return pattern.replace(xml.removePrefix("\uFEFF")) { token ->
+            val value = token.value
+            if (value == "&") "&amp;"
+            else if (value.startsWith("&")) {
+                val numeric = named[value.drop(1).dropLast(1)]
+                if (numeric != null) "&#$numeric;" else value
+            } else value
+        }
+    }
+
+    private fun parseOpfOnce(stream: InputStream, opfPath: String): OpfInfo {
         val opfDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
         val parser = Xml.newPullParser()
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
         parser.setInput(stream, "UTF-8")
 
         data class TitleCandidate(val id: String, val text: String)
@@ -2886,19 +2950,19 @@ document.addEventListener('selectionchange', function() {
                     when (tag) {
                         "title" -> {
                             val id = parser.getAttributeValue(null, "id").orEmpty().trim()
-                            val value = readTextSafe(parser)
+                            val value = readTextSafe(parser, requireClosed = true)
                             depth-- // readTextSafe consumes matching END_TAG
                             if (value.isNotBlank()) {
                                 titleCandidates += TitleCandidate(id, value)
                             }
                         }
                         "creator" -> {
-                            val value = readTextSafe(parser)
+                            val value = readTextSafe(parser, requireClosed = true)
                             depth--
                             if (author.isBlank()) author = value
                         }
                         "language" -> {
-                            val value = readTextSafe(parser)
+                            val value = readTextSafe(parser, requireClosed = true)
                             depth--
                             if (language.isBlank()) language = value
                         }
@@ -2914,7 +2978,7 @@ document.addEventListener('selectionchange', function() {
                                 .orEmpty()
                             val prop = parser.getAttributeValue(null, "property")?.trim().orEmpty()
                             if (refines.isNotBlank() && prop.equals("title-type", ignoreCase = true)) {
-                                val metaText = readTextSafe(parser).lowercase(Locale.ROOT)
+                                val metaText = readTextSafe(parser, requireClosed = true).lowercase(Locale.ROOT)
                                 depth--
                                 if (metaText.isNotBlank()) {
                                     titleTypes[refines] = metaText
@@ -2948,8 +3012,8 @@ document.addEventListener('selectionchange', function() {
             }
             event = parser.next()
         }
-        check(rootCount == 1 && rootTag == "package") {
-            "EPUB package document has an invalid root element."
+        check(rootCount == 1 && rootTag == "package" && depth == 0) {
+            "EPUB package document has an invalid or unclosed root element."
         }
 
         val title = titleCandidates.firstOrNull { cand ->
@@ -3293,7 +3357,7 @@ document.addEventListener('selectionchange', function() {
         return CanonicalMediaIdentity.percentDecode(raw)
     }
 
-    private fun readTextSafe(parser: XmlPullParser): String {
+    private fun readTextSafe(parser: XmlPullParser, requireClosed: Boolean = false): String {
         val sb = StringBuilder()
         var depth = 1
         while (depth > 0) {
@@ -3304,6 +3368,7 @@ document.addEventListener('selectionchange', function() {
                 XmlPullParser.END_DOCUMENT -> break
             }
         }
+        check(!requireClosed || depth == 0) { "Unclosed EPUB metadata element." }
         return sb.toString().trim()
     }
 
