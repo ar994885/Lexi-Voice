@@ -1,0 +1,6 @@
+Title: Turning a page
+Author: planish (PDSounds record 304), 5 July 2007
+Source and public-domain dedication: https://commons.wikimedia.org/wiki/File:Turning_a_page.ogg
+Original recording: https://upload.wikimedia.org/wikipedia/commons/6/6b/Turning_a_page.ogg
+The author dedicated the recording to the public domain, granting use for any purpose.
+LexiVoice adaptation: trimmed the single turn, shortened the recording, filtered and gently limited the peak, tapered the edges, then converted to 24 kHz mono signed 16-bit little-endian PCM. No external asset or network is used during playback.

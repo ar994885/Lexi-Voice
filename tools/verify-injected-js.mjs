@@ -270,6 +270,25 @@ function checkPagedTurnLifecycle(engine) {
   }
 
   {
+    const f = fixture(), columns = [1];
+    f.addSentence(42, columns);
+    f.api.goToPage(1, false);
+    // Simulate the same sentence moving a column as toolbar geometry changes.
+    columns[0] = 2;
+    f.doc.documentElement.clientHeight = 620;
+    f.api.recalc();
+    const shrunk = f.api.getState().page;
+    columns[0] = 1;
+    f.doc.documentElement.clientHeight = 800;
+    f.api.recalc();
+    const grown = f.api.getState().page;
+    f.api.goToPage(3, false);
+    if (shrunk === 2 && grown === 1 && f.api.getState().page === 3)
+      pass('viewport height change retains committed visible fragment and explicit turn still wins');
+    else fail('viewport resize lost visible fragment');
+  }
+
+  {
     const f=fixture();
     const config={marginPx:20,marginLeftPx:12,marginRightPx:36,marginTopPx:20,marginBottomPx:40,wideSpread:true};
     const narrow=f.api.layoutGeometry(390,700,config);
@@ -919,7 +938,7 @@ function checkPagedTtsFollow() {
       reader.includes('TtsPlaybackService.ACTION_TOGGLE_PLAY_PAUSE') &&
       reader.includes('val visible = pagedVisibleSentence.takeIf') &&
       reader.includes('val startIdx = visible ?: savedStart') &&
-      reader.includes('onUserPageNavigation = { followEnabled = false }') &&
+      reader.includes('onUserPageNavigation = { if (isTargetMode) followEnabled = false }') &&
       paged.includes('window.LexiPaged.setSpeechFollow($followSpeech)') &&
       paged.includes('lexiHighlightSentence($activeSentenceIndex, $navigate, $jumpToHighlightedSentence)') &&
       paged.includes('latestOnVisibleSentenceChanged(state.visibleSentence)'))
@@ -970,12 +989,24 @@ function checkReaderExitViewport() {
       utility.includes('freeze();exit()'))
     pass('restore freezes and awaits previous viewport writes before merging');
   else fail('restore freezes and awaits previous viewport writes before merging');
-  if (reader.includes('onProgressRatioChanged = { ratio ->\n                                    if (!viewportFrozen)') &&
-      reader.includes('onScrollChanged = { y ->\n                                    if (!viewportFrozen)') &&
-      reader.includes('if (!viewportFrozen) chapterProgressRatio = fraction') &&
-      (reader.match(/onPageStateChanged = \{ cur, tot ->\s+if \(!viewportFrozen\)/g) || []).length === 2)
+  if (/onProgressRatioChanged = \{ ratio ->\s+if \(isTargetMode && !viewportFrozen\)/.test(reader) &&
+      /onScrollChanged = \{ y ->\s+if \(isTargetMode && !viewportFrozen\)/.test(reader) &&
+      reader.includes('if (isTargetMode && !viewportFrozen) chapterProgressRatio = fraction') &&
+      (reader.match(/onPageStateChanged = \{ cur, tot ->\s+if \(isTargetMode && !viewportFrozen\)/g) || []).length === 2)
     pass('late exit-time page and scroll reports cannot update the saved viewport');
   else fail('late exit-time page and scroll reports cannot update the saved viewport');
+  const paged = read('app/src/main/java/com/example/ui/components/PagedReader.kt');
+  const flow = read('app/src/main/java/com/example/ui/components/EpubWebView.kt');
+  if (reader.includes('for (renderMode in renderModes) key(renderMode)') &&
+      reader.includes('presentedReaderMode?.takeIf { it != readerSettings.readingMode }') &&
+      reader.includes('if (modeHandoffPending)') &&
+      reader.indexOf('In-layout bottom chrome') < reader.indexOf('Quiet 24.dp Running Footer') &&
+      paged.includes('latestOnDocumentPresented()') &&
+      flow.includes('latestOnDocumentPresented()') &&
+      flow.includes('+ "\\n" + fractionScript, canPresent'))
+    pass('same-chapter mode handoff retains outgoing surface until incoming visual state; bottom chrome precedes footer');
+  else fail('mode handoff or bottom chrome regression');
+
 }
 
 function checkReaderViewportResume() {

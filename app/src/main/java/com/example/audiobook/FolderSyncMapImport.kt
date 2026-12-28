@@ -26,9 +26,25 @@ object FolderSyncMapImport {
     internal class AudioFolderIndex(entries: List<Pair<String, String>>) {
         private val byName = entries.groupBy { it.first.lowercase(java.util.Locale.ROOT) }
             .mapValues { (_, matches) -> matches.map { it.second }.distinct() }
-        private val uris = entries.mapTo(HashSet()) { it.second }
+        private val entriesByUri = entries.groupBy { it.second }
+        private val uris = entriesByUri.keys
 
         fun contains(uri: String): Boolean = uri in uris
+        fun matchesName(uri: String, name: String): Boolean = name.isBlank() ||
+            entriesByUri[uri].orEmpty().any { it.first.equals(name, ignoreCase = true) }
+
+        /** Count distinct audio files, not map chapters (one M4B can span many). */
+        fun coverageProblem(chapters: List<SyncMapChapterEntry>): String? {
+            val mapped = chapters.mapTo(HashSet()) { it.fileUri }
+            val unmapped = (uris - mapped).map { uri -> entriesByUri.getValue(uri).first().first }
+            if (unmapped.isEmpty()) return null
+            val examples = unmapped.sorted().take(5).joinToString(", ")
+            return "The sync map covers ${mapped.size} of ${uris.size} audio files in the selected folder. " +
+                "${unmapped.size} audio file(s) have no map entry: $examples" +
+                (if (unmapped.size > 5) ", …" else "") +
+                ". Nothing was imported. Choose the folder containing only the mapped audio, " +
+                "correct the map, or scan the audio without the map."
+        }
         fun candidates(fileName: String): List<String> =
             byName[fileName.lowercase(java.util.Locale.ROOT)].orEmpty()
     }
@@ -68,7 +84,8 @@ object FolderSyncMapImport {
         map: BookSyncMap,
         fallbackFolderUri: String,
         exists: (uri: String, isDirectPath: Boolean) -> Boolean,
-        findByFileName: (fileName: String) -> List<String>
+        findByFileName: (fileName: String) -> List<String>,
+        matchesExistingName: (uri: String, fileName: String) -> Boolean = { _, _ -> true }
     ): Resolution {
         var repaired = 0
         val missing = mutableListOf<String>()
@@ -76,7 +93,7 @@ object FolderSyncMapImport {
 
         val chapters = map.chapters.sortedBy { it.chapterIndex }.map { chapter ->
             val uri = chapter.fileUri
-            if (uri.isNotBlank() && exists(uri, chapter.isDirectPath)) {
+            if (uri.isNotBlank() && exists(uri, chapter.isDirectPath) && matchesExistingName(uri, chapter.fileName)) {
                 return@map chapter.withDirectPathMatchingUri()
             }
             val name = chapter.fileName
@@ -111,6 +128,51 @@ object FolderSyncMapImport {
             ambiguousNames = ambiguous.distinct(),
             folderUri = commonParentOf(parents) ?: fallbackFolderUri
         )
+    }
+
+    /** Validate map-supplied timing before timeline calculation or publication. */
+    fun timingProblem(map: BookSyncMap): String? {
+        if (map.chapterOffset < 0 || map.sentenceOffset < 0) return "Negative map offset."
+        var totalMs = 0L
+        for (chapter in map.chapters) {
+            chapterTimingProblem(chapter, map.chapterOffset, map.sentenceOffset)?.let { return it }
+            // flattenToTimeline's end calculations must not wrap Long, including legacy
+            // minimum sentence duration handling near the end of an entry.
+            if (chapter.durationMs > Long.MAX_VALUE - 100L - totalMs) return "Audio duration overflows the timeline."
+            totalMs += chapter.durationMs
+        }
+        return null
+    }
+
+    /** For scans, retain independent valid entries while treating bad timing as unmapped.
+     * The caller must never rewrite the user's malformed map with this filtered copy.
+     */
+    internal fun usableTimingsForScan(map: BookSyncMap): BookSyncMap? {
+        if (map.chapterOffset < 0 || map.sentenceOffset < 0) return null
+        val usable = map.copy(chapters = map.chapters.filter {
+            chapterTimingProblem(it, map.chapterOffset, map.sentenceOffset) == null
+        })
+        return usable.takeIf { it.chapters.isNotEmpty() && timingProblem(it) == null }
+    }
+
+    internal fun chapterTimingProblem(
+        chapter: SyncMapChapterEntry,
+        chapterOffset: Int,
+        sentenceOffset: Int
+    ): String? {
+        val label = chapter.fileName.ifBlank { chapter.title }
+        if (chapter.durationMs <= 0L) return "Invalid audio duration for $label (${chapter.durationMs} ms)."
+        if (chapter.chapterIndex < 0 || chapter.chapterIndex.toLong() + chapterOffset > Int.MAX_VALUE) {
+            return "Invalid chapter index for $label."
+        }
+        for (sentence in chapter.sentences) {
+            val shift = if (chapter.chapterIndex == 0) sentenceOffset else 0
+            if (sentence.sentenceIndex < 0 || sentence.sentenceIndex.toLong() + shift > Int.MAX_VALUE ||
+                sentence.offsetMs < 0L || sentence.endOffsetMs <= sentence.offsetMs ||
+                sentence.offsetMs >= chapter.durationMs || sentence.endOffsetMs > chapter.durationMs
+            ) return "Invalid sentence timing for $label."
+        }
+        return null
     }
 
     /**

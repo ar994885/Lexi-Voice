@@ -90,6 +90,24 @@ class EpubOpenWithManifestTest {
     }
 
     @Test
+    fun matchesSupportedDocumentTypesWithOpaqueUris() {
+        listOf("text/plain", "application/x-fictionbook+xml", "application/x-mobipocket-ebook").forEach { type ->
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse("content://com.example.provider/document/12345"), type)
+                addCategory(Intent.CATEGORY_DEFAULT)
+            }
+            assertTrue("Expected open-with for $type", resolvesMainActivity(intent))
+        }
+        listOf("txt", "fb2", "mobi").forEach { extension ->
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse("content://com.example.provider/doc/book.$extension"), "application/octet-stream")
+                addCategory(Intent.CATEGORY_DEFAULT)
+            }
+            assertTrue("Expected extension fallback for $extension", resolvesMainActivity(intent))
+        }
+    }
+
+    @Test
     fun doesNotMatchAudioZipOrGenericOctetStream() {
         val mp3Intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(

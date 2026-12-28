@@ -740,14 +740,14 @@ fun LibraryScreen(
                 )
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.library_add_import)) },
-                    supportingContent = { Text("A single EPUB file from anywhere on this device.") },
+                    supportingContent = { Text("EPUB or text conversion from UTF-8/UTF-16 TXT and FB2, or classic DRM-free MOBI. Converted books retain text and basic formatting, not illustrations or complex styling.") },
                     leadingContent = {
                         Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
                     },
                     modifier = Modifier
                         .clickable {
                             showAddMenu = false
-                            singleEpubLauncher.launch(arrayOf("application/epub+zip", "*/*"))
+                            singleEpubLauncher.launch(arrayOf("*/*"))
                         }
                         .testTag("library_add_open_epub")
                 )

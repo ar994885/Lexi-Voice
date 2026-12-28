@@ -757,7 +757,8 @@ fun EpubWebView(
      */
     wordPaint: com.example.tts.WordPaintFrame? = null,
     onScreenfulsChanged: ((Int,Int) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDocumentPresented: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
@@ -786,6 +787,8 @@ fun EpubWebView(
     val latestScreenfuls by rememberUpdatedState(onScreenfulsChanged)
     val latestOnScroll by rememberUpdatedState(onScrollChanged)
     val latestOnScrollFraction by rememberUpdatedState(onScrollFractionChanged)
+    val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
+    val latestFractionTrigger by rememberUpdatedState(scrollFractionTrigger)
     val latestOnTextSelected by rememberUpdatedState(onTextSelectedWithSentence)
     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
@@ -1355,13 +1358,22 @@ val initPage = latestInitialPage
 val initAnchor = latestInitialAnchor
 val activeIdx = latestActiveSentence
 val restoreY = if (!initialScrollApplied.get()) latestInitialScrollY else 0
-surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, activeIdx, restoreY, isPagedNow), canPresent = { isRequested(wv) && wv.chapterLoadToken == token }) {
+// If a mode-switch fraction is queued, restore it before the visual-state
+// handshake, rather than paint the old Flow offset and move on the next frame.
+val initialFraction = latestFractionTrigger?.takeUnless { it.second == lastHandledFractionTs }
+val fractionScript = initialFraction?.let {
+    val fraction = it.first.coerceIn(0f, 1f)
+    "window.scrollTo({top:Math.max(0,document.documentElement.scrollHeight-window.innerHeight)*$fraction,behavior:'instant'});"
+}.orEmpty()
+surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, activeIdx, restoreY, isPagedNow) + "\n" + fractionScript, canPresent = { isRequested(wv) && wv.chapterLoadToken == token }) {
     if (!isRequested(wv) || wv.chapterLoadToken != token) return@present
     consecutiveRendererFailures = 0
     initialScrollApplied.set(true)
     wv.initializedChapterToken = token
     // Publishing the loaded key only now keeps queued effects away from the outgoing document.
     pageLoadedKey = lastLoadedKey
+    initialFraction?.let { lastHandledFractionTs = it.second }
+    latestOnDocumentPresented()
     // The real restored position becomes authoritative. Loading-time scroll events were suppressed.
     latestOnScroll(wv.scrollY)
     latestOnScrollFraction(wv.currentScrollFraction())

@@ -7,53 +7,31 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 class PageTurnSoundPlayerTest {
-    @Test fun generatesExpectedPaperRustleDurationAndGentleEnvelope() {
-        val pcm = generatePageTurnNoisePcm()
-        assertEquals((24_000 * 190) / 1000, pcm.size)
+    private fun actualAsset(): java.io.File = sequenceOf(
+        java.io.File("src/main/assets/$PAGE_TURN_ASSET"),
+        java.io.File("app/src/main/assets/$PAGE_TURN_ASSET")
+    ).first { it.isFile }
+
+    @Test fun bundledRecordingIsAudibleBoundedAndTapered() {
+        val pcm = actualAsset().inputStream().use(::readPageTurnPcm)
+        val duration = pcm.size.toDouble() / PAGE_TURN_SAMPLE_RATE
+        assertTrue(duration in 0.5..0.9)
         assertEquals(0.toShort(), pcm.first())
         assertEquals(0.toShort(), pcm.last())
-
         val peak = pcm.maxOf { abs(it.toInt()) }
-        val maxAllowedPeak = (0.40 * Short.MAX_VALUE).toInt()
-        val rms = sqrt(pcm.sumOf { it.toDouble() * it.toDouble() } / pcm.size)
-        val minExpectedRms = 0.07 * Short.MAX_VALUE
-        val maxExpectedRms = 0.11 * Short.MAX_VALUE
-
-        assertTrue("Expected audible paper-rustle peak, got peak=$peak", peak >= 5_500)
-        assertTrue("Expected gentle bounded peak (<= $maxAllowedPeak), got peak=$peak", peak <= maxAllowedPeak)
-        assertTrue(
-            "Expected gentle paper-rustle RMS in $minExpectedRms..$maxExpectedRms, got rms=$rms",
-            rms in minExpectedRms..maxExpectedRms
-        )
-
-        // Edges should taper smoothly without a sharp click transient
-        assertTrue("Expected soft attack sample[1]=${pcm[1]}", abs(pcm[1].toInt()) < 300)
-        assertTrue("Expected soft release sample[n-2]=${pcm[pcm.size - 2]}", abs(pcm[pcm.size - 2].toInt()) < 300)
-
-        // Mid-brush energy should comfortably exceed the tail energy
-        val midStart = (pcm.size * 0.20).toInt()
-        val midEnd = (pcm.size * 0.60).toInt()
-        val tailStart = (pcm.size * 0.85).toInt()
-        val midRms = sqrt((midStart until midEnd).sumOf { idx ->
-            val v = pcm[idx].toDouble()
-            v * v
-        } / (midEnd - midStart))
-        val tailRms = sqrt((tailStart until pcm.size).sumOf { idx ->
-            val v = pcm[idx].toDouble()
-            v * v
-        } / (pcm.size - tailStart))
-        assertTrue("Expected mid-page brush ($midRms) to exceed tail settle ($tailRms)", midRms > tailRms * 2.0)
+        val rms = sqrt(pcm.sumOf { it.toDouble() * it.toDouble() } / pcm.size) / Short.MAX_VALUE
+        assertTrue(peak in 5000..8500)
+        assertTrue(rms in 0.035..0.070)
+        assertTrue(abs(pcm[1].toInt()) < 300)
+        assertTrue(abs(pcm[pcm.size - 2].toInt()) < 300)
     }
 
-    @Test fun outputIsDeterministicAndClampsExtremeArguments() {
-        val a = generatePageTurnNoisePcm(24_000, 190)
-        val b = generatePageTurnNoisePcm(24_000, 190)
-        assertArrayEquals(a, b)
-
-        val minClamped = generatePageTurnNoisePcm(100, 1)
-        assertEquals((8_000 * 20) / 1000, minClamped.size)
-        val maxClamped = generatePageTurnNoisePcm(192_000, 5_000)
-        assertEquals((48_000 * 400) / 1000, maxClamped.size)
+    @Test fun pcmReaderUsesSignedLittleEndianAndRejectsInvalidSizes() {
+        val pcm = readPageTurnPcm(byteArrayOf(0x34, 0x12, -1, -1).inputStream())
+        assertArrayEquals(shortArrayOf(0x1234, -1), pcm)
+        for (bytes in listOf(byteArrayOf(), byteArrayOf(1), ByteArray(PAGE_TURN_SAMPLE_RATE * 2 + 2))) {
+            assertTrue(runCatching { readPageTurnPcm(bytes.inputStream()) }.isFailure)
+        }
     }
 
     @Test fun recreatesTrackWhenReloadFailsAndAlwaysReleasesOnStopError() {
@@ -64,6 +42,7 @@ class PageTurnSoundPlayerTest {
 
         val player = PageTurnSoundPlayer(
             runAsync = false,
+            sampleProvider = { shortArrayOf(0, 20, 0) },
             backendFactory = { _, _ ->
                 creations++
                 val isFirst = creations == 1

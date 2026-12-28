@@ -701,6 +701,11 @@ class AudiobookRepository(
         if (map.chapters.isEmpty()) {
             return@withContext FolderImportResult.Unreadable("sync_map.json lists no chapters")
         }
+        FolderSyncMapImport.timingProblem(map)?.let { problem ->
+            return@withContext FolderImportResult.Unreadable(
+                "sync_map.json: $problem Nothing was imported. Correct the map or scan the audio without it."
+            )
+        }
         // null means "ask the user", "" means "the user said no book", anything else is
         // the book they picked — so a refusal is never mistaken for an unanswered question.
         val link: Pair<String, Boolean>? = when {
@@ -722,13 +727,18 @@ class AudiobookRepository(
             map = map,
             fallbackFolderUri = folderUri,
             exists = { uri, _ -> index.contains(uri) },
-            findByFileName = index::candidates
+            findByFileName = index::candidates,
+            matchesExistingName = index::matchesName
         )
         if (resolution.ambiguousNames.isNotEmpty()) {
             return@withContext FolderImportResult.AmbiguousAudio(resolution.ambiguousNames)
         }
         if (!resolution.isImportable) {
             return@withContext FolderImportResult.MissingAudio(resolution.missingPaths)
+        }
+
+        index.coverageProblem(resolution.map.chapters)?.let { problem ->
+            return@withContext FolderImportResult.Unreadable(problem)
         }
 
         // Where this volume starts in the book, captured before the map is renumbered: the row
@@ -1598,8 +1608,12 @@ class AudiobookRepository(
                     runCatching { SyncAlignmentSerializer.decodeBookSyncMap(f.readText()) }
                         .getOrNull()?.let { f to it }
                 }
-                val existingSync = SyncMapMerger.merge(decodedSyncs.map { it.second })
-                if (existingSync != null && decodedSyncs.size > 1) {
+                val validSyncs = decodedSyncs.mapNotNull { FolderSyncMapImport.usableTimingsForScan(it.second) }
+                val existingSync = SyncMapMerger.merge(validSyncs)
+                    ?.takeIf { FolderSyncMapImport.timingProblem(it) == null }
+                val allMapsValid = decodedSyncs.size == syncMapFiles.size &&
+                    decodedSyncs.all { FolderSyncMapImport.timingProblem(it.second) == null }
+                if (existingSync != null && allMapsValid && validSyncs.size > 1) {
                     val consolidated = decodedSyncs
                         .firstOrNull { it.first.name.equals(SYNC_MAP_FILE_NAME, ignoreCase = true) }
                         ?.second
@@ -1718,8 +1732,12 @@ class AudiobookRepository(
                         }
                     }.getOrNull()
                 }
-                val existingSync = SyncMapMerger.merge(decodedSyncs)
-                if (existingSync != null && decodedSyncs.size > 1) {
+                val validSyncs = decodedSyncs.mapNotNull(FolderSyncMapImport::usableTimingsForScan)
+                val existingSync = SyncMapMerger.merge(validSyncs)
+                    ?.takeIf { FolderSyncMapImport.timingProblem(it) == null }
+                val allMapsValid = decodedSyncs.size == syncMapUris.size &&
+                    decodedSyncs.all { FolderSyncMapImport.timingProblem(it) == null }
+                if (existingSync != null && allMapsValid && validSyncs.size > 1) {
                     val consolidatedUri = findChildDocument(dirUri, SYNC_MAP_FILE_NAME)
                     val consolidated = consolidatedUri?.let { uri ->
                         runCatching {

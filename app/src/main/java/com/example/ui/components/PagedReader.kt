@@ -451,7 +451,8 @@ fun PagedReader(
     onHighlightTapped: (Long) -> Unit = {},
     /** The word being spoken, painted over the sentence highlight. See EpubWebView. */
     wordPaint: com.example.tts.WordPaintFrame? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDocumentPresented: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
@@ -487,6 +488,7 @@ fun PagedReader(
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
     val latestOnProgressRatioChanged by rememberUpdatedState(onProgressRatioChanged)
     val latestOnVisibleSentenceChanged by rememberUpdatedState(onVisibleSentenceChanged)
+    val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
     val latestOnUserPageNavigation by rememberUpdatedState(onUserPageNavigation)
     val latestFollowSpeech by rememberUpdatedState(followSpeech)
     val latestJumpToHighlight by rememberUpdatedState(jumpToHighlightedSentence)
@@ -1189,6 +1191,7 @@ fun PagedReader(
                                         consecutiveRendererFailures = 0
                                         wv.presentedChapterToken = token
                                         pageLoadedKey = lastLoadedKey
+                                        latestOnDocumentPresented()
                                         wv.pendingPageState?.let { state ->
                                             latestOnPageStateChanged(state.page, state.total)
                                             latestOnProgressRatioChanged(state.savedRatio)

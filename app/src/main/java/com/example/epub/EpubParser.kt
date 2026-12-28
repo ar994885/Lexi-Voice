@@ -6,6 +6,9 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Xml
 import com.example.audiobook.CanonicalMediaIdentity
+import com.example.LexiVoiceApplication
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import com.example.data.db.PronunciationRuleEntity
 import com.example.tts.PronunciationProcessor
 import org.jsoup.Jsoup
@@ -2562,7 +2565,7 @@ document.addEventListener('selectionchange', function() {
             val file=if(isDirectPath)File(fileKey).takeIf{it.isFile&&it.canRead()} else {
                 val temp=File.createTempFile("lexi_font_scan_",".epub",context.cacheDir)
                 temporary=temp
-                context.contentResolver.openInputStream(Uri.parse(fileKey))?.use{input->
+                openEphemeralReadStream(context, fileKey)?.use{input->
                     temp.outputStream().use{output->
                         val buffer=ByteArray(32768)
                         while(shouldContinue()){
@@ -3291,8 +3294,30 @@ document.addEventListener('selectionchange', function() {
         return if (isDirectPath) {
             File(fileKey).takeIf { it.exists() && it.canRead() }
         } else {
-            copyUriToTemp(context, Uri.parse(fileKey))
+            copyUriToTemp(context, Uri.parse(fileKey)) ?: run {
+                // Only after the original URI cannot be read. No path/name guesses,
+                // no mutation of the identity key, and all alternate content routes
+                // are staged into a temp file just like the primary route.
+                alternateReadUris(context, fileKey).firstNotNullOfOrNull {
+                    copyUriToTemp(context, Uri.parse(it))
+                }
+            }
         }
+    }
+
+    private fun alternateReadUris(context: Context, fileKey: String): List<String> {
+        val app = context.applicationContext as? LexiVoiceApplication ?: return emptyList()
+        return runCatching {
+            runBlocking(Dispatchers.IO) {
+                app.libraryRepository.getAlternateEpubReadUris(fileKey)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun openEphemeralReadStream(context: Context, fileKey: String): InputStream? {
+        fun open(rawUri: String): InputStream? =
+            runCatching { context.contentResolver.openInputStream(Uri.parse(rawUri)) }.getOrNull()
+        return open(fileKey) ?: alternateReadUris(context, fileKey).firstNotNullOfOrNull(::open)
     }
 
     private fun copyUriToTemp(context: Context, uri: Uri): File? {

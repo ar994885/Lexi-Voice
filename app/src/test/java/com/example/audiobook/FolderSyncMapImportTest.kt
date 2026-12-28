@@ -431,4 +431,68 @@ class FolderSyncMapImportTest {
         assertEquals(first, resolved.map.chapters.single().fileUri)
     }
 
+    @Test
+    fun malformedDurationRejectedBeforeFlatteningAndScanKeepsValidChapters() {
+        val chapters = listOf(
+            chapter(0, "1.mp3", "$root/1.mp3", 1_500L, 0),
+            chapter(1, "2.mp3", "$root/2.mp3", -200L, 0),
+            chapter(2, "3.mp3", "$root/3.mp3", 1_600L, 0)
+        )
+        val bad = map(chapters)
+        assertTrue(FolderSyncMapImport.timingProblem(bad)!!.contains("2.mp3"))
+        val usable = FolderSyncMapImport.usableTimingsForScan(bad)
+        assertEquals(listOf(chapters[0], chapters[2]), usable!!.chapters)
+        assertNull(FolderSyncMapImport.timingProblem(map(chapters.map { it.copy(durationMs = 1_568L) })))
+        assertTrue(FolderSyncMapImport.timingProblem(map(listOf(chapters[0].copy(durationMs = 0L)))) != null)
+        assertTrue(FolderSyncMapImport.timingProblem(map(listOf(chapters[0].copy(durationMs = Long.MAX_VALUE)))) != null)
+    }
+
+    @Test
+    fun outOfBoundsSentenceAndChapterOffsetAreRejected() {
+        val valid = chapter(0, "1.mp3", "$root/1.mp3")
+        assertNull(FolderSyncMapImport.timingProblem(map(listOf(valid)).copy(chapterOffset = 99)))
+        assertTrue(FolderSyncMapImport.timingProblem(map(listOf(valid.copy(chapterIndex = Int.MAX_VALUE))).copy(chapterOffset = 1)) != null)
+        for ((start, end) in listOf(-1L to 5L, 10L to 5L, 10L to 60_001L)) {
+            val bad = valid.copy(sentences = listOf(sentence(0).copy(offsetMs = start, endOffsetMs = end)))
+            assertTrue(FolderSyncMapImport.timingProblem(map(listOf(bad))) != null)
+        }
+    }
+
+    @Test
+    fun missingMapEntriesReportedAndRepeatedFileCountsOnlyOnce() {
+        val a = "$root/1.m4b"
+        val b = "$root/2.mp3"
+        val c = "$root/3.mp3"
+        val index = FolderSyncMapImport.AudioFolderIndex(listOf("1.m4b" to a, "2.mp3" to b, "3.mp3" to c))
+        val listed = listOf(chapter(0, "1.m4b", a), chapter(1, "1.m4b", a), chapter(2, "2.mp3", b))
+        val warning = index.coverageProblem(listed)!!
+        assertTrue(warning.contains("2 of 3 audio files"))
+        assertTrue(warning.contains("3.mp3"))
+        assertNull(index.coverageProblem(listed + chapter(3, "3.mp3", c)))
+    }
+
+    @Test
+    fun exactUriWithConflictingFileNameIsNotTrusted() {
+        val a = "$root/1.mp3"
+        val b = "$root/2.mp3"
+        val index = FolderSyncMapImport.AudioFolderIndex(listOf("1.mp3" to a, "2.mp3" to b))
+        val wrong = map(listOf(chapter(0, "2.mp3", a)))
+        val resolved = FolderSyncMapImport.resolve(wrong, root, { uri, _ -> index.contains(uri) }, index::candidates, index::matchesName)
+        assertEquals(b, resolved.map.chapters.single().fileUri)
+        assertEquals(1, resolved.repairedPaths)
+    }
+
+    @Test
+    fun validShortDurationAndEndOfChapterTimingRemainBounded() {
+        val first = chapter(0, "1.mp3", "$root/1.mp3", 85L, 0).copy(
+            sentences = listOf(sentence(0).copy(offsetMs = 70L, endOffsetMs = 85L))
+        )
+        val second = chapter(1, "2.mp3", "$root/2.mp3", 120L, 0)
+        val source = map(listOf(first, second))
+        assertNull(FolderSyncMapImport.timingProblem(source))
+        val timeline = SyncAlignmentSerializer.flattenToTimeline(source)
+        assertEquals(85L, timeline.chapterFiles[1].startMs)
+        assertEquals(205L, timeline.totalDurationMs)
+        assertEquals(85L, timeline.segments.single().endMs)
+    }
 }

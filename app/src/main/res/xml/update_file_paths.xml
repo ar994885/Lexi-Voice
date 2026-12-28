@@ -5,4 +5,6 @@
     <files-path name="character_casts" path="character_casts/" />
     <!-- A copy of the book made for the share sheet; cleared by the system with the cache. -->
     <cache-path name="shared_books" path="share/" />
+    <!-- Converted documents are durable private EPUB copies, never the originals. -->
+    <files-path name="converted_books" path="converted_books/" />
 </paths>

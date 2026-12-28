@@ -78,7 +78,7 @@
     <string name="library_no_match_body">Clear a filter to see more books.</string>
     <string name="library_scanning">Scanning…</string>
     <string name="library_add_books">Add books</string>
-    <string name="library_add_import">Import an EPUB file</string>
+    <string name="library_add_import">Import a book file</string>
     <string name="library_add_folder">Add a folder</string>
     <string name="library_refresh">Refresh library</string>
     <string name="library_find_device">Find books on device</string>

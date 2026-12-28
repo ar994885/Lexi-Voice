@@ -71,6 +71,47 @@ class IndependentFolderScopesTest {
     }
 
     @Test
+    fun `manually imported EPUB retains its key progress and proven alternate routes after scope removal`() = runTest {
+        val db = openDb()
+        val libRepo = createLibraryRepo(db)
+        val coordinator = MediaIdentityCoordinator(db)
+        val parent = "content://com.android.externalstorage.documents/tree/primary%3AQA3"
+        val child = "content://com.android.externalstorage.documents/tree/primary%3AQA3%2FExternal"
+        val picker = "content://com.android.externalstorage.documents/document/primary%3AQA3%2FExternal%2FNew.epub"
+        val parentRoute = "$parent/document/primary%3AQA3%2FExternal%2FNew.epub"
+        val childRoute = "$child/document/primary%3AQA3%2FExternal%2FNew.epub"
+
+        val entity = BookEntity(fileKey = picker, folderKey = "Imported", isDirectPath = false,
+            title = "Verify8", author = "QA", chapterCount = 3)
+        val imported = coordinator.claimAndUpsertBook(entity, provenance = MediaProvenance.MANUAL_IMPORT)
+        val id = imported.bookId
+        db.bookDao().updateReadingProgress(id, 0, 10, 100, .33f, 999L)
+        coordinator.claimAndUpsertBook(entity.copy(fileKey = parentRoute, folderKey = parent),
+            provenance = MediaProvenance.AUTO_SCAN)
+        coordinator.claimAndUpsertBook(entity.copy(fileKey = childRoute, folderKey = child),
+            provenance = MediaProvenance.AUTO_SCAN)
+        libRepo.removeFolder(parent)
+        libRepo.removeFolder(child)
+
+        val retained = db.bookDao().getBookById(id)!!
+        assertEquals(picker, retained.fileKey)
+        assertEquals(MediaProvenance.MANUAL_IMPORT.name, retained.provenance)
+        assertEquals(10, retained.currentSentenceIndex)
+        assertEquals(.33f, retained.progressPercent, .001f)
+        assertEquals(setOf(parentRoute, childRoute), libRepo.getAlternateEpubReadUris(picker).toSet())
+        assertEquals(1, db.bookDao().getAllBooksOnce().size)
+
+        // Exact reimport of a scanned row is also a manual claim, not a disposable scan.
+        val exact = "content://com.android.externalstorage.documents/document/primary%3AQA3%2FAnother.epub"
+        val scanned = coordinator.claimAndUpsertBook(entity.copy(fileKey = exact, folderKey = parent),
+            provenance = MediaProvenance.AUTO_SCAN)
+        coordinator.claimAndUpsertBook(entity.copy(fileKey = exact, folderKey = "Imported"),
+            provenance = MediaProvenance.MANUAL_IMPORT)
+        libRepo.removeFolder(parent)
+        assertEquals(MediaProvenance.MANUAL_IMPORT.name, db.bookDao().getBookById(scanned.bookId)!!.provenance)
+    }
+
+    @Test
     fun `adding and removing shared SAF folder keeps EPUB_WATCH and AUDIO_WATCH completely independent`() = runTest {
         val db = openDb()
         val libRepo = createLibraryRepo(db)

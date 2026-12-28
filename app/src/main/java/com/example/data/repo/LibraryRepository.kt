@@ -249,6 +249,25 @@ class LibraryRepository(
 
     suspend fun getBookByFileKey(fileKey: String): BookEntity? = bookDao.getBookByFileKey(fileKey)
 
+    /**
+     * Read routes proven to point to the same EPUB by canonical claim. Keep fileKey
+     * stable for audiobook links, bookmarks, export metadata and reading progress.
+     * A watched-tree grant can still read a book whose original ACTION_VIEW grant
+     * expired, even if its watch membership has since been removed.
+     */
+    suspend fun getAlternateEpubReadUris(fileKey: String): List<String> = withContext(Dispatchers.IO) {
+        val book = bookDao.getBookByFileKey(fileKey) ?: return@withContext emptyList()
+        val canonicalKey = book.canonicalFileKey ?: return@withContext emptyList()
+        mediaAliasDao?.findForTarget(MediaAliasType.EPUB.name, book.id).orEmpty()
+            .asSequence()
+            .filter { it.rawUri != fileKey && (it.isDirectPath || it.rawUri.startsWith("content://")) }
+            .filter { it.canonicalKey == canonicalKey }
+            .sortedByDescending { it.lastSeenAt }
+            .map { if (it.isDirectPath && it.rawUri.startsWith("/")) Uri.fromFile(File(it.rawUri)).toString() else it.rawUri }
+            .distinct()
+            .toList()
+    }
+
     suspend fun findBookByCanonicalFileKey(canonicalFileKey: String): BookEntity? =
         bookDao.getBooksByCanonicalFileKey(canonicalFileKey)
             .firstOrNull { !it.isAliasHidden && !it.isIntentionalDuplicate }
@@ -447,6 +466,7 @@ class LibraryRepository(
                             canonicalFolderKey = canonicalFolder,
                             availabilityState = MediaAvailabilityState.AVAILABLE.name
                         )
+                        bookDao.markBookManuallyImported(existing.id)
                         bookDao.getBookById(existing.id) ?: existing
                     } else {
                         val insertedId = bookDao.insertBookIgnore(entity)

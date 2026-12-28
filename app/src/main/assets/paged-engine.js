@@ -155,6 +155,9 @@
     pendingLayoutRefresh: false,
     neighborLayoutDirty: false,
     styleAnchor: null,
+    viewportAnchor: null,
+    measuredViewportW: 0,
+    measuredViewportH: 0,
     holdingChapter: false,
     chapterHoldSequence: 0,
     neighbors: { next: null, prev: null },
@@ -552,7 +555,39 @@
     callBridge('onUserPageNavigation');
   }
 
+  function findVisibleAnchor() {
+    if (!S.enabled || !document.body) return null;
+      var nodes = document.body.querySelectorAll('.lexi-s[data-idx]');
+      for (var i = 0; i < nodes.length; i++) {
+        var rects = sentenceRects(nodes[i]);
+        for (var j = 0; j < rects.length; j++) {
+          var rect = rects[j];
+          if (!visibleRect(rect)) continue;
+          var range = null;
+          // On WebViews with caretRangeFromPoint, preserve a real character
+          // position even if a long sentence spans two pages.
+          try {
+            if (document.caretRangeFromPoint) {
+              var x = Math.max(1, Math.min(viewportW() - 1, rect.left + 2));
+              var y = Math.max(1, Math.min(viewportH() - 1, (rect.top + rect.bottom) / 2));
+              var caret = document.caretRangeFromPoint(x, y);
+              if (caret && nodes[i].contains(caret.startContainer)) {
+                range = caret.cloneRange();
+                if (range.startContainer.nodeType === 3 &&
+                    range.startOffset < range.startContainer.length)
+                  range.setEnd(range.startContainer, range.startOffset + 1);
+              }
+            }
+          } catch (e) {}
+          return { element: nodes[i], range: range, relativeLine: j / Math.max(1, rects.length) };
+        }
+      }
+    return null;
+  }
+
   function notifyPageState() {
+    // Store a text fragment at the last committed page, before Android changes its viewport.
+    S.viewportAnchor = findVisibleAnchor();
     global.__lexiCurrentPage = S.index;
     global.__lexiTotalPages = S.total;
     // Report the actual visible page separately from the saved destination.
@@ -1616,32 +1651,7 @@
       // changing the viewport width. Refresh its single probe on the final recalc.
       S.neighborLayoutDirty=true;
       if (!S.enabled || S.turn || S.holdingChapter || !document.body) return API;
-      var nodes = document.body.querySelectorAll('.lexi-s[data-idx]');
-      for (var i = 0; i < nodes.length; i++) {
-        var rects = sentenceRects(nodes[i]);
-        for (var j = 0; j < rects.length; j++) {
-          var rect = rects[j];
-          if (!visibleRect(rect)) continue;
-          var range = null;
-          // On WebViews with caretRangeFromPoint, preserve a real character
-          // position even if a long sentence spans two pages.
-          try {
-            if (document.caretRangeFromPoint) {
-              var x = Math.max(1, Math.min(viewportW() - 1, rect.left + 2));
-              var y = Math.max(1, Math.min(viewportH() - 1, (rect.top + rect.bottom) / 2));
-              var caret = document.caretRangeFromPoint(x, y);
-              if (caret && nodes[i].contains(caret.startContainer)) {
-                range = caret.cloneRange();
-                if (range.startContainer.nodeType === 3 &&
-                    range.startOffset < range.startContainer.length)
-                  range.setEnd(range.startContainer, range.startOffset + 1);
-              }
-            }
-          } catch (e) {}
-          S.styleAnchor = { element: nodes[i], range: range, relativeLine: j / Math.max(1, rects.length) };
-          return API;
-        }
-      }
+      S.styleAnchor = findVisibleAnchor();
       return API;
     },
 
@@ -1668,6 +1678,18 @@
       if (typeof global.__lexiPagedMode === 'boolean' && global.__lexiPagedMode !== S.enabled) {
         S.enabled = global.__lexiPagedMode;
       }
+      // Height is memoized for turn frames; invalidate before measuring reflow.
+      S.vh = 0;
+      var nextViewportW = viewportW(), nextViewportH = viewportH();
+      if (typeof jumpToPage !== 'number' && !S.styleAnchor && S.measuredViewportW > 0 &&
+          (nextViewportW !== S.measuredViewportW || nextViewportH !== S.measuredViewportH)) {
+        // Native resize can happen before JS sees the new dimensions. Use the
+        // prior committed page's fragment, not geometry captured after reflow.
+        S.styleAnchor = S.viewportAnchor;
+        S.neighborLayoutDirty = true;
+      }
+      S.measuredViewportW = nextViewportW;
+      S.measuredViewportH = nextViewportH;
       applyModeStyles();
       if (global.lexiApplyTypographyAids && document.body && global.__lexiTypographyConfig) {
         global.lexiApplyTypographyAids(document.body, global.__lexiTypographyConfig);

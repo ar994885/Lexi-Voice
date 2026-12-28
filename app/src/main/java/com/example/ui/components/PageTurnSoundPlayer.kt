@@ -8,119 +8,33 @@ import android.media.AudioTrack
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 private const val TAG = "LexiPageTurnSfx"
 
-/**
- * Generates a natural, gentle single-sheet paper-rustle PCM sample.
- *
- * Uses Paul Kellet pink-filtered noise shaped by a gentle sweeping bandpass and an
- * asymmetric lift -> brush -> settle envelope so it sounds like physical paper turning
- * on a phone speaker rather than a beep, click, or harsh white-noise burst.
- * Deterministic and offline so tests can verify duration, envelope, and bounds on the JVM.
- */
-internal fun generatePageTurnNoisePcm(
-    sampleRate: Int = 24_000,
-    durationMs: Int = 190
-): ShortArray {
-    val safeRate = sampleRate.coerceIn(8_000, 48_000)
-    val safeDuration = durationMs.coerceIn(20, 400)
-    val count = ((safeRate.toLong() * safeDuration) / 1000L).toInt().coerceAtLeast(1)
-    val raw = DoubleArray(count)
+// Bundled, real single-sheet paper recording. See page-turn-rustle.LICENSE.txt.
+internal const val PAGE_TURN_SAMPLE_RATE = 24_000
+internal const val PAGE_TURN_ASSET = "page-turn-rustle.pcm"
 
-    // Deterministic LCG noise so output is reproducible and needs no external audio asset.
-    var seed = 0x51A7BEEFL
-    // Paul Kellet refined pink-noise filter state (warmer, softer than white noise).
-    var b0 = 0.0
-    var b1 = 0.0
-    var b2 = 0.0
-    var b3 = 0.0
-    var b4 = 0.0
-    var b5 = 0.0
-    var b6 = 0.0
-
-    var lpState1 = 0.0
-    var lpState2 = 0.0
-    var hpPrevIn = 0.0
-    var hpState = 0.0
-    val dt = 1.0 / safeRate
-
-    for (i in 0 until count) {
-        seed = seed * 1664525L + 1013904223L
-        val white = (((seed ushr 16) and 0xFFFFL).toDouble() / 32768.0) - 1.0
-
-        b0 = 0.99886 * b0 + white * 0.0555179
-        b1 = 0.99332 * b1 + white * 0.0750759
-        b2 = 0.96900 * b2 + white * 0.1538520
-        b3 = 0.86650 * b3 + white * 0.3104856
-        b4 = 0.55000 * b4 + white * 0.5329522
-        b5 = -0.7616 * b5 - white * 0.0168980
-        val pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11
-        b6 = white * 0.115926
-
-        val p = if (count <= 1) 1.0 else i.toDouble() / (count - 1).toDouble()
-        // Sweeping warm bandpass (1.2-2.2 kHz LP, 240-420 Hz HP) with 2-pole LP roll-off so
-        // sibilant hiss is tamed into a soft single-page paper brush.
-        val arch = sin(p * PI)
-        val lpCutoffHz = 1200.0 + 1000.0 * arch
-        val hpCutoffHz = 240.0 + 180.0 * arch
-
-        val lpOmega = 2.0 * PI * lpCutoffHz * dt
-        val lpAlpha = (lpOmega / (lpOmega + 1.0)).coerceIn(0.04, 0.90)
-        lpState1 += lpAlpha * (pink - lpState1)
-        lpState2 += lpAlpha * (lpState1 - lpState2)
-
-        val hpRc = 1.0 / (2.0 * PI * hpCutoffHz)
-        val hpAlpha = (hpRc / (hpRc + dt)).coerceIn(0.05, 0.99)
-        hpState = hpAlpha * (hpState + lpState2 - hpPrevIn)
-        hpPrevIn = lpState2
-
-        // Smooth C1-continuous Hann-tapered paper-brush envelope: gentle lift -> soft crest -> tapered settle.
-        val env = when {
-            p < 0.14 -> {
-                val u = p / 0.14
-                (0.5 - 0.5 * kotlin.math.cos(PI * u)) * 0.52
-            }
-            p < 0.48 -> {
-                val u = (p - 0.14) / 0.34
-                0.52 + 0.48 * (0.5 - 0.5 * kotlin.math.cos(PI * u))
-            }
-            else -> {
-                val u = (p - 0.48) / 0.52
-                (0.5 + 0.5 * kotlin.math.cos(PI * u)).pow(1.35)
-            }
+/** Read bounded little-endian signed 16-bit mono PCM; reject malformed assets. */
+internal fun readPageTurnPcm(input: java.io.InputStream): ShortArray {
+    val maxBytes = PAGE_TURN_SAMPLE_RATE * 2 // at most one second
+    val data = ByteArray(maxBytes)
+    var count = 0
+    while (count < data.size) {
+        val read = input.read(data, count, data.size - count)
+        if (read < 0) break
+        if (read == 0) {
+            val byte = input.read()
+            if (byte < 0) break
+            data[count++] = byte.toByte()
+        } else {
+            count += read
         }
-        // Subtle slow paper-fiber motion without rapid flutter or harsh transients.
-        val grain = 0.90 + 0.07 * sin(2.0 * PI * (p * 1.6 + 0.15)) + 0.03 * sin(2.0 * PI * (p * 3.4))
-        raw[i] = hpState * env * grain
     }
-
-    // Force exact zero endpoints to prevent start/stop DC clicks.
-    raw[0] = 0.0
-    raw[count - 1] = 0.0
-
-    // Soft, gentle paper-brush RMS (~0.092 FS) and conservative peak ceiling (<= 0.36 FS).
-    val maxAbs = raw.maxOf { abs(it) }.coerceAtLeast(1e-6)
-    val rms = sqrt(raw.sumOf { it * it } / count).coerceAtLeast(1e-6)
-    val targetRms = 0.092
-    val maxPeak = 0.36
-    val gain = minOf(targetRms / rms, maxPeak / maxAbs)
-
-    val pcm = ShortArray(count)
-    for (i in 0 until count) {
-        val v = (raw[i] * gain).coerceIn(-maxPeak, maxPeak)
-        pcm[i] = (v * Short.MAX_VALUE).toInt()
-            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            .toShort()
+    require(count > 0 && count % 2 == 0 && input.read() == -1) { "Invalid page-turn PCM asset" }
+    return ShortArray(count / 2) { i ->
+        ((data[i * 2].toInt() and 0xff) or (data[i * 2 + 1].toInt() shl 8)).toShort()
     }
-    pcm[0] = 0
-    pcm[count - 1] = 0
-    return pcm
 }
 
 internal interface StaticTrackInitOps {
@@ -216,10 +130,9 @@ private class AndroidStaticAudioTrackBackend(
  */
 internal class PageTurnSoundPlayer(
     private val context: Context? = null,
-    private val sampleRate: Int = 24_000,
-    private val durationMs: Int = 190,
     private val runAsync: Boolean = true,
     private val backendFactory: ((ShortArray, Int) -> PageTurnAudioBackend?)? = null,
+    private val sampleProvider: (() -> ShortArray)? = null,
     private val logger: (level: String, message: String, error: Throwable?) -> Unit = ::defaultLog
 ) {
     private val lock = Any()
@@ -227,7 +140,16 @@ internal class PageTurnSoundPlayer(
     private var backend: PageTurnAudioBackend? = null
     private val loggedInit = AtomicBoolean(false)
     private val loggedFailure = AtomicBoolean(false)
-    private val pcm: ShortArray by lazy { generatePageTurnNoisePcm(sampleRate, durationMs) }
+    // The asset is read once on the existing playback worker. No synthesized-noise fallback:
+    // a damaged/missing asset should be silent and logged, not resurrect the harsh sound.
+    private val pcm: ShortArray? by lazy {
+        runCatching {
+            val samples = sampleProvider?.invoke() ?: requireNotNull(context).assets
+                .open(PAGE_TURN_ASSET).use(::readPageTurnPcm)
+            require(samples.isNotEmpty())
+            samples
+        }.onFailure { logFailureOnce("Unable to read bundled paper rustle", it) }.getOrNull()
+    }
     private val executor by lazy {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "lexi-page-turn-sfx").apply { isDaemon = true }
@@ -316,12 +238,12 @@ internal class PageTurnSoundPlayer(
     private fun ensureBackendLocked(): PageTurnAudioBackend? {
         backend?.takeIf { it.isInitialized }?.let { return it }
         releaseBackendLocked()
-        val samples = pcm
+        val samples = pcm ?: return null
         val created = try {
             if (backendFactory != null) {
-                backendFactory.invoke(samples, sampleRate)
+                backendFactory.invoke(samples, PAGE_TURN_SAMPLE_RATE)
             } else {
-                createAndroidTrackBackend(samples, sampleRate)
+                createAndroidTrackBackend(samples, PAGE_TURN_SAMPLE_RATE)
             }
         } catch (t: Throwable) {
             logFailureOnce("Failed to create page-turn AudioTrack", t)
@@ -334,7 +256,7 @@ internal class PageTurnSoundPlayer(
         }
         backend = created
         if (loggedInit.compareAndSet(false, true)) {
-            logger("I", "Initialized page-turn rustle (${samples.size} samples @ ${sampleRate}Hz, ${volumeSummary()})", null)
+            logger("I", "Initialized page-turn rustle (${samples.size} samples @ ${PAGE_TURN_SAMPLE_RATE}Hz, ${volumeSummary()})", null)
         }
         return created
     }

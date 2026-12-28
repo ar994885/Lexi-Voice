@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -223,19 +224,12 @@ private fun AnnotatedString.Builder.appendActivePiece(
     }
 }
 
-/**
- * The amber the spoken word's letters take.
- *
- * `tertiary` is the app's readable amber: the deeper gold (#8C6214) on the light scheme and
- * the brighter one (#E9B872) on the dark scheme, and the scheme already follows the system
- * setting. So the word reads as amber in both modes without a second colour table and
- * without an in-app switch.
- *
- * The letters carry the accent; the glow is only the halo around them. On dense body text
- * a shadow alone is barely visible, which is why the colour does the work.
- */
+/** Dedicated playback accent, independent of the app's tertiary/chrome palette. */
+internal fun wordAccentForSurface(surface: Color): Color =
+    if (surface.luminance() < 0.5f) Color(0xFFE9B872) else Color(0xFF8C6214)
+
 @Composable
-fun rememberWordAccentColor(): Color = MaterialTheme.colorScheme.tertiary
+fun rememberWordAccentColor(): Color = wordAccentForSurface(MaterialTheme.colorScheme.surface)
 
 /**
  * The soft accent on the word being spoken.

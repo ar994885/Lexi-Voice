@@ -372,6 +372,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         uri: Uri,
         allowIntentionalDuplicate: Boolean = false,
         onRejected: (String) -> Unit = {},
+        mimeTypeHint: String? = null,
         onImported: (Long) -> Unit
     ) {
         runCatching {
@@ -381,9 +382,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         viewModelScope.launch {
+            val epubUri = try {
+                withContext(Dispatchers.IO) {
+                    com.example.epub.DocumentEpubImport.prepare(app, uri, mimeTypeHint)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onRejected("Could not convert document: ${e.message ?: "Unknown format error"}")
+                return@launch
+            }
             when (
                 val result = libraryRepo.importSingleEpubUriChecked(
-                    uri = uri,
+                    uri = epubUri,
                     allowIntentionalDuplicate = allowIntentionalDuplicate
                 )
             ) {

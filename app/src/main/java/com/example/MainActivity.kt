@@ -241,7 +241,7 @@ private fun selectedTabFor(route: String?): String? = when (route) {
 class MainActivity : ComponentActivity() {
     private val deepLinkFlow = MutableStateFlow<OverlayDeepLinkRequest?>(null)
     private val openRecentExportsFlow = MutableStateFlow(false)
-    private val openEpubUriFlow = MutableStateFlow<android.net.Uri?>(null)
+    private val openEpubUriFlow = MutableStateFlow<Pair<android.net.Uri, String?>?>(null)
     private var volumeKeyHandler: ((Int) -> Boolean)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -315,11 +315,12 @@ class MainActivity : ComponentActivity() {
     private fun handleViewEpubIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data
+        val mimeType = intent.type
         // Clear immediately so rotation never replays the import.
         intent.action = null
         intent.data = null
         if (uri != null) {
-            openEpubUriFlow.value = uri
+            openEpubUriFlow.value = uri to mimeType
         }
     }
 
@@ -344,7 +345,7 @@ private fun LexiVoiceAppRoot(
     onConsumeDeepLink: () -> Unit,
     openRecentExportsFlow: MutableStateFlow<Boolean>,
     onConsumeOpenRecentExports: () -> Unit,
-    openEpubUriFlow: MutableStateFlow<android.net.Uri?>,
+    openEpubUriFlow: MutableStateFlow<Pair<android.net.Uri, String?>?>,
     onConsumeOpenEpubUri: () -> Unit,
     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit
 ) {
@@ -390,10 +391,11 @@ private fun LexiVoiceAppRoot(
     // An .epub opened from a file manager or a share sheet (cold or warm) arrives as a VIEW
     // intent. Import it with full content validation and open the reader only on success.
     LaunchedEffect(pendingOpenEpubUri) {
-        val uri = pendingOpenEpubUri ?: return@LaunchedEffect
+        val (uri, mimeType) = pendingOpenEpubUri ?: return@LaunchedEffect
         onConsumeOpenEpubUri()
         libraryViewModel.importSingleEpub(
             uri = uri,
+            mimeTypeHint = mimeType,
             onRejected = { reason ->
                 android.widget.Toast.makeText(
                     context,

@@ -174,6 +174,9 @@ interface BookDao {
     @Query("UPDATE books SET isAliasHidden = :isAliasHidden, aliasOfId = :aliasOfId WHERE id = :bookId")
     suspend fun updateBookAliasState(bookId: Long, isAliasHidden: Boolean, aliasOfId: Long?)
 
+    @Query("UPDATE books SET provenance = 'MANUAL_IMPORT' WHERE id = :bookId")
+    suspend fun markBookManuallyImported(bookId: Long)
+
     @Query("UPDATE books SET availabilityState = :availabilityState WHERE id = :bookId")
     suspend fun updateBookAvailability(bookId: Long, availabilityState: String)
 

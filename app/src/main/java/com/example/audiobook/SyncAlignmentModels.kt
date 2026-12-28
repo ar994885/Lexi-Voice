@@ -361,7 +361,7 @@ object SyncAlignmentSerializer {
         var cursorMs = 0L
 
         sorted.forEachIndexed { ordinalIdx, ch ->
-            val dur = ch.durationMs.coerceAtLeast(100L)
+            val dur = ch.durationMs.takeIf { it > 0L } ?: 100L
             val chStart = cursorMs
             val chEnd = chStart + dur
 
@@ -391,7 +391,7 @@ object SyncAlignmentSerializer {
 
             ch.sentences.forEach { s ->
                 val segStart = chStart + s.offsetMs
-                val segEnd = (chStart + s.endOffsetMs).coerceAtLeast(segStart + 50L)
+                val segEnd = (chStart + s.endOffsetMs).coerceAtLeast(segStart + 50L).coerceAtMost(chEnd)
                 segments.add(
                     SyncAlignmentSegment(
                         chapterIndex = ch.chapterIndex,
@@ -498,9 +498,8 @@ object SyncAlignmentSerializer {
                     )
                 }
             } else if (text.startsWith("{")) {
-                decodeBookSyncMap(text)?.let { bsm ->
-                    flattenToTimeline(bsm).segments
-                }.orEmpty()
+                decodeBookSyncMap(text)?.takeIf { FolderSyncMapImport.timingProblem(it) == null }
+                    ?.let { bsm -> flattenToTimeline(bsm).segments }.orEmpty()
             } else {
                 emptyList()
             }

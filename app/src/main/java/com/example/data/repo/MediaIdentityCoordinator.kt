@@ -323,6 +323,18 @@ class MediaIdentityCoordinator(
                             lastSeenAt = nowMs
                         )
                     )
+                    if (provenance == MediaProvenance.MANUAL_IMPORT) {
+                        bookDao.markBookManuallyImported(exactExisting.id)
+                        if (candidate.fileKey.startsWith("content://")) {
+                            grantDao.insertGrantIgnore(
+                                UriGrantEntity(
+                                    treeOrDocUri = candidate.fileKey,
+                                    ownerType = GrantOwnerType.BOOK_ROW.name,
+                                    ownerId = exactExisting.id.toString()
+                                )
+                            )
+                        }
+                    }
                     val refreshed = bookDao.getBookById(exactExisting.id) ?: exactExisting
                     return@withTransaction BookClaimResult(
                         bookId = refreshed.id,
@@ -378,6 +390,9 @@ class MediaIdentityCoordinator(
                                     ownerId = existing.id.toString()
                                 )
                             )
+                        }
+                        if (provenance == MediaProvenance.MANUAL_IMPORT) {
+                            bookDao.markBookManuallyImported(existing.id)
                         }
                         val refreshed = bookDao.getBookById(existing.id) ?: existing
                         return@withTransaction BookClaimResult(
