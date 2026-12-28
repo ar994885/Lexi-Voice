@@ -158,6 +158,7 @@
     viewportAnchor: null,
     measuredViewportW: 0,
     measuredViewportH: 0,
+    liveFrame: null,
     holdingChapter: false,
     chapterHoldSequence: 0,
     neighbors: { next: null, prev: null },
@@ -297,6 +298,49 @@
    * can have a scrollWidth of 10,000px to 40,000px. Promoting it to its own GPU backing
    * texture exceeds Android WebView's max texture dimension and crashes the renderer process.
    */
+  // Pagination owns the *outer* body frame, not publisher typography.
+  // Class selectors such as body.titlepage/body.toc with !important padding
+  // outrank html>body. A zero horizontal padding then makes the browser lay
+  // out columns wider than the viewport stride; the error grows each turn.
+  // Lock the same geometry on the live body, animation copies and probes.
+  function applyColumnFrame(el, g, live) {
+    if (!el || !el.style || !el.style.setProperty) return;
+    var frame = {
+      'width':fmtPx(g.layoutWidth) + 'px',
+      'height':'calc(100vh - ' + (g.top + g.bottom) + 'px)',
+      'box-sizing':'border-box',
+      'margin-top':g.top + 'px', 'margin-right':'0px',
+      'margin-bottom':g.bottom + 'px', 'margin-left':'0px',
+      'padding-top':'0px', 'padding-right':fmtPx(g.layoutRight) + 'px',
+      'padding-bottom':'0px', 'padding-left':fmtPx(g.layoutLeft) + 'px',
+      'column-width':fmtPx(g.layoutColumnWidth) + 'px',
+      'column-gap':fmtPx(g.layoutGap) + 'px',
+      'column-count':'auto', 'column-fill':'auto'
+    };
+    if (live && (!S.liveFrame || S.liveFrame.el !== el)) {
+      var original = {};
+      Object.keys(frame).forEach(function(prop) {
+        original[prop] = [el.style.getPropertyValue(prop),
+          el.style.getPropertyPriority ? el.style.getPropertyPriority(prop) : ''];
+      });
+      S.liveFrame = {el:el, original:original};
+    }
+    Object.keys(frame).forEach(function(prop) {
+      el.style.setProperty(prop, frame[prop], 'important');
+    });
+  }
+
+  function restoreColumnFrame() {
+    var saved = S.liveFrame;
+    S.liveFrame = null;
+    if (!saved) return;
+    Object.keys(saved.original).forEach(function(prop) {
+      var pair = saved.original[prop];
+      if (pair[0]) saved.el.style.setProperty(prop, pair[0], pair[1]);
+      else saved.el.style.removeProperty(prop);
+    });
+  }
+
   function applyModeStyles() {
     var parent = document.head || document.documentElement;
     var el = document.getElementById(STYLE_ID);
@@ -391,6 +435,8 @@
     // `html, body { overflow-x: hidden !important }` from #lexi-theme-style.
     if (el.textContent !== modeCss) el.textContent = modeCss;
     if (parent && (el.parentNode !== parent || parent.lastChild !== el)) parent.appendChild(el);
+    if (S.enabled) applyColumnFrame(document.body, g, true);
+    else restoreColumnFrame();
   }
 
   /* ====================================================================== */
@@ -634,6 +680,12 @@
         el.style.setProperty(prop, probe.style.getPropertyValue(prop), 'important');
       }
     }
+    applyColumnFrame(el, layoutGeometry(viewportW(), viewportH(), CFG), false);
+  }
+
+  function cloneClassName(publisherClass) {
+    var original = String(publisherClass || '').trim();
+    return original ? 'lexi-clone ' + original : 'lexi-clone';
   }
 
   function cloneChapterInto(target) {
@@ -682,7 +734,8 @@
 
   function makeClone(kind) {
     var el = document.createElement('body');
-    el.className = 'lexi-clone';
+    // Preserve class-based typography/decorations of the source body.
+    el.className = cloneClassName(document.body && document.body.className);
     el.setAttribute('data-lexi-clone', kind);
     prepareClone(el);
     cloneChapterInto(el);
@@ -693,7 +746,7 @@
   function makeNeighborClone(kind, neighborData) {
     if (!neighborData || !neighborData.bodyHtml) return null;
     var el = document.createElement('body');
-    el.className = 'lexi-clone';
+    el.className = cloneClassName(neighborData.bodyClass);
     el.setAttribute('data-lexi-clone', 'neighbor-' + kind);
     prepareClone(el);
     el.innerHTML = neighborData.bodyHtml;
@@ -1454,6 +1507,18 @@
     return m ? m[1] : rawHtml;
   }
 
+  function extractBodyClass(rawHtml) {
+    try {
+      if (typeof DOMParser !== 'undefined') {
+        var doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+        if (doc && doc.body) return doc.body.className || '';
+      }
+    } catch (e) {}
+    var bodyTag = /<body\b[^>]*>/i.exec(rawHtml || '');
+    var attr = bodyTag && /\bclass\s*=\s*(["'])([\s\S]*?)\1/i.exec(bodyTag[0]);
+    return attr ? attr[2] : '';
+  }
+
   function setNeighbor(kind, html, baseUrl) {
     if (!html) {
       S.neighbors[kind] = null;
@@ -1469,6 +1534,7 @@
     rebaseAssets(holder, baseUrl);
     stripIds(holder);
     var cleanBodyHtml = holder.innerHTML;
+    var bodyClass = extractBodyClass(html);
 
     // Measure neighbor chapter with identical multi-column body rules so peeling
     // backward into prevChapter lands on its true last page.
@@ -1476,7 +1542,7 @@
     if (kind === 'prev') {
       try {
         var probe = document.createElement('body');
-        probe.className = 'lexi-clone';
+        probe.className = cloneClassName(bodyClass);
         probe.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;';
         prepareClone(probe);
         probe.innerHTML = cleanBodyHtml;
@@ -1492,7 +1558,7 @@
       } catch (e) {}
     }
 
-    S.neighbors[kind] = { html: html, bodyHtml: cleanBodyHtml, baseUrl: baseUrl, pages: pages };
+    S.neighbors[kind] = { html: html, bodyHtml: cleanBodyHtml, bodyClass: bodyClass, baseUrl: baseUrl, pages: pages };
     if (S.clones) {
       if (kind === 'next' && S.clones.neighborNext) {
         if (S.clones.neighborNext.parentNode) S.clones.neighborNext.parentNode.removeChild(S.clones.neighborNext);
@@ -1678,6 +1744,10 @@
       if (typeof global.__lexiPagedMode === 'boolean' && global.__lexiPagedMode !== S.enabled) {
         S.enabled = global.__lexiPagedMode;
       }
+      if (!S.enabled) {
+        applyModeStyles();
+        return API;
+      }
       // Height is memoized for turn frames; invalidate before measuring reflow.
       S.vh = 0;
       var nextViewportW = viewportW(), nextViewportH = viewportH();
@@ -1704,7 +1774,7 @@
       if ((prevPageW !== S.pageW || S.neighborLayoutDirty) && S.neighbors.prev && S.neighbors.prev.bodyHtml) {
         try {
           var probe = document.createElement('body');
-          probe.className = 'lexi-clone';
+          probe.className = cloneClassName(S.neighbors.prev.bodyClass);
           probe.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;';
           prepareClone(probe);
           probe.innerHTML = S.neighbors.prev.bodyHtml;

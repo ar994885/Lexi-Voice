@@ -171,7 +171,7 @@ function makeContext() {
 // and clock. Cloned chapter images can emit load events in Android WebView,
 // and a re-measure must not abort a committed page turn.
 function checkPagedTurnLifecycle(engine) {
-  function fixture() {
+  function fixture(initialBody = {}) {
     const sandbox = makeContext();
     const doc = sandbox.document;
     const handlers = new Map();
@@ -180,12 +180,14 @@ function checkPagedTurnLifecycle(engine) {
     let frameId = 0;
     const timers = [];
     const byId = new Map();
+    const created = [];
     function enhance(el) {
-      const props = {};
+      const props = {}, priorities = {};
       el.style = {
-        setProperty(n,v) { props[n]=v; },
+        setProperty(n,v,priority='') { props[n]=v; priorities[n]=priority; },
         getPropertyValue(n) { return props[n] || ''; },
-        removeProperty(n) { delete props[n]; }
+        getPropertyPriority(n) { return priorities[n] || ''; },
+        removeProperty(n) { delete props[n]; delete priorities[n]; }
       };
       el.appendChild = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child); };
       el.insertBefore = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child); };
@@ -195,8 +197,10 @@ function checkPagedTurnLifecycle(engine) {
     }
     doc.getElementById = id => byId.get(id) || null;
     const create = doc.createElement;
-    doc.createElement = () => enhance(create());
+    doc.createElement = tag => { const el = enhance(create()); el.tagName = tag.toUpperCase(); created.push(el); return el; };
     enhance(doc.body);
+    doc.body.className = initialBody.className || '';
+    for(const [prop,value,priority] of initialBody.inline || []) doc.body.style.setProperty(prop,value,priority);
     enhance(doc.documentElement);
     enhance(doc.head);
     doc.body.scrollWidth = 1600;
@@ -239,7 +243,7 @@ function checkPagedTurnLifecycle(engine) {
     vm.runInContext(engine,vm.createContext(sandbox));
     // Let the engine's initial deferred measure finish.
     while (timers.length) timers.shift()();
-    return {api:sandbox.LexiPaged, doc, positions, get manualEvents() { return manualEvents; }, get committedTurns() { return committedTurns; },
+    return {api:sandbox.LexiPaged, doc, positions, created, get manualEvents() { return manualEvents; }, get committedTurns() { return committedTurns; },
       addSentence(idx, columns) {
         const rects = () => columns.map(col => {
           const x = col*400 - sandbox.LexiPaged.getState().page*400 + 20;
@@ -347,6 +351,36 @@ function checkPagedTurnLifecycle(engine) {
     } else {
       fail('paged condense 100% left residual scaleX transforms');
     }
+  }
+
+  // The supplied styled novel assigns !important padding to body.titlepage
+  // and body.toc, so stylesheet order alone cannot override their specificity.
+  // All animated copies and the live body must use exactly the same frame,
+  // including non-default Condense and asymmetric side margins.
+  {
+    const f=fixture({className:'titlepage publisher-theme',inline:[['padding-left','0px','important'],['padding-top','4.5em','important']]});
+    f.api.configure({marginLeftPx:12,marginRightPx:28,marginTopPx:18,marginBottomPx:30,condensePct:125,pageAnimation:'CURL_SHADOW'});
+    f.api.recalc(0);
+    const style=f.doc.body.style;
+    const expect={'padding-left':'9.6px','padding-right':'22.4px','padding-top':'0px','padding-bottom':'0px','margin-top':'18px','margin-bottom':'30px','column-width':'288px','column-gap':'32px','column-count':'auto','width':'320px','height':'calc(100vh - 48px)'};
+    const matches = el => Object.entries(expect).every(([key,value])=>el.style.getPropertyValue(key)===value && el.style.getPropertyPriority(key)==='important');
+    if(matches(f.doc.body))pass('publisher important body padding cannot change live page stride');
+    else fail('publisher body geometry was not fenced');
+    f.api.flip(1);
+    const clones=f.created.filter(el=>el.tagName==='BODY' && el.className?.includes('lexi-clone'));
+    if(clones.length>=2 && clones.every(el=>el.className.includes('titlepage publisher-theme') && matches(el)))
+      pass('animated copies preserve publisher body classes and identical locked frame');
+    else fail('animated publisher body/frame mismatch');
+    f.finish();
+    f.api.setNeighbor('prev','<html><body class="toc"><p>fixture</p></body></html>','https://example.invalid/');
+    const probe=f.created.find(el=>el.tagName==='BODY' && el.className==='lexi-clone toc');
+    if(probe && matches(probe))pass('neighbor probe preserves its own body class and page frame');
+    else fail('neighbor probe frame/class mismatch');
+    f.api.setEnabled(false);
+    if(style.getPropertyValue('padding-left')==='0px' && style.getPropertyPriority('padding-left')==='important' &&
+       style.getPropertyValue('padding-top')==='4.5em' && style.getPropertyValue('column-gap')==='')
+      pass('leaving paged mode restores publisher inline frame values');
+    else fail('paged frame leaked publisher overrides into flow');
   }
 
   {
