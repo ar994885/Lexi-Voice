@@ -1,0 +1,853 @@
+diff --git a/app/src/main/java/com/example/audiobook/FolderSyncMapImport.kt b/app/src/main/java/com/example/audiobook/FolderSyncMapImport.kt
+index 7bd1cc0..397b4ba 100644
+--- a/app/src/main/java/com/example/audiobook/FolderSyncMapImport.kt
++++ b/app/src/main/java/com/example/audiobook/FolderSyncMapImport.kt
+@@ -22,6 +22,17 @@ package com.example.audiobook
+  * unit-testable, like [SyncMapMerger] and `TtsResumeRules`.
+  */
+ object FolderSyncMapImport {
++    /** One immutable index per selected folder. Preserve all collisions; never choose one arbitrarily. */
++    internal class AudioFolderIndex(entries: List<Pair<String, String>>) {
++        private val byName = entries.groupBy { it.first.lowercase(java.util.Locale.ROOT) }
++            .mapValues { (_, matches) -> matches.map { it.second }.distinct() }
++        private val uris = entries.mapTo(HashSet()) { it.second }
++
++        fun contains(uri: String): Boolean = uri in uris
++        fun candidates(fileName: String): List<String> =
++            byName[fileName.lowercase(java.util.Locale.ROOT)].orEmpty()
++    }
++
+ 
+     /**
+      * [map] with every chapter's path resolved, plus what it cost to resolve it.
+diff --git a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+index 24ad8d6..5748765 100644
+--- a/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
++++ b/app/src/main/java/com/example/data/repo/AudiobookRepository.kt
+@@ -198,6 +198,18 @@ class AudiobookRepository(
+         }
+     }
+ 
++    /** Clear AUDIO_WATCH only; exclusions, export destinations, rows and grants stay intact. */
++    suspend fun removeAllAudioWatchFolders() = withContext(Dispatchers.IO) {
++        val dao = folderScopeDao ?: return@withContext
++        val scope = FolderScopeType.AUDIO_WATCH.name
++        for (target in dao.getScopesByTypeOnce(scope)) {
++            dao.deleteScope(scope, target.rawUriOrPath)
++            uriGrantDao?.removeGrant(
++                target.rawUriOrPath, GrantOwnerType.FOLDER_SCOPE.name, "$scope:${target.rawUriOrPath}"
++            )
++        }
++    }
++
+     suspend fun refreshAudioWatchFolder(scope: FolderScopeEntity) = withContext(Dispatchers.IO) {
+         val exclusionRules = getAudioExclusionRules()
+         val discovered = HashSet<String>()
+@@ -686,11 +698,31 @@ class AudiobookRepository(
+         val map = SyncAlignmentSerializer.decodeBookSyncMap(mapText)
+             ?: return@withContext FolderImportResult.Unreadable("sync_map.json could not be read")
+ 
++        if (map.chapters.isEmpty()) {
++            return@withContext FolderImportResult.Unreadable("sync_map.json lists no chapters")
++        }
++        // null means "ask the user", "" means "the user said no book", anything else is
++        // the book they picked — so a refusal is never mistaken for an unanswered question.
++        val link: Pair<String, Boolean>? = when {
++            chosenEpubKey == null -> resolveEpubForMap(map)
++                ?: return@withContext FolderImportResult.NeedsEpubChoice(
++                    mapTitle = map.bookTitle,
++                    mapEpubKey = map.sourceEpubKey,
++                    candidates = epubCandidatesFor(map)
++                )
++
++            chosenEpubKey.isBlank() -> null
++            else -> chosenEpubKey to chosenEpubIsDirect
++        }
++
++        // Enumerate the selected folder once, after the link decision. Old paths outside
++        // this folder are never trusted, even if they happen to remain readable.
++        val index = buildAudioFolderIndex(folderUri, isDirectPath)
+         val resolution = FolderSyncMapImport.resolve(
+             map = map,
+             fallbackFolderUri = folderUri,
+-            exists = { uri, direct -> audioFileExists(uri, direct) },
+-            findByFileName = { name -> findAudioFileInFolder(folderUri, isDirectPath, name) }
++            exists = { uri, _ -> index.contains(uri) },
++            findByFileName = index::candidates
+         )
+         if (resolution.ambiguousNames.isNotEmpty()) {
+             return@withContext FolderImportResult.AmbiguousAudio(resolution.ambiguousNames)
+@@ -710,20 +742,6 @@ class AudiobookRepository(
+             return@withContext FolderImportResult.Unreadable("sync_map.json lists no chapters")
+         }
+ 
+-        // null means "ask the user", "" means "the user said no book", anything else is
+-        // the book they picked — so a refusal is never mistaken for an unanswered question.
+-        val link: Pair<String, Boolean>? = when {
+-            chosenEpubKey == null -> resolveEpubForMap(resolvedMap)
+-                ?: return@withContext FolderImportResult.NeedsEpubChoice(
+-                    mapTitle = resolvedMap.bookTitle,
+-                    mapEpubKey = resolvedMap.sourceEpubKey,
+-                    candidates = epubCandidatesFor(resolvedMap)
+-                )
+-
+-            chosenEpubKey.isBlank() -> null
+-            else -> chosenEpubKey to chosenEpubIsDirect
+-        }
+-
+         val folderKey = "folder://${resolution.folderUri}"
+         val canonicalFolder = CanonicalMediaIdentity.folderIdentityOf(resolution.folderUri)
+         val foreignHint = resolvedMap.sourceEpubKey?.takeIf { it.isNotBlank() }
+@@ -735,6 +753,11 @@ class AudiobookRepository(
+         }
+         val explicitChoiceMade = chosenEpubKey != null
+ 
++        val playlistFiles = FolderSyncMapImport.playlistFilesFor(flattened.chapterFiles)
++            ?: return@withContext FolderImportResult.Unreadable(
++                "This map returns to an audio file it already left (A → B → A). One playlist " +
++                    "entry per file cannot represent that order, so nothing was imported."
++            )
+         // Decided here, not inherited: a replacement map with no sentence timings must leave
+         // this audiobook with no timing file, or the reader keeps highlighting against
+         // timings that belong to a map it no longer has.
+@@ -747,11 +770,6 @@ class AudiobookRepository(
+                 segments = flattened.segments
+             )
+         )
+-        val playlistFiles = FolderSyncMapImport.playlistFilesFor(flattened.chapterFiles)
+-            ?: return@withContext FolderImportResult.Unreadable(
+-                "This map returns to an audio file it already left (A → B → A). One playlist " +
+-                    "entry per file cannot represent that order, so nothing was imported."
+-            )
+         val existing = audiobookDao.getAudiobookByUri(folderKey)
+             ?: canonicalFolder?.let {
+                 audiobookDao.getFolderAudiobooksByCanonicalFolderKey(it)
+@@ -953,60 +971,67 @@ class AudiobookRepository(
+     private fun normalisedTitle(raw: String): String =
+         raw.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+ 
+-    private fun audioFileExists(uri: String, isDirectPath: Boolean): Boolean = runCatching {
+-        if (isDirectPath || uri.startsWith("/")) {
+-            File(uri).isFile
+-        } else {
+-            DocumentFile.fromSingleUri(context, Uri.parse(uri))?.isFile == true
+-        }
+-    }.getOrDefault(false)
+-
+     /**
+-     * Looks for one chapter's audio by name inside the imported folder.
+-     *
+-     * Depth-capped on purpose: this runs on a user-initiated import, not in a scan loop,
+-     * and a whole-card walk would stall the import on a large library.
++     * Build a single bounded traversal index. Direct paths cannot escape the selected
++     * directory through symlinks; SAF entries are obtained only through the granted tree.
+      */
+-    private fun findAudioFileInFolder(
++    private fun buildAudioFolderIndex(
+         folderUri: String,
+-        isDirectPath: Boolean,
+-        fileName: String
+-    ): List<String> {
++        isDirectPath: Boolean
++    ): FolderSyncMapImport.AudioFolderIndex {
++        val entries = mutableListOf<Pair<String, String>>()
++        val visited = HashSet<String>()
++        val audioExtensions = setOf("mp3", "m4b", "m4a", "mp4", "aac", "wav", "flac",
++            "ogg", "oga", "opus", "mka", "wma", "amr", "aiff", "aif", "alac", "webm", "ac3")
++        fun audioName(name: String) = name.substringAfterLast('.', "").lowercase(Locale.ROOT) in audioExtensions
+         if (isDirectPath || folderUri.startsWith("/")) {
+-            val root = File(folderUri)
+-            if (!root.isDirectory) return emptyList()
+-            return findFilesByName(root, fileName, 0)
+-        }
+-        val tree = runCatching { DocumentFile.fromTreeUri(context, Uri.parse(folderUri)) }
+-            .getOrNull() ?: return emptyList()
+-        return findDocumentsByName(tree, fileName, 0)
+-    }
+-
+-    private fun findFilesByName(dir: File, fileName: String, depth: Int): List<String> {
+-        if (depth > MAX_AUDIO_SEARCH_DEPTH) return emptyList()
+-        val children = dir.listFiles() ?: return emptyList()
+-        val found = mutableListOf<String>()
+-        children.filter { it.isFile && it.name.equals(fileName, ignoreCase = true) }
+-            .forEach { found += it.absolutePath }
+-        for (child in children) {
+-            if (child.isDirectory && !child.name.startsWith(".")) {
+-                found += findFilesByName(child, fileName, depth + 1)
++            val root = File(folderUri).canonicalFile
++            val prefix = root.path.trimEnd(File.separatorChar) + File.separator
++            fun visit(dir: File, depth: Int) {
++                if (depth > MAX_AUDIO_SEARCH_DEPTH || !visited.add(dir.canonicalPath)) return
++                for (child in (dir.listFiles() ?: error("Unable to list files in the selected audio folder."))) {
++                    val canonical = child.canonicalFile
++                    if (!canonical.path.startsWith(prefix)) continue
++                    if (child.isFile && audioName(child.name)) entries += child.name to child.absolutePath
++                    else if (child.isDirectory && !child.name.startsWith(".")) visit(canonical, depth + 1)
++                }
+             }
+-        }
+-        return found
+-    }
+-
+-    private fun findDocumentsByName(dir: DocumentFile, fileName: String, depth: Int): List<String> {
+-        if (depth > MAX_AUDIO_SEARCH_DEPTH) return emptyList()
+-        val found = mutableListOf<String>()
+-        runCatching { dir.findFile(fileName) }.getOrNull()?.takeIf { it.isFile }
+-            ?.let { found += it.uri.toString() }
+-        for (child in runCatching { dir.listFiles() }.getOrDefault(emptyArray())) {
+-            if (child.isDirectory) {
+-                found += findDocumentsByName(child, fileName, depth + 1)
++            check(root.isDirectory) { "Selected audio folder is unavailable." }
++            visit(root, 0)
++        } else {
++            val treeUri = Uri.parse(folderUri)
++            val projection = arrayOf(
++                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
++                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
++                DocumentsContract.Document.COLUMN_MIME_TYPE
++            )
++            val queue = ArrayDeque<Pair<String, Int>>()
++            queue.add(DocumentsContract.getTreeDocumentId(treeUri) to 0)
++            while (queue.isNotEmpty()) {
++                val (id, depth) = queue.removeFirst()
++                if (depth > MAX_AUDIO_SEARCH_DEPTH || !visited.add(id)) continue
++                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, id)
++                val cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
++                    ?: error("Unable to list files in the selected audio folder.")
++                cursor.use { c ->
++                    val idColumn = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
++                    val nameColumn = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
++                    val mimeColumn = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
++                    while (c.moveToNext()) {
++                        val childId = c.getString(idColumn) ?: error("Audio folder returned an unreadable document.")
++                        val name = c.getString(nameColumn) ?: error("Audio folder returned an unnamed document.")
++                        val mime = c.getString(mimeColumn) ?: error("Audio folder returned an unknown document type.")
++                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
++                            queue.add(childId to depth + 1)
++                        } else if (mime.startsWith("audio/", ignoreCase = true) || audioName(name)) {
++                            val document = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
++                            entries += name to document.toString()
++                        }
++                    }
++                }
+             }
+         }
+-        return found
++        return FolderSyncMapImport.AudioFolderIndex(entries)
+     }
+ 
+     /**
+diff --git a/app/src/main/java/com/example/data/repo/LibraryRepository.kt b/app/src/main/java/com/example/data/repo/LibraryRepository.kt
+index 17ccc60..3ad9ac3 100644
+--- a/app/src/main/java/com/example/data/repo/LibraryRepository.kt
++++ b/app/src/main/java/com/example/data/repo/LibraryRepository.kt
+@@ -479,6 +479,18 @@ class LibraryRepository(
+         )
+     }
+ 
++    /** Clear only book watch memberships; previously indexed books and all user data remain. */
++    suspend fun removeAllBookWatchFolders() = withContext(Dispatchers.IO) {
++        val scope = FolderScopeType.EPUB_WATCH.name
++        val paths = (folderDao.getAllFolders().map { it.uriOrPath } +
++            folderScopeDao?.getScopesByTypeOnce(scope).orEmpty().map { it.rawUriOrPath }).distinct()
++        for (path in paths) {
++            folderDao.deleteFolder(path)
++            folderScopeDao?.deleteScope(scope, path)
++            uriGrantDao?.removeGrant(path, GrantOwnerType.FOLDER_SCOPE.name, "$scope:$path")
++        }
++    }
++
+     suspend fun updateReadingProgress(
+         bookId: Long,
+         chapterIndex: Int,
+diff --git a/app/src/main/java/com/example/epub/EpubParser.kt b/app/src/main/java/com/example/epub/EpubParser.kt
+index db55f46..8a7bc9d 100644
+--- a/app/src/main/java/com/example/epub/EpubParser.kt
++++ b/app/src/main/java/com/example/epub/EpubParser.kt
+@@ -214,8 +214,10 @@ object EpubParser {
+                 "EPUB package document could not be parsed: ${e.message ?: e.javaClass.simpleName}"
+             )
+         }
+-        if (opf.spineEntries.isEmpty() && !hasReadableDoc) {
+-            return EpubIndexResult.Invalid("EPUB contains no readable chapters.")
++        if (opf.spineEntries.none { (_, path) ->
++                getZipEntryIgnoreCase(zip, path)?.isDirectory == false
++            }) {
++            return EpubIndexResult.Invalid("EPUB package contains no readable manifest/spine documents.")
+         }
+ 
+         val coverPath = opf.coverHref?.let { href ->
+@@ -276,7 +278,10 @@ object EpubParser {
+                 val opf = zip.getInputStream(opfEntry).use { parseOpf(it, opfPath) }
+ 
+                 val tocMap = buildTocTitleMap(zip, opf)
+-                val spineEntries = opf.spineEntries.ifEmpty { fallbackSpineFromZip(zip) }
++                val spineEntries = opf.spineEntries
++                if (spineEntries.none { (_, path) -> getZipEntryIgnoreCase(zip, path)?.isDirectory == false }) {
++                    return EpubBookStructure(fallbackTitle, "Unknown Author", "", null, emptyList())
++                }
+                 // The first document the table of contents calls a chapter. Everything before it is
+                 // front matter (cover, information, synopsis); everything after it that the contents
+                 // do not list is a continuation of the chapter before it, because converters split
+@@ -2796,38 +2801,43 @@ document.addEventListener('selectionchange', function() {
+             val rootfiles = mutableListOf<String>()
+             try {
+                 zip.getInputStream(containerEntry).use { stream ->
+-                    val parser = Xml.newPullParser()
+-                    parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+-                    parser.setInput(stream, "UTF-8")
+-                    var depth = 0
+-                    var rootCount = 0
+-                    var rootName = ""
+-                    var event = parser.eventType
+-                    while (event != XmlPullParser.END_DOCUMENT) {
+-                        when (event) {
+-                            XmlPullParser.START_TAG -> {
+-                                val local = parser.name.substringAfter(':').lowercase(Locale.ROOT)
+-                                if (depth == 0) {
+-                                    rootCount++
+-                                    rootName = local
+-                                }
+-                                depth++
+-                                if (local == "rootfile") {
+-                                    val fullPath = parser.getAttributeValue(null, "full-path")
+-                                    if (!fullPath.isNullOrBlank()) {
+-                                        rootfiles += decodeHref(fullPath.trim())
++                    parsePackageXml(stream) { bytes ->
++                        val parsedRootfiles = mutableListOf<String>()
++                        val parser = Xml.newPullParser()
++                        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
++                        runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
++                        parser.setInput(bytes.inputStream(), "UTF-8")
++                        var depth = 0
++                        var rootCount = 0
++                        var rootName = ""
++                        var event = parser.eventType
++                        while (event != XmlPullParser.END_DOCUMENT) {
++                            when (event) {
++                                XmlPullParser.START_TAG -> {
++                                    val local = parser.name.substringAfter(':').lowercase(Locale.ROOT)
++                                    if (depth == 0) {
++                                        rootCount++
++                                        rootName = local
++                                    }
++                                    depth++
++                                    if (local == "rootfile") {
++                                        val fullPath = parser.getAttributeValue(null, "full-path")
++                                        if (!fullPath.isNullOrBlank()) {
++                                            parsedRootfiles += decodeHref(fullPath.trim())
++                                        }
+                                     }
+                                 }
++                                XmlPullParser.END_TAG -> {
++                                    depth--
++                                }
+                             }
+-                            XmlPullParser.END_TAG -> {
+-                                depth--
+-                            }
++                            event = parser.next()
+                         }
+-                        event = parser.next()
+-                    }
+-                    if (rootCount != 1 || rootName != "container") {
+-                        return PackageInspection.Invalid("META-INF/container.xml does not have a valid container root element.")
+-                    }
++                        check(rootCount == 1 && rootName == "container" && depth == 0) {
++                            "META-INF/container.xml does not have a valid closed container root element."
++                        }
++                        parsedRootfiles
++                    }.also { rootfiles.addAll(it) }
+                 }
+             } catch (e: Exception) {
+                 return PackageInspection.Invalid(
+@@ -2854,10 +2864,64 @@ document.addEventListener('selectionchange', function() {
+     private fun findOpfPath(zip: ZipFile): String? =
+         (inspectPackageContainer(zip) as? PackageInspection.Found)?.opfPath
+ 
+-    private fun parseOpf(stream: InputStream, opfPath: String): OpfInfo {
++    private fun parseOpf(stream: InputStream, opfPath: String): OpfInfo =
++        parsePackageXml(stream) { bytes -> parseOpfOnce(bytes.inputStream(), opfPath) }
++
++    /**
++     * Narrow in-memory XML recovery for common publisher metadata mistakes.
++     * Never repair element structure, guess a spine, resolve external entities, or rewrite a ZIP.
++     */
++    private fun <T> parsePackageXml(stream: InputStream, parse: (ByteArray) -> T): T {
++        val output = java.io.ByteArrayOutputStream()
++        val buffer = ByteArray(8192)
++        while (true) {
++            val count = stream.read(buffer)
++            if (count < 0) break
++            check(output.size().toLong() + count <= 16L * 1024 * 1024) {
++                "EPUB package metadata exceeds the 16 MiB parsing limit."
++            }
++            output.write(buffer, 0, count)
++        }
++        val bytes = output.toByteArray()
++        return try {
++            parse(bytes)
++        } catch (first: Exception) {
++            val original = bytes.toString(Charsets.UTF_8)
++            val repaired = repairPackageXmlText(original)
++            if (repaired == original) throw first
++            try {
++                parse(repaired.toByteArray(Charsets.UTF_8))
++            } catch (_: Exception) {
++                throw first
++            }
++        }
++    }
++
++    internal fun repairPackageXmlText(xml: String): String {
++        // Leave declarations (and possible custom entity semantics) alone. Normal well-formed
++        // DOCTYPE documents already take the first parse path.
++        if (xml.contains("<!DOCTYPE", ignoreCase = true)) return xml
++        val named = mapOf(
++            "nbsp" to "160", "ndash" to "8211", "mdash" to "8212",
++            "lsquo" to "8216", "rsquo" to "8217", "ldquo" to "8220", "rdquo" to "8221",
++            "hellip" to "8230", "copy" to "169", "reg" to "174", "trade" to "8482"
++        )
++        val pattern = Regex("""(?s)<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|&(?:[A-Za-z][A-Za-z0-9._:-]*;|#[0-9]+;|#x[0-9a-fA-F]+;)?""")
++        return pattern.replace(xml.removePrefix("\uFEFF")) { token ->
++            val value = token.value
++            if (value == "&") "&amp;"
++            else if (value.startsWith("&")) {
++                val numeric = named[value.drop(1).dropLast(1)]
++                if (numeric != null) "&#$numeric;" else value
++            } else value
++        }
++    }
++
++    private fun parseOpfOnce(stream: InputStream, opfPath: String): OpfInfo {
+         val opfDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+         val parser = Xml.newPullParser()
+         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
++        runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
+         parser.setInput(stream, "UTF-8")
+ 
+         data class TitleCandidate(val id: String, val text: String)
+@@ -2886,19 +2950,19 @@ document.addEventListener('selectionchange', function() {
+                     when (tag) {
+                         "title" -> {
+                             val id = parser.getAttributeValue(null, "id").orEmpty().trim()
+-                            val value = readTextSafe(parser)
++                            val value = readTextSafe(parser, requireClosed = true)
+                             depth-- // readTextSafe consumes matching END_TAG
+                             if (value.isNotBlank()) {
+                                 titleCandidates += TitleCandidate(id, value)
+                             }
+                         }
+                         "creator" -> {
+-                            val value = readTextSafe(parser)
++                            val value = readTextSafe(parser, requireClosed = true)
+                             depth--
+                             if (author.isBlank()) author = value
+                         }
+                         "language" -> {
+-                            val value = readTextSafe(parser)
++                            val value = readTextSafe(parser, requireClosed = true)
+                             depth--
+                             if (language.isBlank()) language = value
+                         }
+@@ -2914,7 +2978,7 @@ document.addEventListener('selectionchange', function() {
+                                 .orEmpty()
+                             val prop = parser.getAttributeValue(null, "property")?.trim().orEmpty()
+                             if (refines.isNotBlank() && prop.equals("title-type", ignoreCase = true)) {
+-                                val metaText = readTextSafe(parser).lowercase(Locale.ROOT)
++                                val metaText = readTextSafe(parser, requireClosed = true).lowercase(Locale.ROOT)
+                                 depth--
+                                 if (metaText.isNotBlank()) {
+                                     titleTypes[refines] = metaText
+@@ -2948,8 +3012,8 @@ document.addEventListener('selectionchange', function() {
+             }
+             event = parser.next()
+         }
+-        check(rootCount == 1 && rootTag == "package") {
+-            "EPUB package document has an invalid root element."
++        check(rootCount == 1 && rootTag == "package" && depth == 0) {
++            "EPUB package document has an invalid or unclosed root element."
+         }
+ 
+         val title = titleCandidates.firstOrNull { cand ->
+@@ -3293,7 +3357,7 @@ document.addEventListener('selectionchange', function() {
+         return CanonicalMediaIdentity.percentDecode(raw)
+     }
+ 
+-    private fun readTextSafe(parser: XmlPullParser): String {
++    private fun readTextSafe(parser: XmlPullParser, requireClosed: Boolean = false): String {
+         val sb = StringBuilder()
+         var depth = 1
+         while (depth > 0) {
+@@ -3304,6 +3368,7 @@ document.addEventListener('selectionchange', function() {
+                 XmlPullParser.END_DOCUMENT -> break
+             }
+         }
++        check(!requireClosed || depth == 0) { "Unclosed EPUB metadata element." }
+         return sb.toString().trim()
+     }
+ 
+diff --git a/app/src/main/java/com/example/export/ExportChaptersActivity.kt b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+index ab1c1f5..9487c41 100644
+--- a/app/src/main/java/com/example/export/ExportChaptersActivity.kt
++++ b/app/src/main/java/com/example/export/ExportChaptersActivity.kt
+@@ -306,6 +306,7 @@ private fun ExportChaptersScreen(
+     val persistedRecoverableLedger = remember(
+         persistedLedgers,
+         draft.sourceKey,
++        draft.selectedFolderUri,
+         hasActiveTerminalRun,
+         isOwnedRunRunning,
+         isOtherRunRunning,
+@@ -317,6 +318,7 @@ private fun ExportChaptersScreen(
+             persistedLedgers.firstOrNull {
+                 !it.isActive &&
+                     it.sourceKey == draft.sourceKey &&
++                    it.matchesRecoveryDestination(draft.selectedFolderUri) &&
+                     it.runId != draft.dismissedRunId &&
+                     it.hasAnyFailedOrRemaining
+             }
+diff --git a/app/src/main/java/com/example/export/ExportLedgerModels.kt b/app/src/main/java/com/example/export/ExportLedgerModels.kt
+index a5b2881..55c0551 100644
+--- a/app/src/main/java/com/example/export/ExportLedgerModels.kt
++++ b/app/src/main/java/com/example/export/ExportLedgerModels.kt
+@@ -310,6 +310,10 @@ data class ExportRunLedger(
+     val headline: String = "",
+     val subheadline: String = ""
+ ) {
++    /** An old failure is recoverable in this wizard only for its original selected root. */
++    fun matchesRecoveryDestination(selectedFolderUri: String): Boolean =
++        selectedFolderUri.isNotBlank() && outputTreeUri == selectedFolderUri
++
+     val counts: ChapterCounts
+         get() = ExportRunSummaryReducer.computeCounts(chapterResults)
+ 
+diff --git a/app/src/main/java/com/example/ui/AudiobooksViewModel.kt b/app/src/main/java/com/example/ui/AudiobooksViewModel.kt
+index 8d76d98..6eaa35f 100644
+--- a/app/src/main/java/com/example/ui/AudiobooksViewModel.kt
++++ b/app/src/main/java/com/example/ui/AudiobooksViewModel.kt
+@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
+ 
+ class AudiobooksViewModel(application: Application) : AndroidViewModel(application) {
+     private val app = application as LexiVoiceApplication
+@@ -101,6 +103,10 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
+         }
+     }
+ 
++    fun removeAllAudioWatchFolders() {
++        viewModelScope.launch { repo.removeAllAudioWatchFolders() }
++    }
++
+     fun refreshAudioWatchFolder(scope: FolderScopeEntity) {
+         viewModelScope.launch {
+             _isScanning.value = true
+@@ -246,19 +252,23 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
+         }
+         _folderImport.value = FolderImportState.Busy
+         viewModelScope.launch {
+-            val tree = runCatching { DocumentFile.fromTreeUri(app, treeUri) }.getOrNull()
+-            val mapDoc = runCatching { tree?.findFile("sync_map.json") }.getOrNull()
+-            if (mapDoc == null || !mapDoc.isFile) {
++            val mapDoc = withContext(Dispatchers.IO) {
++                val tree = runCatching { DocumentFile.fromTreeUri(app, treeUri) }.getOrNull()
++                runCatching { tree?.findFile("sync_map.json")?.takeIf { it.isFile } }.getOrNull()
++            }
++            if (mapDoc == null) {
+                 _folderImport.value = FolderImportState.Message(
+                     "That folder has no sync_map.json. Pick the folder the map sits in."
+                 )
+                 return@launch
+             }
+-            val text = runCatching {
+-                app.contentResolver.openInputStream(mapDoc.uri)
+-                    ?.bufferedReader()
+-                    ?.use { it.readText() }
+-            }.getOrNull()
++            val text = withContext(Dispatchers.IO) {
++                runCatching {
++                    app.contentResolver.openInputStream(mapDoc.uri)
++                        ?.bufferedReader()
++                        ?.use { it.readText() }
++                }.getOrNull()
++            }
+             if (text.isNullOrBlank()) {
+                 _folderImport.value = FolderImportState.Message(
+                     "sync_map.json could not be read. The folder permission may have expired — pick it again."
+diff --git a/app/src/main/java/com/example/ui/LibraryViewModel.kt b/app/src/main/java/com/example/ui/LibraryViewModel.kt
+index 6b89b26..db44b1a 100644
+--- a/app/src/main/java/com/example/ui/LibraryViewModel.kt
++++ b/app/src/main/java/com/example/ui/LibraryViewModel.kt
+@@ -416,6 +416,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
+         }
+     }
+ 
++    fun removeAllBookWatchFolders() {
++        viewModelScope.launch {
++            _selectedFolderFilter.value = null
++            libraryRepo.removeAllBookWatchFolders()
++        }
++    }
++
+     fun syncNow() {
+         FolderSyncWorker.triggerImmediate(app)
+         viewModelScope.launch {
+diff --git a/app/src/main/java/com/example/ui/screens/AudioFoldersScreen.kt b/app/src/main/java/com/example/ui/screens/AudioFoldersScreen.kt
+index e6b56f2..17711fc 100644
+--- a/app/src/main/java/com/example/ui/screens/AudioFoldersScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/AudioFoldersScreen.kt
+@@ -126,6 +126,7 @@ fun AudioFoldersScreen(
+     var showDirectExcludeDialog by remember { mutableStateOf(false) }
+     var showNeedPermissionDialog by remember { mutableStateOf(false) }
+     var pendingRemoveGroup by remember { mutableStateOf<CanonicalFolderGroup?>(null) }
++    var confirmRemoveAll by remember { mutableStateOf(false) }
+     var pendingExclusion by remember { mutableStateOf<PendingAudioExclusion?>(null) }
+     var customDirectPath by remember {
+         mutableStateOf(Environment.getExternalStorageDirectory().absolutePath + "/Audiobooks")
+@@ -219,6 +220,11 @@ fun AudioFoldersScreen(
+                     )
+                 },
+                 actions = {
++                    TextButton(
++                        onClick = { confirmRemoveAll = true },
++                        enabled = watchGroups.isNotEmpty() && !isScanning,
++                        modifier = Modifier.testTag("audio_folders_remove_all")
++                    ) { Text("Remove all") }
+                     IconButton(
+                         onClick = { viewModel.scanFoldersForM4b() },
+                         modifier = Modifier.testTag("audio_folders_refresh_all")
+@@ -496,6 +502,27 @@ fun AudioFoldersScreen(
+         )
+     }
+ 
++    if (confirmRemoveAll) {
++        AlertDialog(
++            onDismissRequest = { confirmRemoveAll = false },
++            title = { Text("Remove all audio folders?") },
++            text = { Text("This clears only watched audio folders. Excluded folders, saved export folders, Book folders, all library entries, and progress stay unchanged. No files are deleted.") },
++            confirmButton = {
++                Button(
++                    onClick = {
++                        confirmRemoveAll = false
++                        viewModel.removeAllAudioWatchFolders()
++                    },
++                    enabled = !isScanning,
++                    modifier = Modifier.testTag("audio_folders_remove_all_confirm")
++                ) { Text("Remove all") }
++            },
++            dismissButton = {
++                TextButton(onClick = { confirmRemoveAll = false }) { Text("Cancel") }
++            }
++        )
++    }
++
+     pendingRemoveGroup?.let { group ->
+         AlertDialog(
+             onDismissRequest = { pendingRemoveGroup = null },
+diff --git a/app/src/main/java/com/example/ui/screens/FoldersAndPermissionsScreen.kt b/app/src/main/java/com/example/ui/screens/FoldersAndPermissionsScreen.kt
+index 6b330bc..387db9a 100644
+--- a/app/src/main/java/com/example/ui/screens/FoldersAndPermissionsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/FoldersAndPermissionsScreen.kt
+@@ -101,6 +101,7 @@ fun FoldersAndPermissionsScreen(
+     var showDirectPathDialog by remember { mutableStateOf(false) }
+     var showNeedPermissionDialog by remember { mutableStateOf(false) }
+     var pendingRemoveGroup by remember { mutableStateOf<CanonicalFolderGroup?>(null) }
++    var confirmRemoveAll by remember { mutableStateOf(false) }
+     var customDirectPath by remember {
+         mutableStateOf(Environment.getExternalStorageDirectory().absolutePath + "/Books")
+     }
+@@ -152,6 +153,11 @@ fun FoldersAndPermissionsScreen(
+                     )
+                 },
+                 actions = {
++                    TextButton(
++                        onClick = { confirmRemoveAll = true },
++                        enabled = groups.isNotEmpty() && !scanProgress.isScanning,
++                        modifier = Modifier.testTag("book_folders_remove_all")
++                    ) { Text("Remove all") }
+                     IconButton(
+                         onClick = { viewModel.syncNow() },
+                         modifier = Modifier.testTag("folders_refresh_all")
+@@ -357,6 +363,27 @@ fun FoldersAndPermissionsScreen(
+         )
+     }
+ 
++    if (confirmRemoveAll) {
++        AlertDialog(
++            onDismissRequest = { confirmRemoveAll = false },
++            title = { Text("Remove all book folders?") },
++            text = { Text("This clears only watched book folders. Audio folders, exclusions, all library entries, and progress stay unchanged. No files are deleted.") },
++            confirmButton = {
++                Button(
++                    onClick = {
++                        confirmRemoveAll = false
++                        viewModel.removeAllBookWatchFolders()
++                    },
++                    enabled = !scanProgress.isScanning,
++                    modifier = Modifier.testTag("book_folders_remove_all_confirm")
++                ) { Text("Remove all") }
++            },
++            dismissButton = {
++                TextButton(onClick = { confirmRemoveAll = false }) { Text("Cancel") }
++            }
++        )
++    }
++
+     pendingRemoveGroup?.let { group ->
+         val bookCount = bookCountsByGroup[group.key] ?: 0
+         AlertDialog(
+diff --git a/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt b/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
+index 3ebfe6c..c1fe368 100644
+--- a/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
++++ b/app/src/test/java/com/example/audiobook/FolderSyncMapImportTest.kt
+@@ -399,4 +399,36 @@ class FolderSyncMapImportTest {
+             )
+         )
+     }
++    @Test
++    fun indexedFolderRepairsManyPathsButDoesNotTrustOutsideUris() {
++        val entries = (0 until 500).map { i -> "Chapter $i.mp3" to "$root/Chapter $i.mp3" }
++        val index = FolderSyncMapImport.AudioFolderIndex(entries)
++        val old = map((0 until 500).map { i -> chapter(i, "Chapter $i.mp3", "/elsewhere/Chapter $i.mp3", sentenceCount = 0) })
++        val result = FolderSyncMapImport.resolve(
++            old, root, { uri, _ -> index.contains(uri) }, index::candidates
++        )
++        assertTrue(result.isImportable)
++        assertEquals(500, result.repairedPaths)
++        assertEquals(entries.map { it.second }, result.map.chapters.map { it.fileUri })
++        assertFalse(index.contains("/elsewhere/Chapter 0.mp3"))
++    }
++
++    @Test
++    fun indexedFolderPreservesAmbiguityAndExactSelectedPath() {
++        val first = "$root/one/Chapter.mp3"
++        val second = "$root/two/chapter.mp3"
++        val index = FolderSyncMapImport.AudioFolderIndex(
++            listOf("Chapter.mp3" to first, "chapter.mp3" to second, "Chapter.mp3" to first)
++        )
++        assertEquals(setOf(first, second), index.candidates("CHAPTER.MP3").toSet())
++        val stale = map(listOf(chapter(0, "Chapter.mp3", "/outside/Chapter.mp3")))
++        val ambiguous = FolderSyncMapImport.resolve(stale, root, { uri, _ -> index.contains(uri) }, index::candidates)
++        assertFalse(ambiguous.isImportable)
++        assertEquals(listOf("Chapter.mp3"), ambiguous.ambiguousNames)
++        val selected = map(listOf(chapter(0, "Chapter.mp3", first)))
++        val resolved = FolderSyncMapImport.resolve(selected, root, { uri, _ -> index.contains(uri) }, index::candidates)
++        assertTrue(resolved.isImportable)
++        assertEquals(first, resolved.map.chapters.single().fileUri)
++    }
++
+ }
+diff --git a/app/src/test/java/com/example/data/repo/IndependentFolderScopesTest.kt b/app/src/test/java/com/example/data/repo/IndependentFolderScopesTest.kt
+index f4c32fc..67506e5 100644
+--- a/app/src/test/java/com/example/data/repo/IndependentFolderScopesTest.kt
++++ b/app/src/test/java/com/example/data/repo/IndependentFolderScopesTest.kt
+@@ -219,4 +219,45 @@ class IndependentFolderScopesTest {
+         assertEquals(1, libRepo.allVisibleBooks.first().size)
+         assertEquals("Keep EPUB", libRepo.allVisibleBooks.first().single().title)
+     }
++    @Test
++    fun bulkRemovalClearsOnlyWatchMembershipAndKeepsExistingBooksAudioAndExclusions() = runTest {
++        val db = openDb()
++        val lib = createLibraryRepo(db)
++        val audio = createAudioRepo(db, lib)
++        val roots = listOf("SharedMedia", "OtherMedia").map {
++            "content://com.android.externalstorage.documents/tree/primary%3A$it"
++        }
++        for (root in roots) {
++            lib.addSafFolderAndScan(Uri.parse(root))
++            audio.addAudioWatchFolder(root, "Shared", false, scanAfter = false)
++            audio.addAudioExclusion(root, "Excluded", false, ExclusionExistingRowsAction.KEEP_VISIBLE)
++        }
++        val root = roots.first()
++        val book = BookEntity(
++            fileKey = "$root/keep.epub", folderKey = root, isDirectPath = false,
++            title = "Keep this EPUB", author = "A", provenance = MediaProvenance.AUTO_SCAN.name
++        )
++        db.bookDao().upsertBook(book)
++        val audiobook = AudiobookEntity(
++            title = "Keep audio", author = "A", fileUri = "$root/keep.mp3", isDirectPath = false,
++            durationMs = 60_000L, lastPositionMs = 17_000L, provenance = MediaProvenance.MANUAL_FILE.name
++        )
++        db.audiobookDao().upsertAudiobook(audiobook)
++        val oldBooks = db.bookDao().getAllBooksOnce()
++        val oldAudio = db.audiobookDao().getAllAudiobooksOnce()
++        lib.removeAllBookWatchFolders()
++        assertTrue(db.folderDao().getAllFolders().isEmpty())
++        assertTrue(db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.EPUB_WATCH.name).isEmpty())
++        assertEquals(2, db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.AUDIO_WATCH.name).size)
++        assertEquals(2, db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.AUDIO_EXCLUDED.name).size)
++        audio.removeAllAudioWatchFolders()
++        assertTrue(db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.AUDIO_WATCH.name).isEmpty())
++        assertEquals(2, db.folderScopeDao().getScopesByTypeOnce(FolderScopeType.AUDIO_EXCLUDED.name).size)
++        assertEquals(oldBooks, db.bookDao().getAllBooksOnce())
++        assertEquals(oldAudio, db.audiobookDao().getAllAudiobooksOnce())
++        for (uri in roots) {
++            assertEquals(setOf("AUDIO_EXCLUDED:$uri"), db.uriGrantDao().getOwnersForUri(uri).map { it.ownerId }.toSet())
++        }
++    }
++
+ }
+diff --git a/app/src/test/java/com/example/epub/EpubIndexValidationTest.kt b/app/src/test/java/com/example/epub/EpubIndexValidationTest.kt
+index 7bbea64..255d784 100644
+--- a/app/src/test/java/com/example/epub/EpubIndexValidationTest.kt
++++ b/app/src/test/java/com/example/epub/EpubIndexValidationTest.kt
+@@ -201,4 +201,40 @@ class EpubIndexValidationTest {
+             assertEquals("Plus Book", (indexed as EpubParser.EpubIndexResult.Valid).metadata.title)
+         }
+     }
++    @Test
++    fun unclosedPackageOrEmptyPackageNeverIndexesEvenWithHtml() {
++        for (opf in listOf("<package>", "<package/>", "<package><metadata><title>Incomplete</title></metadata></package>")) {
++            val file = makeZip(mapOf(
++                "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""",
++                "content.opf" to opf,
++                "ch1.xhtml" to "<html><body>Fallback text is not proof of a valid package</body></html>"
++            ))
++            ZipFile(file).use { zip ->
++                assertTrue(EpubParser.indexZipForLibrary(zip, "invalid.epub") is EpubParser.EpubIndexResult.Invalid)
++            }
++        }
++    }
++
++    @Test
++    fun repairablePublisherMetadataIsReadWithoutMutatingArchive() {
++        val file = makeZip(mapOf(
++            "META-INF/container.xml" to """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""",
++            "content.opf" to """<package><metadata><title>Books &amp; Tales &mdash; 1</title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""",
++            "ch1.xhtml" to "<html><body>Chapter one</body></html>"
++        ))
++        val before = file.readBytes()
++        ZipFile(file).use { zip ->
++            val result = EpubParser.indexZipForLibrary(zip, "repairable.epub")
++            assertTrue(result is EpubParser.EpubIndexResult.Valid)
++            assertEquals("Books & Tales — 1", (result as EpubParser.EpubIndexResult.Valid).metadata.title)
++        }
++        assertTrue(before.contentEquals(file.readBytes()))
++        assertEquals(
++            """<title>A &amp; B &#160; &amp; <![CDATA[C & D]]><!-- x & y --></title>""",
++            EpubParser.repairPackageXmlText("""<title>A & B &nbsp; &amp; <![CDATA[C & D]]><!-- x & y --></title>""")
++        )
++        val declared = """<!DOCTYPE package SYSTEM "file:///not-read"><package>&unknown;</package>"""
++        assertEquals(declared, EpubParser.repairPackageXmlText(declared))
++    }
++
+ }
+diff --git a/app/src/test/java/com/example/export/ExportIntegrityAndRetryTest.kt b/app/src/test/java/com/example/export/ExportIntegrityAndRetryTest.kt
+index 1e7ff1a..0b75882 100644
+--- a/app/src/test/java/com/example/export/ExportIntegrityAndRetryTest.kt
++++ b/app/src/test/java/com/example/export/ExportIntegrityAndRetryTest.kt
+@@ -1178,6 +1178,10 @@ class ExportIntegrityAndRetryTest {
+             ChapterExportStatus.NOT_ATTEMPTED, byIndex[1]?.status)
+         assertEquals(ChapterExportStatus.NOT_ATTEMPTED, byIndex[2]?.status)
+         assertTrue(reconciled.headline.contains("interrupted"))
++        assertTrue(reconciled.matchesRecoveryDestination("content://tree/exports"))
++        assertFalse(reconciled.matchesRecoveryDestination("content://tree/different"))
++        assertFalse(reconciled.matchesRecoveryDestination(""))
++
+ 
+         // Bounded retention test: store retains at most MAX_PERSISTED_RUNS (10)
+         for (i in 1..15) {
