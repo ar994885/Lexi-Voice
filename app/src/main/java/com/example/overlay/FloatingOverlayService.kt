@@ -273,7 +273,7 @@ class FloatingOverlayService : Service() {
             setImageResource(R.drawable.ic_play_arrow)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#994626"))
+                setColor(Color.parseColor("#D97736"))
             }
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = "Play or pause"
