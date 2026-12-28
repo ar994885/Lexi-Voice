@@ -138,4 +138,67 @@ class EpubIndexValidationTest {
         assertTrue(!res.completed)
         assertTrue(res.unavailableCount > 0)
     }
+
+    @Test
+    fun malformedContainerOrOpf_isRejectedEvenWhenHtmlExists_andPlusHrefResolvesCleanly() {
+        // 1. Trailing malformed XML after <rootfile/> inside container.xml must reject even if ch1.xhtml exists.
+        val trailingMalformedContainer = makeZip(
+            mapOf(
+                "META-INF/container.xml" to """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container><broken>""",
+                "content.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Book</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""",
+                "ch1.xhtml" to "<html><body><p>Hello</p></body></html>"
+            )
+        )
+        ZipFile(trailingMalformedContainer).use { zip ->
+            assertTrue(EpubParser.indexZipForLibrary(zip, "trailing.epub") is EpubParser.EpubIndexResult.Invalid)
+        }
+
+        // 2. Valid container.xml with no rootfile + HTML present -> Invalid.
+        val missingRootfileWithHtml = makeZip(
+            mapOf(
+                "META-INF/container.xml" to """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles/></container>""",
+                "ch1.xhtml" to "<html><body><p>Hello</p></body></html>"
+            )
+        )
+        ZipFile(missingRootfileWithHtml).use { zip ->
+            assertTrue(EpubParser.indexZipForLibrary(zip, "noroot.epub") is EpubParser.EpubIndexResult.Invalid)
+        }
+
+        // 3. Container names missing OPF + HTML present -> Invalid.
+        val missingNamedOpfWithHtml = makeZip(
+            mapOf(
+                "META-INF/container.xml" to """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/missing.opf"/></rootfiles></container>""",
+                "OEBPS/ch1.xhtml" to "<html><body><p>Hello</p></body></html>"
+            )
+        )
+        ZipFile(missingNamedOpfWithHtml).use { zip ->
+            assertTrue(EpubParser.indexZipForLibrary(zip, "missing_opf.epub") is EpubParser.EpubIndexResult.Invalid)
+        }
+
+        // 4. Malformed OPF XML + HTML present -> Invalid.
+        val malformedOpfWithHtml = makeZip(
+            mapOf(
+                "META-INF/container.xml" to """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""",
+                "content.opf" to """<package><metadata><dc:title>Broken</package>""",
+                "ch1.xhtml" to "<html><body><p>Hello</p></body></html>"
+            )
+        )
+        ZipFile(malformedOpfWithHtml).use { zip ->
+            assertTrue(EpubParser.indexZipForLibrary(zip, "bad_opf.epub") is EpubParser.EpubIndexResult.Invalid)
+        }
+
+        // 5. Valid container/OPF with '+' and '%20' in paths decodes cleanly without converting '+' to space.
+        val plusHrefValid = makeZip(
+            mapOf(
+                "META-INF/container.xml" to """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="ops+dir/my%20book+1.opf"/></rootfiles></container>""",
+                "ops+dir/my book+1.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Plus Book</dc:title></metadata><manifest><item id="c1" href="ch+1%20a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>""",
+                "ops+dir/ch+1 a.xhtml" to "<html><body><p>Plus content</p></body></html>"
+            )
+        )
+        ZipFile(plusHrefValid).use { zip ->
+            val indexed = EpubParser.indexZipForLibrary(zip, "plus.epub")
+            assertTrue(indexed is EpubParser.EpubIndexResult.Valid)
+            assertEquals("Plus Book", (indexed as EpubParser.EpubIndexResult.Valid).metadata.title)
+        }
+    }
 }

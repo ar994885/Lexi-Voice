@@ -252,18 +252,10 @@
   }
 
   function pageStep() {
-    var vw = viewportW();
-    if (condenseScale() !== 1) return vw;
-    if (CFG.wideSpread && vw >= 660) return vw;
-
-    var body = document.body;
-    if (body) {
-      var cs = global.getComputedStyle(body);
-      var colW = parseFloat(cs.columnWidth);
-      var gap = parseFloat(cs.columnGap) || 0;
-      if (isFinite(colW) && colW > 0) return Math.max(1, colW + gap);
-    }
-    return vw;
+    // Always use the exact visual viewport width as the column/page stride so CSS
+    // subpixel rounding of (columnWidth + columnGap) can never drift columns off-grid
+    // or feed back into body.width across repeated turns (D2).
+    return viewportW();
   }
 
   function bridge() {
@@ -352,6 +344,23 @@
         'column-fill:auto!important;-webkit-column-fill:auto!important;' +
         'transform-origin:0 0!important;' +
         'word-wrap:break-word!important;overflow-wrap:break-word!important;}' +
+        'html>body a,html>body li,html>body p,html>body blockquote,html>body div,html>body span,' +
+        'html>body h1,html>body h2,html>body h3,html>body h4,html>body h5,html>body h6,' +
+        'html>body td,html>body th,html>body code,html>body pre,' +
+        '#lexi-turn-stage .lexi-clone a,#lexi-turn-stage .lexi-clone li,#lexi-turn-stage .lexi-clone p,' +
+        '#lexi-turn-stage .lexi-clone blockquote,#lexi-turn-stage .lexi-clone div,#lexi-turn-stage .lexi-clone span,' +
+        '#lexi-turn-stage .lexi-clone td,#lexi-turn-stage .lexi-clone th,#lexi-turn-stage .lexi-clone code,' +
+        '#lexi-turn-stage .lexi-clone pre{' +
+        'overflow-wrap:anywhere!important;word-break:break-word!important;box-sizing:border-box!important;}' +
+        'html>body a,html>body li,html>body p,html>body blockquote,html>body div,' +
+        'html>body ol,html>body ul,html>body table,html>body pre,' +
+        'html>body h1,html>body h2,html>body h3,html>body h4,html>body h5,html>body h6,' +
+        '#lexi-turn-stage .lexi-clone a,#lexi-turn-stage .lexi-clone li,#lexi-turn-stage .lexi-clone p,' +
+        '#lexi-turn-stage .lexi-clone ol,#lexi-turn-stage .lexi-clone ul,#lexi-turn-stage .lexi-clone table,' +
+        '#lexi-turn-stage .lexi-clone pre{' +
+        'max-width:100%!important;box-sizing:border-box!important;}' +
+        'html>body table,#lexi-turn-stage .lexi-clone table{table-layout:fixed!important;}' +
+        'html>body pre,#lexi-turn-stage .lexi-clone pre{white-space:pre-wrap!important;}' +
         'figure,img,svg,table,pre,h1,h2,h3,h4,h5,h6{break-inside:avoid-column;-webkit-column-break-inside:avoid;}' +
         'p,li,blockquote{orphans:2;widows:2;}' +
         'img,svg,video,figure{max-width:100%!important;max-height:calc(100vh - ' + (vertical + 28) + 'px)!important;' +
@@ -402,13 +411,14 @@
     body.style.setProperty('overflow-y', 'visible', 'important');
     body.style.setProperty('transform', 'none', 'important');
     var s = condenseScale();
+    var bodySw = body.scrollWidth || 0;
     var sw = s === 1
       ? Math.max(
-          body.scrollWidth || 0,
-          de ? de.scrollWidth : 0,
-          de ? de.clientWidth : 0
+          bodySw,
+          de ? de.clientWidth : 0,
+          W
         )
-      : Math.max(body.scrollWidth || 0, W / s) * s;
+      : Math.max(bodySw, W / s) * s;
     if (prevTransform) {
       body.style.setProperty('transform', prevTransform, 'important');
     } else {
@@ -782,7 +792,7 @@
     if (!clone) return;
     var W = S.pageW;
     var s = condenseScale();
-    var x = -(pageIdx * W);
+    var x = -Math.round(pageIdx * W);
     clone.style.setProperty('transform-origin', '0 0', 'important');
     if (mirror) {
       if (s === 1) {

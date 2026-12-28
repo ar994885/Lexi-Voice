@@ -463,12 +463,31 @@ fun ReaderTypographySheet(
                         HorizontalDivider()
 
                         // Font Size Slider + Steppers (12sp..36sp)
+                        val publisherBaseSizeUi =
+                            readerSettings.usePublisherStyling && readerSettings.typography.publisherTypography
+                        val publisherFontSizeActive = isPublisherFontSizeActive(readerSettings)
+                        val fontSizeLabel = formatFontSizeLabel(readerSettings)
+                        val savedSp = readerSettings.fontSizeSp.roundToInt()
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Font Size", style = MaterialTheme.typography.titleSmall)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            ) {
+                                Text("Font Size", style = MaterialTheme.typography.titleSmall)
+                                if (publisherBaseSizeUi) {
+                                    Text(
+                                        text = fontSizeLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.testTag("sheet_font_size_label")
+                                    )
+                                }
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
@@ -483,41 +502,51 @@ fun ReaderTypographySheet(
                                     modifier = Modifier.testTag("sheet_font_minus")
                                 ) {
                                     Icon(Icons.Default.Remove, contentDescription = "Decrease Font Size")
-                    }
-                    Text(
-                        text = "${readerSettings.fontSizeSp.roundToInt()} sp",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    IconButton(
-                        onClick = {
-                            onUpdateSettings {
-                                it.copy(
-                                    fontSizeSp = (it.fontSizeSp + 1f).coerceIn(12f, 36f),
-                                    typography = it.typography.copy(overrideTextSize = true)
-                                        .withExplicitOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+                                }
+                                Text(
+                                    text = "$savedSp sp",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (publisherFontSizeActive) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = if (!publisherBaseSizeUi) {
+                                        Modifier.testTag("sheet_font_size_label")
+                                    } else {
+                                        Modifier
+                                    }
                                 )
+                                IconButton(
+                                    onClick = {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                fontSizeSp = (it.fontSizeSp + 1f).coerceIn(12f, 36f),
+                                                typography = it.typography.copy(overrideTextSize = true)
+                                                    .withExplicitOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("sheet_font_plus")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Increase Font Size")
+                                }
                             }
-                        },
-                        modifier = Modifier.testTag("sheet_font_plus")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Increase Font Size")
-                    }
-                }
-            }
-            ReaderSettledSlider(
-                value = readerSettings.fontSizeSp.coerceIn(12f, 36f),
-                onValueChange = { sz ->
-                    onUpdateSettings {
-                        it.copy(
-                            fontSizeSp = sz,
-                            typography = it.typography.copy(overrideTextSize = true)
-                                .withExplicitOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+                        }
+                        ReaderSettledSlider(
+                            value = readerSettings.fontSizeSp.coerceIn(12f, 36f),
+                            onValueChange = { sz ->
+                                onUpdateSettings {
+                                    it.copy(
+                                        fontSizeSp = sz,
+                                        typography = it.typography.copy(overrideTextSize = true)
+                                            .withExplicitOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+                                    )
+                                }
+                            },
+                            valueRange = 12f..36f,
+                            modifier = Modifier.testTag("sheet_font_size_slider")
                         )
-                    }
-                },
-                valueRange = 12f..36f,
-                modifier = Modifier.testTag("sheet_font_size_slider")
-            )
 
             // Font Family & Custom Font Picker Button
             Row(
@@ -1639,5 +1668,19 @@ fun InBookSearchSheet(
                 }
             }
         }
+    }
+}
+
+internal fun isPublisherFontSizeActive(settings: ReaderSettings): Boolean =
+    settings.usePublisherStyling &&
+        settings.typography.publisherTypography &&
+        !settings.typography.effectiveOverride(com.example.data.prefs.TypographyOverrideField.TEXT_SIZE)
+
+internal fun formatFontSizeLabel(settings: ReaderSettings): String {
+    val savedSp = settings.fontSizeSp.roundToInt()
+    return when {
+        isPublisherFontSizeActive(settings) -> "Publisher default • saved $savedSp sp"
+        settings.usePublisherStyling && settings.typography.publisherTypography -> "Override $savedSp sp"
+        else -> "$savedSp sp"
     }
 }

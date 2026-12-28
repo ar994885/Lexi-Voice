@@ -94,11 +94,18 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
 
     val database: LexiDatabase by lazy { LexiDatabase.getInstance(this) }
     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(this) }
+    val mediaIdentityCoordinator: com.example.data.repo.MediaIdentityCoordinator by lazy {
+        com.example.data.repo.MediaIdentityCoordinator(database)
+    }
     val libraryRepository: LibraryRepository by lazy {
         LibraryRepository(
             context = this,
             bookDao = database.bookDao(),
-            folderDao = database.folderDao()
+            folderDao = database.folderDao(),
+            identityCoordinator = mediaIdentityCoordinator,
+            mediaAliasDao = database.mediaAliasDao(),
+            folderScopeDao = database.folderScopeDao(),
+            uriGrantDao = database.uriGrantDao()
         )
     }
     val audiobookRepository: AudiobookRepository by lazy {
@@ -107,7 +114,10 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
             audiobookDao = database.audiobookDao(),
             folderDao = database.folderDao(),
             preferencesRepository = preferencesRepository,
-            libraryRepository = libraryRepository
+            libraryRepository = libraryRepository,
+            identityCoordinator = mediaIdentityCoordinator,
+            folderScopeDao = database.folderScopeDao(),
+            uriGrantDao = database.uriGrantDao()
         )
     }
     val backupSyncRepository: BackupSyncRepository by lazy {
@@ -196,6 +206,21 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
         sessionExportObserver.start()
         runCatching {
             FolderSyncWorker.schedulePeriodic(this)
+        }
+        // Post-open idempotent B1–B3 backfill (mirrors DataStore export folders into
+        // folder_scopes + uri_grants and backfills provable canonical keys/aliases).
+        appScope.launch {
+            runCatching {
+                val report = mediaIdentityCoordinator.runPostOpenBackfill(preferencesRepository)
+                Log.i(
+                    TAG,
+                    "media identity backfill: books=${report.booksBackfilled}, " +
+                        "audiobooks=${report.audiobooksBackfilled}, " +
+                        "scopes=${report.folderScopesBackfilled}, " +
+                        "exports=${report.exportFoldersMirrored}, " +
+                        "aliases=${report.aliasesBackfilled}"
+                )
+            }.onFailure { Log.w(TAG, "media identity backfill failed", it) }
         }
         // One-time, and only once: chapters are now one entry per real chapter instead of one per
         // spine document, so every stored chapter index — reading position, bookmarks, cast

@@ -7,8 +7,10 @@ import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.LexiVoiceApplication
+import com.example.audiobook.MediaProvenance
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
+import com.example.data.db.FolderScopeEntity
 import com.example.data.db.LibrarySortOption
 import com.example.data.db.PronunciationScope
 import com.example.data.db.ShelfEntity
@@ -121,6 +123,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val folders: StateFlow<List<WatchedFolderEntity>> = libraryRepo.folders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Independent B5 EPUB watch scopes (`EPUB_WATCH`). */
+    val epubFolderScopes: StateFlow<List<FolderScopeEntity>> = libraryRepo.epubFolderScopes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** All non-alias-hidden EPUB books for accurate per-folder accounting in Book folders. */
+    val allVisibleBooks: StateFlow<List<BookEntity>> = libraryRepo.allVisibleBooks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
@@ -360,6 +370,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun importSingleEpub(
         uri: Uri,
+        allowIntentionalDuplicate: Boolean = false,
         onRejected: (String) -> Unit = {},
         onImported: (Long) -> Unit
     ) {
@@ -370,7 +381,12 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         viewModelScope.launch {
-            when (val result = libraryRepo.importSingleEpubUriChecked(uri)) {
+            when (
+                val result = libraryRepo.importSingleEpubUriChecked(
+                    uri = uri,
+                    allowIntentionalDuplicate = allowIntentionalDuplicate
+                )
+            ) {
                 is com.example.data.repo.SingleImportResult.Imported -> {
                     if (result.book.id > 0L) onImported(result.book.id)
                 }
@@ -389,10 +405,11 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             if (_selectedFolderFilter.value == uriOrPath) {
                 _selectedFolderFilter.value = null
             }
-            // Removing a folder deletes every book it produced, so their bookmarks and
-            // book-scoped rules have to go too.
+            // Removing a folder deletes only its auto-scanned books; manual imports keep their
+            // rows, bookmarks, and book-scoped rules intact.
             val affectedIds = app.database.bookDao()
                 .getBooksForFolder(uriOrPath)
+                .filter { it.provenance != MediaProvenance.MANUAL_IMPORT.name }
                 .map { it.id }
             libraryRepo.removeFolder(uriOrPath)
             purgeBookArtifacts(affectedIds)
@@ -414,6 +431,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             libraryRepo.syncSingleFolder(folder)
         }
+    }
+
+    fun syncEpubScope(scope: FolderScopeEntity) {
+        val matching = folders.value.firstOrNull { it.uriOrPath == scope.rawUriOrPath }
+            ?: WatchedFolderEntity(
+                uriOrPath = scope.rawUriOrPath,
+                displayName = scope.displayName,
+                isDirectPath = scope.isDirectPath,
+                addedAt = scope.addedAt,
+                lastSyncedAt = scope.lastSyncedAt,
+                bookCount = scope.cachedItemCount
+            )
+        syncFolder(matching)
     }
 
     fun commonStorageDirectories(): List<File> {

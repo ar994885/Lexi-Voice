@@ -26,6 +26,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.room.withTransaction
 import com.example.LexiVoiceApplication
 import com.example.MainActivity
 import com.example.data.db.AudiobookEntity
@@ -76,6 +77,16 @@ data class M4bPlaybackState(
     val sourceEpubKey: String? = null,
     val sourceEpubIsDirect: Boolean = false,
     val hasSyncedEpub: Boolean = false,
+    /** True only when a verified local EPUB row exists and its file is readable on this device. */
+    val hasReadableLocalEpub: Boolean = false,
+    /** True when sync map segments contain non-blank spoken text (works without any EPUB). */
+    val hasTranscript: Boolean = false,
+    /** True when sync map segments contain timing entries. */
+    val hasSyncTimings: Boolean = false,
+    /** True when the entity carries a sourceEpubKey hint that cannot be opened locally. */
+    val localEpubHintUnavailable: Boolean = false,
+    /** Monotonic session generation fencing artwork and transcript loads on source switches. */
+    val sessionGeneration: Long = 0L,
     val activeSyncChapterIndex: Int = 0,
     val activeSyncSentenceIndex: Int = -1,
     val activeSyncText: String = ""
@@ -155,14 +166,75 @@ class M4bPlaybackService : Service() {
     private var lastSavedTick: Long = 0L
     private var wasPausedByUser: Boolean = false
     private var loggedSessionActive: Boolean? = null
+    private var cachedCoverBitmap: android.graphics.Bitmap? = null
+    private var cachedCoverPath: String? = null
+    private var cachedCoverBookId: Long = -1L
+    private var cachedCoverGeneration: Long = -1L
+    private var coverLoadJob: Job? = null
 
     /** Collapses the two deliveries of one physical press into one action. */
     private val mediaKeyDebouncer = MediaKeyDebouncer()
 
     private var loadedBookId: Long = -1L
+    private var loadedGeneration: Long = 0L
+    private var isApplyingInitialLoad: Boolean = false
     private var isPlaylistMode: Boolean = false
     private var playlistChapters: List<AudiobookChapterMeta> = emptyList()
     private var playlistChapterFiles: List<Mp3ChapterFileMeta> = emptyList()
+
+    private val progressCoordinator: PlaybackProgressCoordinator by lazy {
+        val app = applicationContext as LexiVoiceApplication
+        PlaybackProgressCoordinator(
+            persistScope = app.appScope,
+            writer = { snapshot ->
+                withContext(Dispatchers.IO) {
+                    app.database.withTransaction {
+                        val audiobookDao = app.database.audiobookDao()
+                        audiobookDao.updatePlaybackProgress(
+                            id = snapshot.audiobookId,
+                            positionMs = snapshot.globalPositionMs,
+                            playedAt = snapshot.recordedAtMs
+                        )
+                        val row = audiobookDao.getAudiobookById(snapshot.audiobookId)
+                        if (row != null) {
+                            val finished = VolumeProgressRules.finishedAfter(
+                                wasFinished = row.isFinished,
+                                positionMs = snapshot.globalPositionMs,
+                                durationMs = snapshot.durationMs
+                            )
+                            if (finished != row.isFinished) {
+                                audiobookDao.updateAudiobookFinished(snapshot.audiobookId, finished)
+                            }
+                        }
+                        // The book's place is written only from a matched sentence. Without one —
+                        // a map re-imported with no timings, or a position outside every segment —
+                        // the reader's bookmark is left alone while audiobook progress is kept.
+                        val epubKey = snapshot.sourceEpubKey
+                        val activeSeg = snapshot.matchedSegment
+                        if (!epubKey.isNullOrBlank() && activeSeg != null) {
+                            val bookDao = app.database.bookDao()
+                            val book = bookDao.getBookByFileKey(epubKey)
+                            if (book != null) {
+                                val safeTotal = book.chapterCount
+                                    .coerceAtLeast(snapshot.fallbackTotalChapters)
+                                    .coerceAtLeast(1)
+                                val pct = ((activeSeg.chapterIndex + 1).toFloat() / safeTotal.toFloat())
+                                    .coerceIn(0f, 1f)
+                                bookDao.updateReadingProgress(
+                                    bookId = book.id,
+                                    chapterIndex = activeSeg.chapterIndex,
+                                    sentenceIndex = activeSeg.sentenceIndex,
+                                    scrollOffset = 0,
+                                    progressPercent = pct,
+                                    lastOpenedAt = snapshot.recordedAtMs
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -239,6 +311,11 @@ class M4bPlaybackService : Service() {
             .build().apply {
                 addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        if (!progressCoordinator.isSessionOpen()) {
+                            if (!isPlaying) releaseWakeLock()
+                            return
+                        }
+                        if (isApplyingInitialLoad) return
                         M4bPlayerStateHolder.updateState { it.copy(isPlaying = isPlaying) }
                         if (isPlaying) {
                             FloatingOverlayController.markActiveSource(UnifiedOverlaySource.AUDIOBOOK)
@@ -255,14 +332,18 @@ class M4bPlaybackService : Service() {
                     }
 
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        if (!progressCoordinator.isSessionOpen() || isApplyingInitialLoad) return
                         if (isPlaylistMode) {
-                            refreshPositionAndSync(computeGlobalPositionMs(this@apply))
+                            val globalPos = computeGlobalPositionMsOrNull(this@apply) ?: return
+                            refreshPositionAndSync(globalPos)
                             persistProgressNow()
                             updateMediaSessionAndNotification()
                         }
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (!progressCoordinator.isSessionOpen() || isApplyingInitialLoad) return
+                        val sessionGen = loadedGeneration
                         if (playbackState == Player.STATE_READY) {
                             if (!isPlaylistMode) {
                                 val dur = duration.coerceAtLeast(0L)
@@ -273,16 +354,24 @@ class M4bPlaybackService : Service() {
                             updateMediaSessionAndNotification()
                         } else if (playbackState == Player.STATE_ENDED) {
                             M4bPlayerStateHolder.updateState { it.copy(isPlaying = false) }
-                            persistProgressNow()
+                            persistProgressNow(expectedGeneration = sessionGen)
                             updateMediaSessionAndNotification()
                             serviceScope.launch {
-                                syncLatestFromDatabase(autoPlayOnNewAfterEnd = true)
+                                if (!progressCoordinator.isCurrentSession(sessionGen)) return@launch
+                                syncLatestFromDatabase(
+                                    autoPlayOnNewAfterEnd = true,
+                                    expectedGeneration = sessionGen
+                                )
                             }
                         }
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
                         Log.e("M4bPlaybackService", "ExoPlayer playback error: ${error.message}", error)
+                        if (!progressCoordinator.isSessionOpen()) {
+                            releaseWakeLock()
+                            return
+                        }
                         M4bPlayerStateHolder.updateState { it.copy(isPlaying = false) }
                         releaseWakeLock()
                         persistProgressNow()
@@ -371,10 +460,17 @@ class M4bPlaybackService : Service() {
 
     private fun loadAudiobook(bookId: Long, autoPlay: Boolean, forceReload: Boolean) {
         val currentId = M4bPlayerStateHolder.state.value.audiobookId
-        if (!forceReload && currentId == bookId && loadedBookId == bookId && (exoPlayer?.mediaItemCount ?: 0) > 0) {
-            startObservingAudiobook(bookId)
+        if (!forceReload &&
+            currentId == bookId &&
+            loadedBookId == bookId &&
+            progressCoordinator.isCurrentSession(loadedGeneration, bookId) &&
+            (exoPlayer?.mediaItemCount ?: 0) > 0
+        ) {
+            startObservingAudiobook(bookId, loadedGeneration)
+            val gen = loadedGeneration
             serviceScope.launch {
-                syncLatestFromDatabase(autoPlayOnNewAfterEnd = autoPlay)
+                syncLatestFromDatabase(autoPlayOnNewAfterEnd = autoPlay, expectedGeneration = gen)
+                if (!progressCoordinator.isCurrentSession(gen, bookId)) return@launch
                 if (autoPlay && exoPlayer?.isPlaying == false) {
                     resumePlayback()
                 }
@@ -382,22 +478,52 @@ class M4bPlaybackService : Service() {
             return
         }
 
+        // Capture and finalize the previous book's position before switching sources or reloading.
+        finalizeCurrentSession("sourceSwitch")
+
         if (TtsStateHolder.state.value.isPlaying) {
             TtsPlaybackService.sendAction(this, TtsPlaybackService.ACTION_PAUSE)
         }
         FloatingOverlayController.markActiveSource(UnifiedOverlaySource.AUDIOBOOK)
 
         bookObserverJob?.cancel()
+        pollerJob?.cancel()
+        isPlaylistMode = false
+        playlistChapters = emptyList()
+        playlistChapterFiles = emptyList()
+        exoPlayer?.pause()
+        exoPlayer?.clearMediaItems()
+        val sessionGen = progressCoordinator.beginSession(bookId)
+        loadedGeneration = sessionGen
         loadedBookId = bookId
+        clearCoverArtCache()
+        M4bPlayerStateHolder.setSyncSegments(emptyList(), bookId)
+        M4bPlayerStateHolder.updateState { prev ->
+            M4bPlaybackState(
+                audiobookId = bookId,
+                coverPath = null,
+                isActive = true,
+                isPlaying = false,
+                playbackSpeed = prev.playbackSpeed,
+                sleepTimerMode = prev.sleepTimerMode,
+                sleepRemainingMs = prev.sleepRemainingMs,
+                sessionGeneration = sessionGen
+            )
+        }
+        runCatching { mediaSession.setMetadata(null) }
 
         val app = applicationContext as LexiVoiceApplication
         serviceScope.launch {
             val entity: AudiobookEntity? = withContext(Dispatchers.IO) {
                 app.audiobookRepository.getAudiobookById(bookId)
             }
+            if (!progressCoordinator.isCurrentSession(sessionGen, bookId)) return@launch
             if (entity == null) {
                 // Same clear on the degraded path: a start that finds no audiobook still
                 // must not leave the overlay flagged visible.
+                finalizeCurrentSession("missingEntity")
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
                 FloatingOverlayController.setVisible(this@M4bPlaybackService, false)
                 stopSelf()
                 return@launch
@@ -406,42 +532,55 @@ class M4bPlaybackService : Service() {
                 entity = entity,
                 isInitialLoad = true,
                 autoPlayOnInitial = autoPlay,
-                autoPlayOnNewAfterEnd = autoPlay
+                autoPlayOnNewAfterEnd = autoPlay,
+                expectedGeneration = sessionGen
             )
-            startObservingAudiobook(bookId)
+            if (progressCoordinator.isCurrentSession(sessionGen, bookId)) {
+                startObservingAudiobook(bookId, sessionGen)
+            }
         }
     }
 
-    private fun startObservingAudiobook(bookId: Long) {
-        if (bookObserverJob?.isActive == true && loadedBookId == bookId) return
+    private fun startObservingAudiobook(bookId: Long, sessionGen: Long) {
+        if (bookObserverJob?.isActive == true &&
+            loadedBookId == bookId &&
+            progressCoordinator.isCurrentSession(sessionGen, bookId)
+        ) return
         bookObserverJob?.cancel()
         val app = applicationContext as LexiVoiceApplication
         bookObserverJob = serviceScope.launch {
             app.audiobookRepository.observeAudiobook(bookId)
                 .distinctUntilChanged()
                 .collect { entity ->
+                    if (!progressCoordinator.isCurrentSession(sessionGen, bookId)) return@collect
                     if (entity != null && entity.id == loadedBookId) {
                         applyEntityUpdate(
                             entity = entity,
                             isInitialLoad = false,
-                            autoPlayOnNewAfterEnd = false
+                            autoPlayOnNewAfterEnd = false,
+                            expectedGeneration = sessionGen
                         )
                     }
                 }
         }
     }
 
-    private suspend fun syncLatestFromDatabase(autoPlayOnNewAfterEnd: Boolean) {
+    private suspend fun syncLatestFromDatabase(
+        autoPlayOnNewAfterEnd: Boolean,
+        expectedGeneration: Long = loadedGeneration
+    ) {
         val bookId = loadedBookId
-        if (bookId <= 0L) return
+        if (bookId <= 0L || !progressCoordinator.isCurrentSession(expectedGeneration, bookId)) return
         val app = applicationContext as LexiVoiceApplication
         val latest = withContext(Dispatchers.IO) {
             app.audiobookRepository.getAudiobookById(bookId)
         } ?: return
+        if (!progressCoordinator.isCurrentSession(expectedGeneration, bookId)) return
         applyEntityUpdate(
             entity = latest,
             isInitialLoad = false,
-            autoPlayOnNewAfterEnd = autoPlayOnNewAfterEnd
+            autoPlayOnNewAfterEnd = autoPlayOnNewAfterEnd,
+            expectedGeneration = expectedGeneration
         )
     }
 
@@ -449,9 +588,12 @@ class M4bPlaybackService : Service() {
         entity: AudiobookEntity,
         isInitialLoad: Boolean,
         autoPlayOnInitial: Boolean = true,
-        autoPlayOnNewAfterEnd: Boolean = false
+        autoPlayOnNewAfterEnd: Boolean = false,
+        expectedGeneration: Long = loadedGeneration
     ) = refreshMutex.withLock {
-        if (loadedBookId != entity.id) return@withLock
+        if (loadedBookId != entity.id ||
+            !progressCoordinator.isCurrentSession(expectedGeneration, entity.id)
+        ) return@withLock
 
         val (chapters, chapterFiles, segments) = withContext(Dispatchers.IO) {
             val chs = SyncAlignmentSerializer.decodeChapters(entity.chaptersJson)
@@ -490,21 +632,52 @@ class M4bPlaybackService : Service() {
             entity.durationMs
         }
 
+        val (linkedBook, hasReadableLocalEpub) = withContext(Dispatchers.IO) {
+            if (entity.epubLinkState == EpubLinkState.EXPLICIT_UNLINKED.name ||
+                entity.sourceEpubKey.isNullOrBlank()
+            ) {
+                null to false
+            } else {
+                val app = applicationContext as LexiVoiceApplication
+                val book = app.libraryRepository.getBookByFileKey(entity.sourceEpubKey)
+                val readable = book != null && isLocalEpubReadable(book.fileKey, book.isDirectPath)
+                book to readable
+            }
+        }
+        val localEpubKey = if (hasReadableLocalEpub) linkedBook?.fileKey else null
+        val localEpubIsDirect = if (hasReadableLocalEpub) (linkedBook?.isDirectPath ?: false) else false
+        val capabilities = MapTranscriptBuilder.classifyCapabilities(hasReadableLocalEpub, segments)
+        val validatedCoverPath = withContext(Dispatchers.IO) {
+            M4bArtworkPolicy.validateCoverPath(entity.coverPath)
+        }
+        val hintUnavailable = entity.epubLinkState != EpubLinkState.EXPLICIT_UNLINKED.name &&
+            !entity.sourceEpubKey.isNullOrBlank() && !hasReadableLocalEpub
+
+        if (!progressCoordinator.isCurrentSession(expectedGeneration, entity.id)) {
+            return@withLock
+        }
+
         if (!isInitialLoad) {
+            val prevState = M4bPlayerStateHolder.state.value
             val filesUnchanged = !usePlaylist ||
                 (chapterFiles == playlistChapterFiles && resolvedChapters == playlistChapters)
             val singleM4bUnchanged = usePlaylist ||
-                (resolvedChapters == playlistChapters && totalDur == M4bPlayerStateHolder.state.value.durationMs)
-            // Content, not count: a same-count metadata update (a re-exported chapter with
-            // paragraph IDs, say) has to reach the screen. Comparing sizes only kept the
-            // old list, which is why karaoke could stay off after a refresh.
+                (resolvedChapters == playlistChapters && totalDur == prevState.durationMs)
             val segsUnchanged = segments == M4bPlayerStateHolder.syncSegments
+            val metadataUnchanged = prevState.coverPath == validatedCoverPath &&
+                prevState.title == entity.title &&
+                prevState.author == entity.author &&
+                prevState.narrator == entity.narrator &&
+                prevState.sourceEpubKey == localEpubKey &&
+                prevState.hasReadableLocalEpub == capabilities.hasReadableLocalEpub &&
+                prevState.hasTranscript == capabilities.hasTranscript &&
+                prevState.hasSyncTimings == capabilities.hasSyncTimings
             val mediaSynced = if (usePlaylist) {
                 exoPlayer?.mediaItemCount == chapterFiles.size
             } else {
                 true
             }
-            if (filesUnchanged && singleM4bUnchanged && segsUnchanged && mediaSynced) {
+            if (filesUnchanged && singleM4bUnchanged && segsUnchanged && metadataUnchanged && mediaSynced) {
                 return@withLock
             }
         }
@@ -519,23 +692,9 @@ class M4bPlaybackService : Service() {
         if (isInitialLoad) {
             var startPos = entity.lastPositionMs.coerceIn(0L, totalDur.coerceAtLeast(entity.lastPositionMs))
             var inheritedFromLibrary = false
-            // Resolve the EPUB on THIS device. The map's key names the recording
-            // device's path, so an exact match normally fails; the reader also has
-            // to open a file that actually exists here.
-            val linkedBook = if (!entity.sourceEpubKey.isNullOrBlank()) {
-                val app = applicationContext as LexiVoiceApplication
-                withContext(Dispatchers.IO) {
-                    app.libraryRepository.getBookByFileKeyOrName(entity.sourceEpubKey)
-                }
-            } else {
-                null
-            }
-            val localEpubKey = linkedBook?.fileKey ?: entity.sourceEpubKey
-            val localEpubIsDirect = linkedBook?.isDirectPath ?: entity.sourceEpubIsDirect
 
-            if (!localEpubKey.isNullOrBlank() && segments.isNotEmpty()) {
-                if (linkedBook != null &&
-                    (entity.lastPlayedAt == 0L || linkedBook.lastOpenedAt > entity.lastPlayedAt) &&
+            if (localEpubKey != null && linkedBook != null && segments.isNotEmpty()) {
+                if ((entity.lastPlayedAt == 0L || linkedBook.lastOpenedAt > entity.lastPlayedAt) &&
                     (linkedBook.currentChapterIndex > 0 || linkedBook.currentSentenceIndex > 0)
                 ) {
                     val exactSeg = segments.firstOrNull {
@@ -560,7 +719,7 @@ class M4bPlaybackService : Service() {
                     title = entity.title,
                     author = entity.author,
                     narrator = entity.narrator,
-                    coverPath = entity.coverPath ?: it.coverPath,
+                    coverPath = validatedCoverPath,
                     isActive = true,
                     isPlaying = autoPlayOnInitial,
                     isFolderAudiobook = usePlaylist,
@@ -573,38 +732,51 @@ class M4bPlaybackService : Service() {
                     sleepRemainingMs = it.sleepRemainingMs,
                     sourceEpubKey = localEpubKey,
                     sourceEpubIsDirect = localEpubIsDirect,
-                    hasSyncedEpub = !localEpubKey.isNullOrBlank() && segments.isNotEmpty(),
+                    hasSyncedEpub = capabilities.hasSyncedEpub,
+                    hasReadableLocalEpub = capabilities.hasReadableLocalEpub,
+                    hasTranscript = capabilities.hasTranscript,
+                    hasSyncTimings = capabilities.hasSyncTimings,
+                    localEpubHintUnavailable = hintUnavailable,
+                    sessionGeneration = expectedGeneration,
                     activeSyncChapterIndex = initialSeg?.chapterIndex ?: 0,
                     activeSyncSentenceIndex = initialSeg?.sentenceIndex ?: -1,
                     activeSyncText = initialSeg?.text.orEmpty()
                 )
             }
 
-            player?.apply {
-                if (usePlaylist) {
-                    val mediaItems = chapterFiles.map { buildMediaItem(it) }
-                    // chIdx is a chapter index; the media item is the file that chapter lives
-                    // in, and the offset is measured from that file's start.
-                    val startItemIdx = fileIndexForPosition(startPos).coerceIn(0, mediaItems.lastIndex)
-                    val offsetInItem = (startPos - fileStartMs(startItemIdx)).coerceAtLeast(0L)
-                    setMediaItems(mediaItems, startItemIdx, offsetInItem)
-                } else {
-                    val uri = if (entity.isDirectPath) {
-                        Uri.fromFile(File(entity.fileUri))
+            if (!progressCoordinator.isCurrentSession(expectedGeneration, entity.id)) {
+                return@withLock
+            }
+            isApplyingInitialLoad = true
+            try {
+                player?.apply {
+                    if (usePlaylist) {
+                        val mediaItems = chapterFiles.map { buildMediaItem(it) }
+                        // chIdx is a chapter index; the media item is the file that chapter lives
+                        // in, and the offset is measured from that file's start.
+                        val startItemIdx = fileIndexForPosition(startPos).coerceIn(0, mediaItems.lastIndex)
+                        val offsetInItem = (startPos - fileStartMs(startItemIdx)).coerceAtLeast(0L)
+                        setMediaItems(mediaItems, startItemIdx, offsetInItem)
                     } else {
-                        Uri.parse(entity.fileUri)
+                        val uri = if (entity.isDirectPath) {
+                            Uri.fromFile(File(entity.fileUri))
+                        } else {
+                            Uri.parse(entity.fileUri)
+                        }
+                        setMediaItem(MediaItem.fromUri(uri))
+                        if (startPos > 0L) seekTo(startPos)
                     }
-                    setMediaItem(MediaItem.fromUri(uri))
-                    if (startPos > 0L) seekTo(startPos)
+                    playbackParameters = PlaybackParameters(M4bPlayerStateHolder.state.value.playbackSpeed)
+                    prepare()
+                    playWhenReady = autoPlayOnInitial
                 }
-                playbackParameters = PlaybackParameters(M4bPlayerStateHolder.state.value.playbackSpeed)
-                prepare()
-                playWhenReady = autoPlayOnInitial
+            } finally {
+                isApplyingInitialLoad = false
             }
 
             startForeground(NOTIFICATION_ID, buildNotification())
             if (inheritedFromLibrary) {
-                persistProgressNow(overridePosMs = startPos)
+                persistProgressNow(overridePosMs = startPos, expectedGeneration = expectedGeneration)
             }
             updateMediaSessionAndNotification()
             if (autoPlayOnInitial) startPositionPoller()
@@ -635,7 +807,12 @@ class M4bPlaybackService : Service() {
                 val curIdx = player.currentMediaItemIndex
                 val activeFileUri = previousFiles.getOrNull(curIdx)?.fileUri
                 val curItemOffset = player.currentPosition.coerceAtLeast(0L)
-                val globalPosBefore = computeGlobalPositionMs(player)
+                val globalPosBefore = PlaybackProgressCoordinator.resolveGlobalPosition(
+                    isPlaylistMode = true,
+                    chapterFiles = previousFiles,
+                    mediaItemIndex = curIdx,
+                    chapterRelativePositionMs = curItemOffset
+                )?.globalPositionMs ?: M4bPlayerStateHolder.state.value.currentPositionMs
 
                 val matchedIdx = activeFileUri?.let { uri ->
                     chapterFiles.indexOfFirst { it.fileUri == uri }
@@ -669,7 +846,8 @@ class M4bPlaybackService : Service() {
             }
         }
 
-        val livePos = player?.let { computeGlobalPositionMs(it) } ?: M4bPlayerStateHolder.state.value.currentPositionMs
+        val livePos = player?.let { computeGlobalPositionMsOrNull(it) }
+            ?: M4bPlayerStateHolder.state.value.currentPositionMs
         // The media item index is a file; several chapters live in one file, so the chapter is
         // the one whose span holds the position, in both modes.
         val chIdx = findChapterIndex(resolvedChapters, livePos)
@@ -677,21 +855,26 @@ class M4bPlaybackService : Service() {
 
         M4bPlayerStateHolder.updateState {
             it.copy(
-                title = entity.title.ifBlank { it.title },
-                author = entity.author.ifBlank { it.author },
-                narrator = entity.narrator.ifBlank { it.narrator },
-                coverPath = entity.coverPath ?: it.coverPath,
+                title = entity.title,
+                author = entity.author,
+                narrator = entity.narrator,
+                coverPath = validatedCoverPath,
                 isFolderAudiobook = usePlaylist,
                 currentPositionMs = livePos,
                 durationMs = totalDur,
                 chapters = resolvedChapters,
                 currentChapterIndex = chIdx,
-                sourceEpubKey = entity.sourceEpubKey ?: it.sourceEpubKey,
-                sourceEpubIsDirect = if (entity.sourceEpubKey != null) entity.sourceEpubIsDirect else it.sourceEpubIsDirect,
-                hasSyncedEpub = !(entity.sourceEpubKey ?: it.sourceEpubKey).isNullOrBlank() && segments.isNotEmpty(),
-                activeSyncChapterIndex = activeSeg?.chapterIndex ?: it.activeSyncChapterIndex,
-                activeSyncSentenceIndex = activeSeg?.sentenceIndex ?: it.activeSyncSentenceIndex,
-                activeSyncText = activeSeg?.text ?: it.activeSyncText
+                sourceEpubKey = localEpubKey,
+                sourceEpubIsDirect = localEpubIsDirect,
+                hasSyncedEpub = capabilities.hasSyncedEpub,
+                hasReadableLocalEpub = capabilities.hasReadableLocalEpub,
+                hasTranscript = capabilities.hasTranscript,
+                hasSyncTimings = capabilities.hasSyncTimings,
+                localEpubHintUnavailable = hintUnavailable,
+                sessionGeneration = expectedGeneration,
+                activeSyncChapterIndex = activeSeg?.chapterIndex ?: 0,
+                activeSyncSentenceIndex = activeSeg?.sentenceIndex ?: -1,
+                activeSyncText = activeSeg?.text.orEmpty()
             )
         }
         updateMediaSessionAndNotification()
@@ -721,11 +904,13 @@ class M4bPlaybackService : Service() {
                     player.prepare()
                 }
                 if (wasPausedByUser) {
-                    val currentGlobal = computeGlobalPositionMs(player)
-                    val chIdx = findChapterIndex(playlistChapters, currentGlobal)
-                    val chStart = playlistChapters.getOrNull(chIdx)?.startMs ?: 0L
-                    if (currentGlobal - chStart > 1_200L) {
-                        seekToGlobal(currentGlobal - 1_000L)
+                    val currentGlobal = computeGlobalPositionMsOrNull(player)
+                    if (currentGlobal != null) {
+                        val chIdx = findChapterIndex(playlistChapters, currentGlobal)
+                        val chStart = playlistChapters.getOrNull(chIdx)?.startMs ?: 0L
+                        if (currentGlobal - chStart > 1_200L) {
+                            seekToGlobal(currentGlobal - 1_000L)
+                        }
                     }
                 }
             }
@@ -754,11 +939,13 @@ class M4bPlaybackService : Service() {
     private fun fileStartMs(fileIndex: Int): Long =
         playlistChapterFiles.getOrNull(fileIndex)?.startMs ?: 0L
 
-    private fun computeGlobalPositionMs(player: ExoPlayer): Long {
-        if (!isPlaylistMode) return player.currentPosition.coerceAtLeast(0L)
-        val idx = player.currentMediaItemIndex.coerceIn(0, (playlistChapterFiles.size - 1).coerceAtLeast(0))
-        return fileStartMs(idx) + player.currentPosition.coerceAtLeast(0L)
-    }
+    private fun computeGlobalPositionMsOrNull(player: ExoPlayer): Long? =
+        PlaybackProgressCoordinator.resolveGlobalPosition(
+            isPlaylistMode = isPlaylistMode,
+            chapterFiles = playlistChapterFiles,
+            mediaItemIndex = player.currentMediaItemIndex,
+            chapterRelativePositionMs = player.currentPosition
+        )?.globalPositionMs
 
     private fun seekToGlobal(posMs: Long) {
         wasPausedByUser = false
@@ -781,12 +968,13 @@ class M4bPlaybackService : Service() {
             player.prepare()
         }
         refreshPositionAndSync(clamped)
-        persistProgressNow()
+        persistProgressNow(overridePosMs = clamped)
     }
 
     private fun skipBy(deltaMs: Long) {
         val player = exoPlayer
-        val current = if (player != null) computeGlobalPositionMs(player) else M4bPlayerStateHolder.state.value.currentPositionMs
+        val current = player?.let { computeGlobalPositionMsOrNull(it) }
+            ?: M4bPlayerStateHolder.state.value.currentPositionMs
         seekToGlobal(current + deltaMs)
     }
 
@@ -846,7 +1034,7 @@ class M4bPlaybackService : Service() {
                 startPositionPoller()
             }
             refreshPositionAndSync(target.startMs)
-            persistProgressNow()
+            persistProgressNow(overridePosMs = target.startMs)
             updateMediaSessionAndNotification()
         } else {
             seekToGlobal(target.startMs)
@@ -874,18 +1062,23 @@ class M4bPlaybackService : Service() {
     }
 
     private fun startPositionPoller() {
+        val sessionGen = loadedGeneration
+        val bookId = loadedBookId
+        if (!progressCoordinator.isCurrentSession(sessionGen, bookId)) return
         if (pollerJob?.isActive == true) return
         pollerJob = serviceScope.launch {
-            while (isActive) {
+            while (isActive && progressCoordinator.isCurrentSession(sessionGen, bookId)) {
                 val player = exoPlayer
-                if (player != null) {
-                    val pos = computeGlobalPositionMs(player)
-                    refreshPositionAndSync(pos)
-
+                if (player != null && !isApplyingInitialLoad) {
                     val now = System.currentTimeMillis()
-                    if (now - lastSavedTick > 3000L) {
-                        lastSavedTick = now
-                        persistProgressNow()
+                    val pos = computeGlobalPositionMsOrNull(player)
+                    if (pos != null) {
+                        refreshPositionAndSync(pos)
+
+                        if (now - lastSavedTick > 3000L) {
+                            lastSavedTick = now
+                            persistProgressNow(expectedGeneration = sessionGen)
+                        }
                     }
 
                     val st = M4bPlayerStateHolder.state.value
@@ -948,69 +1141,90 @@ class M4bPlaybackService : Service() {
         return idx.coerceAtLeast(0)
     }
 
-    private fun persistProgressNow(overridePosMs: Long? = null) {
+    private fun persistProgressNow(
+        overridePosMs: Long? = null,
+        expectedGeneration: Long? = loadedGeneration
+    ) {
         val st = M4bPlayerStateHolder.state.value
         val id = st.audiobookId
-        val pos = overridePosMs ?: exoPlayer?.let { computeGlobalPositionMs(it) } ?: st.currentPositionMs
         if (id <= 0L) return
-        val syncTs = System.currentTimeMillis()
-        val epubKey = st.sourceEpubKey
-        // Strict on purpose: findSegmentAtPosition answers with the nearest earlier sentence,
-        // which is what the subtitle box wants through an intro or a gap and what a bookmark
-        // must not use — it would record a line that has not started yet.
-        val activeSeg = SyncAlignmentSerializer.findSegmentContaining(
-            M4bPlayerStateHolder.syncSegments,
-            pos
+        val player = exoPlayer
+        val mediaItemIndex = player?.currentMediaItemIndex ?: 0
+        val relativePosMs = player?.currentPosition ?: st.currentPositionMs
+        progressCoordinator.captureAndEnqueue(
+            expectedGeneration = expectedGeneration,
+            audiobookId = id,
+            isPlaylistMode = isPlaylistMode,
+            chapterFiles = playlistChapterFiles,
+            mediaItemIndex = mediaItemIndex,
+            chapterRelativePositionMs = relativePosMs,
+            overrideGlobalPositionMs = overridePosMs,
+            durationMs = st.durationMs,
+            sourceEpubKey = st.sourceEpubKey,
+            syncSegments = M4bPlayerStateHolder.syncSegments,
+            fallbackTotalChapters = st.chapters.size
         )
-        val fallbackTotalChapters = st.chapters.size
+    }
 
-        val app = applicationContext as LexiVoiceApplication
-        serviceScope.launch(Dispatchers.IO) {
-            app.audiobookRepository.updatePlaybackProgress(id, pos, syncTs)
-            // Same place as the position, so the finished badge cannot drift from it: at the
-            // end of this volume it flips on, and it flips back off if the user rewinds.
-            app.audiobookRepository.updateFinishedFromPosition(
-                id = id,
-                positionMs = pos,
-                durationMs = st.durationMs
-            )
-            // The book's place is written only from a matched sentence. Without one — a map
-            // re-imported with no timings, or a position outside every segment — the only
-            // number available is the audiobook's own chapter index, and writing that moves
-            // the reader's bookmark to a chapter it never reached. The link and the
-            // audiobook's own progress are kept; only the book's place is left alone.
-            if (!epubKey.isNullOrBlank() && activeSeg != null) {
-                val book = app.libraryRepository.getBookByFileKey(epubKey)
-                if (book != null) {
-                    app.libraryRepository.updateReadingProgress(
-                        bookId = book.id,
-                        chapterIndex = activeSeg.chapterIndex,
-                        sentenceIndex = activeSeg.sentenceIndex,
-                        scrollOffset = 0,
-                        totalChapters = book.chapterCount.coerceAtLeast(fallbackTotalChapters).coerceAtLeast(1),
-                        syncedAt = syncTs
-                    )
-                }
+    /**
+     * Atomically captures and enqueues one final stop snapshot while ExoPlayer and playlist
+     * metadata are still intact, then fences the session so late callbacks (`onIsPlayingChanged`,
+     * `onDestroy`, pollers, observers) cannot persist stale or chapter-relative positions.
+     */
+    private fun finalizeCurrentSession(reason: String) {
+        pollerJob?.cancel()
+        bookObserverJob?.cancel()
+        val snapshot = progressCoordinator.fenceAndFinalize { sessionGen, bookId ->
+            val st = M4bPlayerStateHolder.state.value
+            if (loadedBookId != bookId || st.audiobookId != bookId) {
+                return@fenceAndFinalize null
             }
+            val player = exoPlayer
+            val mediaItemIndex = player?.currentMediaItemIndex ?: 0
+            val relativePosMs = player?.currentPosition ?: st.currentPositionMs
+            progressCoordinator.buildSnapshotCandidate(
+                sessionGeneration = sessionGen,
+                audiobookId = bookId,
+                isPlaylistMode = isPlaylistMode,
+                chapterFiles = playlistChapterFiles,
+                mediaItemIndex = mediaItemIndex,
+                chapterRelativePositionMs = relativePosMs,
+                overrideGlobalPositionMs = if (player == null) st.currentPositionMs else null,
+                durationMs = st.durationMs,
+                sourceEpubKey = st.sourceEpubKey,
+                syncSegments = M4bPlayerStateHolder.syncSegments,
+                fallbackTotalChapters = st.chapters.size
+            )
+        }
+        if (snapshot != null) {
+            Log.i(
+                "M4bPlaybackService",
+                "Finalized playback session ($reason): book=${snapshot.audiobookId} " +
+                    "gen=${snapshot.sessionGeneration} seq=${snapshot.writeSequence} " +
+                    "track=${snapshot.mediaItemIndex} offsetMs=${snapshot.chapterOffsetMs} " +
+                    "relMs=${snapshot.chapterRelativePositionMs} globalMs=${snapshot.globalPositionMs}"
+            )
         }
     }
 
     private fun stopAndDismiss() {
-        persistProgressNow()
-        pollerJob?.cancel()
-        bookObserverJob?.cancel()
-        loadedBookId = -1L
-        playlistChapterFiles = emptyList()
+        // Must run BEFORE stopping ExoPlayer or clearing playlist metadata, so the final
+        // snapshot resolves global timeline position and fences all subsequent callbacks.
+        finalizeCurrentSession("stopAndDismiss")
         exoPlayer?.stop()
-        M4bPlayerStateHolder.updateState { it.copy(isActive = false, isPlaying = false) }
-        // The session kept its last published PlaybackState after this, which left an
-        // idle audiobook player claiming PLAYING and taking the headset button from
-        // the TTS reader.
-        runCatching { mediaSession.isActive = false }
+        loadedBookId = -1L
+        isPlaylistMode = false
+        playlistChapters = emptyList()
+        playlistChapterFiles = emptyList()
+        clearCoverArtCache()
+        M4bPlayerStateHolder.updateState {
+            it.copy(isActive = false, isPlaying = false)
+        }
+        runCatching {
+            mediaSession.setMetadata(null)
+            mediaSession.isActive = false
+        }
         MediaSessionArbiter.release(MediaSessionArbiter.OWNER_AUDIOBOOK)
-        // TtsPlaybackService has always cleared this on stop; the audiobook did not, so a
-        // stopped audiobook left cfg.isVisible true and the bubble service flagged visible
-        // with nothing playing (11C, bug 1).
         FloatingOverlayController.setVisible(this, false)
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1147,16 +1361,91 @@ class M4bPlaybackService : Service() {
         logSessionActiveOnce(playing)
 
         val chapterName = st.chapters.getOrNull(st.currentChapterIndex)?.title ?: st.author
-        val meta = MediaMetadataCompat.Builder()
+        val coverBmp = resolveNotificationCoverBitmap(st)
+        val metaBuilder = MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, st.title.ifBlank { "LexiVoice Audiobook" })
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, chapterName)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, st.durationMs)
-            .build()
-        mediaSession.setMetadata(meta)
+        if (coverBmp != null) {
+            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, coverBmp)
+            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, coverBmp)
+        } else {
+            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, null)
+            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, null)
+        }
+        mediaSession.setMetadata(metaBuilder.build())
 
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.notify(NOTIFICATION_ID, buildNotification())
     }
+
+    private fun clearCoverArtCache() {
+        coverLoadJob?.cancel()
+        coverLoadJob = null
+        cachedCoverBitmap = null
+        cachedCoverPath = null
+        cachedCoverBookId = -1L
+        cachedCoverGeneration = -1L
+    }
+
+    private fun resolveNotificationCoverBitmap(st: M4bPlaybackState): android.graphics.Bitmap? {
+        val path = st.coverPath?.takeIf { it.isNotBlank() } ?: run {
+            clearCoverArtCache()
+            return null
+        }
+        if (cachedCoverBookId == st.audiobookId &&
+            cachedCoverGeneration == st.sessionGeneration &&
+            cachedCoverPath == path &&
+            cachedCoverBitmap != null
+        ) {
+            return cachedCoverBitmap
+        }
+        // Kick off generation-fenced async decode so notification updates never stall Main
+        // and never apply an old book's bitmap after a fast source switch.
+        val reqBookId = st.audiobookId
+        val reqGen = st.sessionGeneration
+        if (coverLoadJob?.isActive != true || cachedCoverPath != path || cachedCoverBookId != reqBookId) {
+            coverLoadJob?.cancel()
+            cachedCoverBitmap = null
+            cachedCoverPath = path
+            cachedCoverBookId = reqBookId
+            cachedCoverGeneration = reqGen
+            coverLoadJob = serviceScope.launch {
+                val bmp = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val file = File(path)
+                        if (file.exists() && file.length() > 0L) BitmapFactory.decodeFile(file.absolutePath)
+                        else null
+                    }.getOrNull()
+                }
+                if (!M4bArtworkPolicy.shouldApplyDecodedArtwork(
+                        requestedGeneration = reqGen,
+                        currentGeneration = loadedGeneration,
+                        requestedBookId = reqBookId,
+                        currentBookId = loadedBookId
+                    )
+                ) {
+                    return@launch
+                }
+                val live = M4bPlayerStateHolder.state.value
+                if (live.audiobookId == reqBookId && live.sessionGeneration == reqGen && live.coverPath == path) {
+                    cachedCoverBitmap = bmp
+                    updateMediaSessionAndNotification()
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isLocalEpubReadable(fileKey: String, isDirectPath: Boolean): Boolean = runCatching {
+        if (isDirectPath) {
+            val f = File(fileKey)
+            f.exists() && f.isFile && f.canRead() && f.length() > 0L
+        } else {
+            val uri = Uri.parse(fileKey)
+            contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true
+        }
+    }.getOrDefault(false)
 
     /** One line per transition, so the dump and the log can be read together. */
     private fun logSessionActiveOnce(playing: Boolean) {
@@ -1202,9 +1491,7 @@ class M4bPlaybackService : Service() {
         )
 
         val chTitle = st.chapters.getOrNull(st.currentChapterIndex)?.title ?: st.author
-        val coverBmp = st.coverPath?.let { path ->
-            runCatching { File(path).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) } }.getOrNull()
-        }
+        val coverBmp = resolveNotificationCoverBitmap(st)
 
         return NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_M4B_PLAYBACK)
             .setSmallIcon(android.R.drawable.ic_media_play)
@@ -1238,11 +1525,15 @@ class M4bPlaybackService : Service() {
     }
 
     override fun onDestroy() {
-        persistProgressNow()
-        pollerJob?.cancel()
-        bookObserverJob?.cancel()
+        // Idempotent: no-op if stopAndDismiss() already finalized this session.
+        finalizeCurrentSession("onDestroy")
+        clearCoverArtCache()
         exoPlayer?.release()
         exoPlayer = null
+        loadedBookId = -1L
+        isPlaylistMode = false
+        playlistChapters = emptyList()
+        playlistChapterFiles = emptyList()
         runCatching { mediaSession.isActive = false }
         MediaSessionArbiter.unregister(MediaSessionArbiter.OWNER_AUDIOBOOK)
         mediaSession.release()

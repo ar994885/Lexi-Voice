@@ -120,7 +120,42 @@ data class TtsPlaybackState(
     val multiEngineCatalogs: List<TtsEngineCatalog> = emptyList(),
     /** Engines the reader has switched off; the Settings list shows them as Off. */
     val disabledEngines: Set<String> = emptySet()
-)
+) {
+    /**
+     * Clears session-specific book/transcript/speaker fields when returning to inactive [TtsSourceType.NONE],
+     * while preserving installed engines, selected voice/rate/pitch, and user preferences (C4).
+     */
+    fun clearedForInactiveSession(): TtsPlaybackState = copy(
+        isActive = false,
+        isPlaying = false,
+        sourceType = TtsSourceType.NONE,
+        bookId = -1L,
+        bookTitle = "",
+        bookAuthor = "",
+        fileKey = "",
+        isDirectPath = false,
+        chapterIndex = 0,
+        chapterCount = 0,
+        chapterTitle = "",
+        sentenceIndex = 0,
+        totalSentencesInChapter = 0,
+        currentParagraphIndex = 0,
+        currentParagraphText = "",
+        currentSentenceText = "",
+        sleepTimerMode = SleepTimerMode.OFF,
+        sleepRemainingMs = 0L,
+        floatingPopupVisible = false,
+        floatingPopupTemporarilyHidden = false,
+        statusMessage = "",
+        ttsErrorMessage = "",
+        missingVoiceData = false,
+        activeSpeakerName = "",
+        activeSpeakerGender = "",
+        activeSpeakerVoiceLabel = "",
+        isAnalyzingChapter = false,
+        multiVoiceErrorMessage = ""
+    )
+}
 
 data class TtsSessionContent(
     val bookId: Long,
@@ -179,6 +214,10 @@ object TtsStateHolder {
 
     fun setSessionContent(content: TtsSessionContent) {
         sessionContent = content
+    }
+
+    fun clearSessionContent() {
+        sessionContent = null
     }
 
     fun setWordPaint(frame: WordPaintFrame?) {

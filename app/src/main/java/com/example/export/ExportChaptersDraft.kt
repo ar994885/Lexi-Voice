@@ -133,6 +133,8 @@ data class ExportDraftState(
     val isSubmitting: Boolean = false,
     val submitError: String? = null,
     val ownedRunId: String? = null,
+    val ownedRunTargetUri: String? = null,
+    val ownedRunTargetName: String? = null,
     val dismissedRunId: String? = null
 ) {
     val selectedCount: Int
@@ -147,6 +149,10 @@ data class ExportDraftState(
     val isCustomCoverBlocked: Boolean
         get() = coverMode == ExportCoverMode.CUSTOM_IMAGE &&
             (isCopyingCover || customCoverError != null || customCoverDisplayUri.isNullOrBlank())
+
+    val ownedRunMatchesSelectedDestination: Boolean
+        get() = ownedRunId != null &&
+            (ownedRunTargetUri.isNullOrBlank() || ownedRunTargetUri == selectedFolderUri)
 
     val canProceedFromChapters: Boolean
         get() = !isLoading && loadError == null && !needsReconciliation && selectedCount > 0
@@ -382,6 +388,13 @@ object ExportDraftReducer {
         }
         return state.copy(coverMode = nextMode)
     }
+
+    fun selectFolder(state: ExportDraftState, uri: String, displayName: String): ExportDraftState =
+        state.copy(
+            selectedFolderUri = uri,
+            selectedFolderName = displayName,
+            submitError = null
+        )
 
     fun useBookCover(state: ExportDraftState): ExportDraftState =
         state.copy(
@@ -675,7 +688,7 @@ class ExportChaptersDraftViewModel : ViewModel() {
     }
 
     fun setFolder(uri: String, displayName: String) {
-        _state.update { it.copy(selectedFolderUri = uri, selectedFolderName = displayName, submitError = null) }
+        _state.update { ExportDraftReducer.selectFolder(it, uri, displayName) }
     }
 
     fun setCombineM4b(enabled: Boolean) {
@@ -852,6 +865,8 @@ class ExportChaptersDraftViewModel : ViewModel() {
                     _state.update {
                         it.copy(
                             ownedRunId = accepted.runId,
+                            ownedRunTargetUri = accepted.outputTreeUri,
+                            ownedRunTargetName = accepted.outputFolderName,
                             dismissedRunId = null,
                             submitError = null
                         )
@@ -936,6 +951,8 @@ class ExportChaptersDraftViewModel : ViewModel() {
                     _state.update {
                         it.copy(
                             ownedRunId = accepted.runId,
+                            ownedRunTargetUri = accepted.outputTreeUri,
+                            ownedRunTargetName = accepted.outputFolderName,
                             dismissedRunId = null,
                             submitError = null
                         )

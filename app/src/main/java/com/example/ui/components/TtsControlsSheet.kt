@@ -174,7 +174,7 @@ fun TtsDockedBar(
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            if (ttsState.totalSentencesInChapter > 0) {
+            if (ttsState.isActive && ttsState.totalSentencesInChapter > 0) {
                 LinearProgressIndicator(
                     progress = {
                         ((ttsState.sentenceIndex + 1).toFloat() / ttsState.totalSentencesInChapter.toFloat())

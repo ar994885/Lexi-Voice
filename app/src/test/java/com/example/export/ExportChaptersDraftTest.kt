@@ -450,4 +450,48 @@ class ExportChaptersDraftTest {
         assertEquals(runB.runId, ExportStateHolder.state.value.runId)
         ExportStateHolder.reset()
     }
+
+    @Test
+    fun switchingDestinationFolder_detachesCompletedRunFromNewDestinationAndPreservesOriginalRetryTarget() {
+        val vm = ExportChaptersDraftViewModel()
+        val key = ExportDraftSourceKey.forEpub("book-e4", isDirectPath = true)
+        val tempCache = createTempDir(prefix = "export_e4_test_")
+        try {
+            vm.ensureInitialized(key, "Book E4", "Author", null, tempCache)
+            val chapters = (0 until 3).map { chapter(it) }
+            // Seed chapters and Folder A via reducer/ViewModel methods.
+            vm.setFolder("content://tree/folderA", "Folder A")
+            val populated = ExportDraftReducer.applyLoadedChapters(vm.state.value, chapters)
+            // Populate loaded state using public API via reflection/reloadChapters not needed if we use reloadChapters? Wait: let's test BOTH reducer & ViewModel directly:
+            assertEquals("content://tree/folderA", populated.selectedFolderUri)
+
+            // Verify reducer A -> B -> A transition.
+            val runningInA = populated.copy(
+                ownedRunId = "run-A",
+                ownedRunTargetUri = "content://tree/folderA",
+                ownedRunTargetName = "Folder A"
+            )
+            assertTrue(runningInA.ownedRunMatchesSelectedDestination)
+
+            val switchedToB = ExportDraftReducer.selectFolder(runningInA, "content://tree/folderB", "Folder B")
+            assertEquals("content://tree/folderB", switchedToB.selectedFolderUri)
+            assertEquals("Folder B", switchedToB.selectedFolderName)
+            assertEquals("content://tree/folderA", switchedToB.ownedRunTargetUri)
+            assertEquals("Folder A", switchedToB.ownedRunTargetName)
+            assertFalse(switchedToB.ownedRunMatchesSelectedDestination)
+
+            // Switching back to Folder A re-attaches without re-running.
+            val backToA = ExportDraftReducer.selectFolder(switchedToB, "content://tree/folderA", "Folder A")
+            assertTrue(backToA.ownedRunMatchesSelectedDestination)
+
+            // Reset for another export clears immutable run destination ownership.
+            val reset = ExportDraftReducer.initialize(key, "Book E4", "Author", null)
+            assertNull(reset.ownedRunId)
+            assertNull(reset.ownedRunTargetUri)
+            assertNull(reset.ownedRunTargetName)
+            assertFalse(reset.ownedRunMatchesSelectedDestination)
+        } finally {
+            tempCache.deleteRecursively()
+        }
+    }
 }

@@ -282,7 +282,12 @@ private fun ExportChaptersScreen(
     } else {
         exportProgress.exportedFilesCount
     }
-    val ownedOutputTargetUri = exportProgress.outputFolderUri ?: exportProgress.baseFolderTreeUri
+    val ownedOutputTargetUri = exportProgress.outputFolderUri
+        ?: exportProgress.baseFolderTreeUri
+        ?: draft.ownedRunTargetUri
+    val ownedOutputTargetLabel = exportProgress.outputFolderName.ifBlank {
+        draft.ownedRunTargetName.orEmpty().ifBlank { "previous folder" }
+    }
     val isOwnedRootOnly = ExportDestinationOpener.isLikelyProviderRootOnly(ownedOutputTargetUri)
     val ownedTerminalRunId = if (isOwnedRun &&
         (exportProgress.isCompleted || exportProgress.isCancelled || exportProgress.errorMessage != null) &&
@@ -292,19 +297,21 @@ private fun ExportChaptersScreen(
     } else {
         null
     }
-    val showOwnedTerminalCard = ownedTerminalRunId != null && ownedTerminalRunId != draft.dismissedRunId
-    val ownedTerminalLedger = if (showOwnedTerminalCard) exportProgress.runLedger else null
+    val hasActiveTerminalRun = ownedTerminalRunId != null && ownedTerminalRunId != draft.dismissedRunId
+    val showOwnedTerminalCard = hasActiveTerminalRun && draft.ownedRunMatchesSelectedDestination
+    val showPreviousDestinationTerminalCard = hasActiveTerminalRun && !draft.ownedRunMatchesSelectedDestination
+    val ownedTerminalLedger = if (hasActiveTerminalRun) exportProgress.runLedger else null
     val persistedLedgers by remember(app) { ExportRunStore.getInstance(app).ledgers }
         .collectAsStateWithLifecycle()
     val persistedRecoverableLedger = remember(
         persistedLedgers,
         draft.sourceKey,
-        showOwnedTerminalCard,
+        hasActiveTerminalRun,
         isOwnedRunRunning,
         isOtherRunRunning,
         draft.dismissedRunId
     ) {
-        if (showOwnedTerminalCard || isOwnedRunRunning || isOtherRunRunning) {
+        if (hasActiveTerminalRun || isOwnedRunRunning || isOtherRunRunning) {
             null
         } else {
             persistedLedgers.firstOrNull {
@@ -493,7 +500,7 @@ private fun ExportChaptersScreen(
         val result = ExportDestinationOpener.openFolder(
             context = context,
             folderUriString = ownedOutputTargetUri,
-            folderLabel = exportProgress.outputFolderName
+            folderLabel = ownedOutputTargetLabel
         )
         openFolderError = when (result) {
             is OpenDestinationResult.Opened -> null
@@ -832,6 +839,64 @@ private fun ExportChaptersScreen(
                                                 modifier = Modifier.testTag("export_retry_from_start_button")
                                             ) {
                                                 Text("Retry from start")
+                                            }
+                                        }
+                                        TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
+                                            Text("Dismiss")
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (showPreviousDestinationTerminalCard) {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .testTag("export_previous_run_card")
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    val statusText = when {
+                                        exportProgress.isCompleted -> "completed ($ownedSavedCount MP3)"
+                                        exportProgress.isCancelled -> "cancelled"
+                                        else -> "failed"
+                                    }
+                                    Text(
+                                        text = "Previous export $statusText in $ownedOutputTargetLabel — current draft targets ${selectedFolderName.ifBlank { "another folder" }}.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (openFolderError != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = openFolderError.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (!ownedOutputTargetUri.isNullOrBlank()) {
+                                            TextButton(
+                                                onClick = { openOwnedOutputFolder() },
+                                                modifier = Modifier.testTag("export_open_previous_folder_button")
+                                            ) {
+                                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Open $ownedOutputTargetLabel")
+                                            }
+                                        }
+                                        if (ownedTerminalLedger != null && (exportProgress.isCancelled || exportProgress.errorMessage != null)) {
+                                            TextButton(
+                                                onClick = { retryCoordinator.requestRetry(ownedTerminalLedger, RetryTargetMode.FAILED_AND_REMAINING) },
+                                                enabled = !draft.isSubmitting && !isOtherRunRunning
+                                            ) {
+                                                Text("Retry in $ownedOutputTargetLabel")
                                             }
                                         }
                                         TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
@@ -1558,6 +1623,64 @@ private fun ExportChaptersScreen(
                             }
                         }
                     }
+                } else if (showPreviousDestinationTerminalCard) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("review_previous_run_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            val statusText = when {
+                                exportProgress.isCompleted -> "completed ($ownedSavedCount MP3)"
+                                exportProgress.isCancelled -> "cancelled"
+                                else -> "failed"
+                            }
+                            Text(
+                                text = "Previous export $statusText in $ownedOutputTargetLabel — current draft targets ${selectedFolderName.ifBlank { "another folder" }}.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (openFolderError != null) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = openFolderError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (!ownedOutputTargetUri.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = { openOwnedOutputFolder() },
+                                        modifier = Modifier.testTag("review_open_previous_folder_button")
+                                    ) {
+                                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Open $ownedOutputTargetLabel")
+                                    }
+                                }
+                                if (ownedTerminalLedger != null && (exportProgress.isCancelled || exportProgress.errorMessage != null)) {
+                                    TextButton(
+                                        onClick = { retryCoordinator.requestRetry(ownedTerminalLedger, RetryTargetMode.FAILED_AND_REMAINING) },
+                                        enabled = !draft.isSubmitting && !isOtherRunRunning
+                                    ) {
+                                        Text("Retry in $ownedOutputTargetLabel")
+                                    }
+                                }
+                                TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
+                                    Text("Dismiss")
+                                }
+                            }
+                        }
+                    }
                 } else if (persistedRecoverableLedger != null) {
                     Card(
                         colors = CardDefaults.cardColors(
@@ -1868,7 +1991,7 @@ private fun ExportChaptersScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
-                                .clickable {
+                                .clickable(enabled = !isOwnedRunRunning) {
                                     draftViewModel.setFolder(folder.uri, folder.displayName)
                                 }
                         ) {
@@ -1901,6 +2024,7 @@ private fun ExportChaptersScreen(
 
                 OutlinedButton(
                     onClick = { openFolderLauncher.launch(null) },
+                    enabled = !isOwnedRunRunning,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("pick_new_export_folder_button")

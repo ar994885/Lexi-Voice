@@ -1279,6 +1279,7 @@ fun LibraryScreen(
                         pendingDuplicateUri = null
                         viewModel.importSingleEpub(
                             uri = duplicateUri,
+                            allowIntentionalDuplicate = true,
                             onRejected = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
                         ) { bookId -> onOpenBook(bookId) }
                     },

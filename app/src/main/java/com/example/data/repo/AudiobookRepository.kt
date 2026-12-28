@@ -12,9 +12,16 @@ import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.example.audiobook.AudiobookChapterMeta
 import com.example.audiobook.BookSyncMap
+import com.example.audiobook.AudioExclusionMatcher
 import com.example.audiobook.AudioFileIdentity
+import com.example.audiobook.CanonicalMediaIdentity
+import com.example.audiobook.EpubLinkState
+import com.example.audiobook.FolderScopeType
 import com.example.audiobook.FolderSyncMapImport
+import com.example.audiobook.GrantOwnerType
 import com.example.audiobook.MapIndexConversion
+import com.example.audiobook.MediaAvailabilityState
+import com.example.audiobook.MediaProvenance
 import com.example.audiobook.Mp3ChapterFileMeta
 import com.example.audiobook.SyncAlignmentSegment
 import com.example.audiobook.SyncAlignmentSerializer
@@ -24,10 +31,15 @@ import com.example.audiobook.VolumeProgressRules
 import com.example.data.db.AudiobookDao
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.FolderDao
+import com.example.data.db.FolderScopeDao
+import com.example.data.db.FolderScopeEntity
+import com.example.data.db.UriGrantDao
+import com.example.data.db.UriGrantEntity
 import com.example.data.prefs.PreferencesRepository
 import com.example.util.sortedNaturallyBy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -77,14 +89,297 @@ fun isUnderMusicDirectory(folderKey: String): Boolean {
     }
 }
 
+enum class ExclusionExistingRowsAction {
+    KEEP_VISIBLE,
+    HIDE_FROM_LIBRARY
+}
+
+data class AudioExclusionPreview(
+    val canonicalFolderKey: String?,
+    val totalMatching: Int,
+    val hideableAutoScanCount: Int,
+    val protectedCount: Int
+)
+
+data class AudioExclusionResult(
+    val scope: FolderScopeEntity?,
+    val alreadyExcluded: Boolean,
+    val hiddenCount: Int
+)
+
 class AudiobookRepository(
     private val context: Context,
     private val audiobookDao: AudiobookDao,
     private val folderDao: FolderDao,
     private val preferencesRepository: PreferencesRepository? = null,
-    private val libraryRepository: LibraryRepository? = null
+    private val libraryRepository: LibraryRepository? = null,
+    private val identityCoordinator: MediaIdentityCoordinator? = null,
+    private val folderScopeDao: FolderScopeDao? = null,
+    private val uriGrantDao: UriGrantDao? = null
 ) {
     val audiobooks: Flow<List<AudiobookEntity>> = audiobookDao.observeAllAudiobooks()
+
+    val excludedAudioFolders: Flow<List<FolderScopeEntity>> =
+        folderScopeDao?.observeScopesByType(FolderScopeType.AUDIO_EXCLUDED.name) ?: emptyFlow()
+
+    val audioWatchFolders: Flow<List<FolderScopeEntity>> =
+        folderScopeDao?.observeScopesByType(FolderScopeType.AUDIO_WATCH.name) ?: emptyFlow()
+
+    /**
+     * Adds an independent `AUDIO_WATCH` folder scope (never touches `EPUB_WATCH` or
+     * `watched_folders`). Deduplicates by canonical physical folder key inside the audio scope.
+     */
+    suspend fun addAudioWatchFolder(
+        rawUriOrPath: String,
+        displayName: String,
+        isDirectPath: Boolean,
+        scanAfter: Boolean = true
+    ): FolderScopeEntity? = withContext(Dispatchers.IO) {
+        val dao = folderScopeDao ?: return@withContext null
+        val cleaned = rawUriOrPath.trim().removePrefix("folder://")
+        if (cleaned.isEmpty()) return@withContext null
+
+        val canonical = CanonicalMediaIdentity.folderIdentityOf(cleaned)
+        val existing = dao.getScopesByTypeOnce(FolderScopeType.AUDIO_WATCH.name).firstOrNull { scope ->
+            scope.rawUriOrPath == cleaned || (canonical != null && scope.canonicalFolderKey == canonical)
+        }
+        val resolved = if (existing != null) {
+            existing
+        } else {
+            val candidate = FolderScopeEntity(
+                canonicalFolderKey = canonical,
+                rawUriOrPath = cleaned,
+                scope = FolderScopeType.AUDIO_WATCH.name,
+                displayName = displayName.ifBlank {
+                    cleaned.substringAfterLast('/').substringAfterLast(':').ifBlank { "Audio Folder" }
+                },
+                isDirectPath = isDirectPath,
+                addedAt = System.currentTimeMillis(),
+                provenance = "USER_ADDED"
+            )
+            val insertedId = dao.insertScopeIgnore(candidate)
+            if (cleaned.startsWith("content://")) {
+                uriGrantDao?.insertGrantIgnore(
+                    UriGrantEntity(
+                        treeOrDocUri = cleaned,
+                        ownerType = GrantOwnerType.FOLDER_SCOPE.name,
+                        ownerId = "${FolderScopeType.AUDIO_WATCH.name}:$cleaned"
+                    )
+                )
+            }
+            if (insertedId != -1L) candidate.copy(id = insertedId)
+            else dao.findScope(FolderScopeType.AUDIO_WATCH.name, cleaned)
+        }
+        if (scanAfter && resolved != null) {
+            refreshAudioWatchFolder(resolved)
+        }
+        resolved
+    }
+
+    /**
+     * Removes only the `AUDIO_WATCH` scope membership and its own `uri_grants` owner row.
+     * Never touches `EPUB_WATCH`, `watched_folders`, `books`, `AUDIO_EXPORT`, `AUDIO_EXCLUDED`,
+     * manual/linked/played audiobooks, source files, or shared OS persistable grants.
+     */
+    suspend fun removeAudioWatchFolder(rawUriOrPath: String) = withContext(Dispatchers.IO) {
+        val dao = folderScopeDao ?: return@withContext
+        val cleaned = rawUriOrPath.trim().removePrefix("folder://")
+        val canonical = CanonicalMediaIdentity.folderIdentityOf(cleaned)
+        val targets = dao.getScopesByTypeOnce(FolderScopeType.AUDIO_WATCH.name).filter { scope ->
+            scope.rawUriOrPath == cleaned || (canonical != null && scope.canonicalFolderKey == canonical)
+        }
+        for (target in targets) {
+            dao.deleteScope(FolderScopeType.AUDIO_WATCH.name, target.rawUriOrPath)
+            uriGrantDao?.removeGrant(
+                uri = target.rawUriOrPath,
+                ownerType = GrantOwnerType.FOLDER_SCOPE.name,
+                ownerId = "${FolderScopeType.AUDIO_WATCH.name}:${target.rawUriOrPath}"
+            )
+        }
+    }
+
+    suspend fun refreshAudioWatchFolder(scope: FolderScopeEntity) = withContext(Dispatchers.IO) {
+        val exclusionRules = getAudioExclusionRules()
+        val discovered = HashSet<String>()
+        if (scope.isDirectPath) {
+            scanDirectDirectoryForAudiobooks(File(scope.rawUriOrPath), discovered, exclusionRules)
+        } else {
+            val treeUri = Uri.parse(scope.rawUriOrPath)
+            val rootId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+            if (rootId != null) {
+                scanSafDirectoryForAudiobooks(treeUri, rootId, discovered, exclusionRules)
+            }
+        }
+        folderScopeDao?.updateSyncStats(
+            scope = FolderScopeType.AUDIO_WATCH.name,
+            rawUriOrPath = scope.rawUriOrPath,
+            timestamp = System.currentTimeMillis(),
+            count = scope.cachedItemCount
+        )
+        identityCoordinator?.reconcileProvenAutoAudioDuplicates()
+    }
+
+    suspend fun getAudioExclusionRules(): List<AudioExclusionMatcher.ExclusionRule> =
+        folderScopeDao
+            ?.getScopesByTypeOnce(FolderScopeType.AUDIO_EXCLUDED.name)
+            ?.let(AudioExclusionMatcher::fromScopes)
+            .orEmpty()
+
+    suspend fun previewAudioExclusion(rawUriOrPath: String): AudioExclusionPreview =
+        withContext(Dispatchers.IO) {
+            val cleaned = rawUriOrPath.trim().removePrefix("folder://")
+            val canonical = CanonicalMediaIdentity.folderIdentityOf(cleaned)
+            val rule = AudioExclusionMatcher.ExclusionRule(canonical, cleaned)
+            val matching = audiobookDao.getAllAudiobooksOnce().filter {
+                !it.isAliasHidden && AudioExclusionMatcher.isAudiobookExcluded(it, listOf(rule))
+            }
+            val hideable = matching.count(AudioExclusionMatcher::canHideExistingRowOnExclusion)
+            AudioExclusionPreview(
+                canonicalFolderKey = canonical,
+                totalMatching = matching.size,
+                hideableAutoScanCount = hideable,
+                protectedCount = matching.size - hideable
+            )
+        }
+
+    /**
+     * Persists a user-controlled audio scan exclusion in `folder_scopes` (`AUDIO_EXCLUDED`)
+     * without affecting EPUB scanning, manual imports, exports, or existing source files.
+     *
+     * By default [existingRowsAction] is [ExclusionExistingRowsAction.KEEP_VISIBLE]. When
+     * [ExclusionExistingRowsAction.HIDE_FROM_LIBRARY] is requested, only non-protected
+     * `AUTO_SCAN` rows are soft-hidden (`isAliasHidden = true`, `aliasOfId = null`); manual,
+     * exported, legacy-unknown, linked, played, finished, and map-bearing rows remain visible.
+     */
+    suspend fun addAudioExclusion(
+        rawUriOrPath: String,
+        displayName: String,
+        isDirectPath: Boolean,
+        existingRowsAction: ExclusionExistingRowsAction = ExclusionExistingRowsAction.KEEP_VISIBLE
+    ): AudioExclusionResult = withContext(Dispatchers.IO) {
+        val dao = folderScopeDao ?: return@withContext AudioExclusionResult(null, false, 0)
+        val cleaned = rawUriOrPath.trim().removePrefix("folder://")
+        if (cleaned.isEmpty()) return@withContext AudioExclusionResult(null, false, 0)
+
+        val canonical = CanonicalMediaIdentity.folderIdentityOf(cleaned)
+        val existingScopes = dao.getScopesByTypeOnce(FolderScopeType.AUDIO_EXCLUDED.name)
+        val existing = existingScopes.firstOrNull { scope ->
+            scope.rawUriOrPath == cleaned ||
+                (canonical != null && scope.canonicalFolderKey == canonical)
+        }
+
+        val resolvedScope = if (existing != null) {
+            existing
+        } else {
+            val candidate = FolderScopeEntity(
+                canonicalFolderKey = canonical,
+                rawUriOrPath = cleaned,
+                scope = FolderScopeType.AUDIO_EXCLUDED.name,
+                displayName = displayName.ifBlank {
+                    cleaned.substringAfterLast('/').substringAfterLast(':').ifBlank { "Excluded Folder" }
+                },
+                isDirectPath = isDirectPath,
+                addedAt = System.currentTimeMillis(),
+                provenance = "USER_EXCLUDED"
+            )
+            val insertedId = dao.insertScopeIgnore(candidate)
+            if (cleaned.startsWith("content://")) {
+                uriGrantDao?.insertGrantIgnore(
+                    UriGrantEntity(
+                        treeOrDocUri = cleaned,
+                        ownerType = GrantOwnerType.FOLDER_SCOPE.name,
+                        ownerId = "${FolderScopeType.AUDIO_EXCLUDED.name}:$cleaned"
+                    )
+                )
+            }
+            if (insertedId != -1L) {
+                candidate.copy(id = insertedId)
+            } else {
+                dao.findScope(FolderScopeType.AUDIO_EXCLUDED.name, cleaned)
+            }
+        }
+
+        val hiddenCount = if (existingRowsAction == ExclusionExistingRowsAction.HIDE_FROM_LIBRARY) {
+            hideAutoScannedAudiobooksInExcludedFolder(cleaned)
+        } else {
+            0
+        }
+        AudioExclusionResult(
+            scope = resolvedScope,
+            alreadyExcluded = existing != null,
+            hiddenCount = hiddenCount
+        )
+    }
+
+    /**
+     * Soft-hides only non-protected `AUTO_SCAN` audiobook rows inside [rawUriOrPath].
+     * Uses `aliasOfId = null` so exclusion-hidden rows stay distinct from canonical duplicate
+     * aliases (`aliasOfId != null`) and can be cleanly un-hidden when the exclusion is removed.
+     */
+    suspend fun hideAutoScannedAudiobooksInExcludedFolder(rawUriOrPath: String): Int =
+        withContext(Dispatchers.IO) {
+            val cleaned = rawUriOrPath.trim().removePrefix("folder://")
+            val rule = AudioExclusionMatcher.ExclusionRule(
+                canonicalFolderKey = CanonicalMediaIdentity.folderIdentityOf(cleaned),
+                rawUriOrPath = cleaned
+            )
+            var hidden = 0
+            for (row in audiobookDao.getAllAudiobooksOnce()) {
+                if (!AudioExclusionMatcher.canHideExistingRowOnExclusion(row)) continue
+                if (!AudioExclusionMatcher.isAudiobookExcluded(row, listOf(rule))) continue
+                audiobookDao.updateAudiobookAliasState(
+                    id = row.id,
+                    isAliasHidden = true,
+                    aliasOfId = null
+                )
+                hidden++
+            }
+            hidden
+        }
+
+    /**
+     * Removes an audio folder exclusion, drops only its own `uri_grants` ownership row (never
+     * revoking a shared OS persistable grant), and restores rows previously soft-hidden solely by
+     * exclusion (`isAliasHidden = true && aliasOfId == null`) unless still matched by another
+     * active exclusion rule.
+     */
+    suspend fun removeAudioExclusion(rawUriOrPath: String): Int = withContext(Dispatchers.IO) {
+        val dao = folderScopeDao ?: return@withContext 0
+        val cleaned = rawUriOrPath.trim().removePrefix("folder://")
+        val canonical = CanonicalMediaIdentity.folderIdentityOf(cleaned)
+        val targets = dao.getScopesByTypeOnce(FolderScopeType.AUDIO_EXCLUDED.name).filter { scope ->
+            scope.rawUriOrPath == cleaned ||
+                (canonical != null && scope.canonicalFolderKey == canonical)
+        }
+        val removedRules = AudioExclusionMatcher.fromScopes(targets)
+        for (target in targets) {
+            dao.deleteScope(FolderScopeType.AUDIO_EXCLUDED.name, target.rawUriOrPath)
+            uriGrantDao?.removeGrant(
+                uri = target.rawUriOrPath,
+                ownerType = GrantOwnerType.FOLDER_SCOPE.name,
+                ownerId = "${FolderScopeType.AUDIO_EXCLUDED.name}:${target.rawUriOrPath}"
+            )
+        }
+
+        val remainingRules = getAudioExclusionRules()
+        var restored = 0
+        for (row in audiobookDao.getAllAudiobooksOnce()) {
+            if (!row.isAliasHidden || row.aliasOfId != null) continue
+            val wasUnderRemoved = removedRules.isNotEmpty() &&
+                AudioExclusionMatcher.isAudiobookExcluded(row, removedRules)
+            val stillExcluded = remainingRules.isNotEmpty() &&
+                AudioExclusionMatcher.isAudiobookExcluded(row, remainingRules)
+            if (wasUnderRemoved && !stillExcluded) {
+                audiobookDao.updateAudiobookAliasState(
+                    id = row.id,
+                    isAliasHidden = false,
+                    aliasOfId = null
+                )
+                restored++
+            }
+        }
+        restored
+    }
 
     fun observeAudiobook(id: Long): Flow<AudiobookEntity?> = audiobookDao.observeAudiobookById(id)
 
@@ -160,7 +455,14 @@ class AudiobookRepository(
             }.absolutePath
         } else null
 
+        val canonicalFile = CanonicalMediaIdentity.fileIdentityOf(fileUri)
+        val canonicalFolder = CanonicalMediaIdentity.parentFolderIdentityOfFile(canonicalFile)
+            ?: folderUri?.let { CanonicalMediaIdentity.folderIdentityOf(it) }
         val existing = audiobookDao.getAudiobookByUri(fileUri)
+        val resolvedLinkState = when {
+            !sourceEpubKey.isNullOrBlank() -> EpubLinkState.LINKED_LOCAL.name
+            else -> existing?.epubLinkState ?: EpubLinkState.UNSET.name
+        }
         val entity = AudiobookEntity(
             id = existing?.id ?: 0L,
             fileUri = fileUri,
@@ -182,23 +484,36 @@ class AudiobookRepository(
             chapterFilesJson = "[]",
             lastPositionMs = existing?.lastPositionMs ?: 0L,
             lastPlayedAt = existing?.lastPlayedAt ?: 0L,
-            addedAt = existing?.addedAt ?: System.currentTimeMillis()
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            canonicalFileKey = canonicalFile,
+            canonicalFolderKey = canonicalFolder,
+            provenance = MediaProvenance.EXPORT.name,
+            epubLinkState = resolvedLinkState
         )
-        audiobookDao.upsertAudiobookPreservingProgress(entity)
+        if (identityCoordinator != null) {
+            identityCoordinator.claimAndUpsertAudiobook(
+                candidate = entity,
+                resolvedCanonicalFileKey = canonicalFile,
+                resolvedCanonicalFolderKey = canonicalFolder,
+                provenance = MediaProvenance.EXPORT
+            ).audiobookId
+        } else {
+            audiobookDao.upsertAudiobookPreservingProgress(entity)
+        }
     }
 
     suspend fun registerExportedMp3Folder(
         folderUri: String,
         isDirectPath: Boolean,
-        syncMap: BookSyncMap
+        syncMap: BookSyncMap,
+        provenance: MediaProvenance = MediaProvenance.EXPORT
     ): Long = withContext(Dispatchers.IO) {
-        // Same one conversion, for the maps this path reads: a folder of exported MP3s can
-        // carry a volume-relative map just as a hand-placed one can.
         val bookChapterStart = syncMap.chapterOffset
         val flattened = SyncAlignmentSerializer.flattenToTimeline(
             MapIndexConversion.toBookSpace(syncMap)
         )
         val folderKey = "folder://$folderUri"
+        val canonicalFolder = CanonicalMediaIdentity.folderIdentityOf(folderUri)
 
         val syncFile = if (flattened.segments.isNotEmpty()) {
             val dir = File(context.filesDir, "sync").apply { mkdirs() }
@@ -209,28 +524,56 @@ class AudiobookRepository(
         } else null
 
         val existing = audiobookDao.getAudiobookByUri(folderKey)
-
-        // Resolve local EPUB key on this device (falling back to Book Title match across devices)
-        var resolvedEpubKey = syncMap.sourceEpubKey ?: existing?.sourceEpubKey
-        var resolvedEpubDirect = if (syncMap.sourceEpubKey != null) syncMap.sourceEpubIsDirect else (existing?.sourceEpubIsDirect ?: false)
-
-        if (libraryRepository != null) {
-            val localMatchByKey = resolvedEpubKey?.let { libraryRepository.getBookByFileKey(it) }
-            if (localMatchByKey == null && syncMap.bookTitle.isNotBlank()) {
-                val localMatchByTitle = runCatching {
-                    libraryRepository.observeLibraryBooks(
-                        searchQuery = syncMap.bookTitle,
-                        folderFilter = null,
-                        sortOption = com.example.data.db.LibrarySortOption.RECENT
-                    ).first().firstOrNull {
-                        it.title.equals(syncMap.bookTitle, ignoreCase = true)
-                    }
-                }.getOrNull()
-                if (localMatchByTitle != null) {
-                    resolvedEpubKey = localMatchByTitle.fileKey
-                    resolvedEpubDirect = localMatchByTitle.isDirectPath
-                }
+            ?: canonicalFolder?.let {
+                audiobookDao.getFolderAudiobooksByCanonicalFolderKey(it)
+                    .firstOrNull { row -> !row.isIntentionalDuplicate && !row.isAliasHidden }
             }
+
+        // Strict link resolution (B3): NO silent title-based pairing!
+        // Explicit unlink always wins on rescans and automatic folder discovery.
+        val rawHint = syncMap.sourceEpubKey?.takeIf { it.isNotBlank() }
+        var resolvedEpubKey: String? = null
+        var resolvedEpubDirect = false
+        var resolvedLinkState = existing?.epubLinkState ?: EpubLinkState.UNSET.name
+        var resolvedForeignHint = existing?.foreignSourceEpubHint ?: rawHint
+
+        if (existing?.epubLinkState == EpubLinkState.EXPLICIT_UNLINKED.name) {
+            resolvedEpubKey = null
+            resolvedEpubDirect = false
+            resolvedLinkState = EpubLinkState.EXPLICIT_UNLINKED.name
+            resolvedForeignHint = existing.foreignSourceEpubHint ?: rawHint
+        } else if (rawHint != null && libraryRepository != null) {
+            val exactLocal = libraryRepository.getBookByFileKey(rawHint)
+            val canonicalHint = CanonicalMediaIdentity.fileIdentityOf(rawHint)
+            val canonicalLocal = exactLocal ?: if (canonicalHint != null) {
+                libraryRepository.findBookByCanonicalFileKey(canonicalHint)
+            } else {
+                null
+            }
+            if (canonicalLocal != null) {
+                resolvedEpubKey = canonicalLocal.fileKey
+                resolvedEpubDirect = canonicalLocal.isDirectPath
+                resolvedLinkState = EpubLinkState.LINKED_LOCAL.name
+            } else {
+                // Foreign/unverified source hint must NOT become a local sourceEpubKey link.
+                resolvedEpubKey = null
+                resolvedEpubDirect = false
+                resolvedLinkState = EpubLinkState.FOREIGN_HINT_ONLY.name
+                resolvedForeignHint = rawHint
+            }
+        } else if (!existing?.sourceEpubKey.isNullOrBlank()) {
+            resolvedEpubKey = existing?.sourceEpubKey
+            resolvedEpubDirect = existing?.sourceEpubIsDirect ?: false
+            resolvedLinkState = if (existing?.epubLinkState == EpubLinkState.UNSET.name) {
+                EpubLinkState.LINKED_LOCAL.name
+            } else {
+                existing?.epubLinkState ?: EpubLinkState.LINKED_LOCAL.name
+            }
+        } else if (rawHint != null) {
+            resolvedEpubKey = null
+            resolvedEpubDirect = false
+            resolvedLinkState = EpubLinkState.FOREIGN_HINT_ONLY.name
+            resolvedForeignHint = rawHint
         }
 
         val validCoverPath = syncMap.coverPath?.takeIf { File(it).exists() }
@@ -257,9 +600,23 @@ class AudiobookRepository(
             chapterFilesJson = SyncAlignmentSerializer.encodeChapterFiles(flattened.chapterFiles),
             lastPositionMs = existing?.lastPositionMs ?: 0L,
             lastPlayedAt = existing?.lastPlayedAt ?: 0L,
-            addedAt = existing?.addedAt ?: System.currentTimeMillis()
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            canonicalFileKey = null,
+            canonicalFolderKey = canonicalFolder,
+            provenance = provenance.name,
+            epubLinkState = resolvedLinkState,
+            foreignSourceEpubHint = resolvedForeignHint
         )
-        val id = audiobookDao.upsertAudiobookPreservingProgress(entity)
+        val id = if (identityCoordinator != null) {
+            identityCoordinator.claimAndUpsertAudiobook(
+                candidate = entity,
+                resolvedCanonicalFileKey = null,
+                resolvedCanonicalFolderKey = canonicalFolder,
+                provenance = provenance
+            ).audiobookId
+        } else {
+            audiobookDao.upsertAudiobookPreservingProgress(entity)
+        }
         // Conditional on purpose: a rescan rebuilds this map from the files and only
         // carries an offset it was given, so a 0 here may mean "unknown" rather than
         // "starts at the beginning". The explicit import is the path that can clear it.
@@ -368,6 +725,16 @@ class AudiobookRepository(
         }
 
         val folderKey = "folder://${resolution.folderUri}"
+        val canonicalFolder = CanonicalMediaIdentity.folderIdentityOf(resolution.folderUri)
+        val foreignHint = resolvedMap.sourceEpubKey?.takeIf { it.isNotBlank() }
+        val resolvedLinkState = when {
+            chosenEpubKey != null && chosenEpubKey.isBlank() -> EpubLinkState.EXPLICIT_UNLINKED.name
+            link != null -> EpubLinkState.LINKED_LOCAL.name
+            foreignHint != null -> EpubLinkState.FOREIGN_HINT_ONLY.name
+            else -> EpubLinkState.UNSET.name
+        }
+        val explicitChoiceMade = chosenEpubKey != null
+
         // Decided here, not inherited: a replacement map with no sentence timings must leave
         // this audiobook with no timing file, or the reader keeps highlighting against
         // timings that belong to a map it no longer has.
@@ -380,16 +747,16 @@ class AudiobookRepository(
                 segments = flattened.segments
             )
         )
-        // One playlist entry per audio FILE, not per chapter: the player seeks with
-        // setMediaItems(...) index == chapter index, so 441 entries pointing at five files
-        // would build 441 media items for the same five. Chapters keep their own indices and
-        // their sentences stay absolute in the timeline, which is what read-along reads.
         val playlistFiles = FolderSyncMapImport.playlistFilesFor(flattened.chapterFiles)
             ?: return@withContext FolderImportResult.Unreadable(
                 "This map returns to an audio file it already left (A → B → A). One playlist " +
                     "entry per file cannot represent that order, so nothing was imported."
             )
         val existing = audiobookDao.getAudiobookByUri(folderKey)
+            ?: canonicalFolder?.let {
+                audiobookDao.getFolderAudiobooksByCanonicalFolderKey(it)
+                    .firstOrNull { row -> !row.isIntentionalDuplicate && !row.isAliasHidden }
+            }
         val entity = AudiobookEntity(
             id = existing?.id ?: 0L,
             fileUri = folderKey,
@@ -412,20 +779,28 @@ class AudiobookRepository(
             chapterFilesJson = SyncAlignmentSerializer.encodeChapterFiles(playlistFiles),
             lastPositionMs = existing?.lastPositionMs ?: 0L,
             lastPlayedAt = existing?.lastPlayedAt ?: 0L,
-            addedAt = existing?.addedAt ?: System.currentTimeMillis()
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            canonicalFileKey = null,
+            canonicalFolderKey = canonicalFolder,
+            provenance = MediaProvenance.MANUAL_FOLDER.name,
+            epubLinkState = resolvedLinkState,
+            foreignSourceEpubHint = foreignHint
         )
-        // Keyed by folder, so importing the same folder twice updates the row it made the
-        // first time instead of adding a second one beside it.
-        val id = audiobookDao.upsertAudiobookPreservingProgress(entity)
+        val id = if (identityCoordinator != null) {
+            identityCoordinator.claimAndUpsertAudiobook(
+                candidate = entity,
+                resolvedCanonicalFileKey = null,
+                resolvedCanonicalFolderKey = canonicalFolder,
+                provenance = MediaProvenance.MANUAL_FOLDER,
+                explicitLinkOverride = explicitChoiceMade
+            ).audiobookId
+        } else {
+            audiobookDao.upsertAudiobookPreservingProgress(entity)
+        }
         // Written even when it is 0: re-importing a whole-book map over a volume that
         // started at 99 must clear the 99, and the shared upsert never touches this
         // column. Only this path knows the answer, so only this path writes it.
         audiobookDao.updateChapterOffset(id, bookChapterStart)
-        // The shared upsert reads a null as "keep what was there", which is right for every
-        // other caller and wrong for this one: "Import without a book" is an instruction to
-        // unlink, not a blank field. Clearing is done here so nothing else changes behaviour.
-        // The upsert keeps a null as "leave the old value", so both answers are written here
-        // explicitly — including the "no timings" one, which the upsert cannot express.
         if (newSyncPath == null) {
             audiobookDao.clearSyncJsonPath(id)
         } else {
@@ -434,6 +809,8 @@ class AudiobookRepository(
         if (link == null) {
             audiobookDao.clearSourceEpubLink(id)
         }
+        audiobookDao.updateAudiobookProvenance(id, MediaProvenance.MANUAL_FOLDER.name)
+        audiobookDao.updateAudiobookLinkState(id, resolvedLinkState, foreignHint)
         // Standalone rows for the same audio may already exist from the folder scan. They are
         // NOT deleted: an unlinked entry at 0:00 is indistinguishable from a manual import or
         // a book played and reset to the start, so the count is reported and the user decides.
@@ -532,33 +909,18 @@ class AudiobookRepository(
     }
 
     /**
-     * The book this map belongs to on THIS device, or null when the answer is not certain.
+     * Resolves a sync map's `sourceEpubKey` strictly to a verified local book on THIS device.
      *
-     * Exact key first (the map may have been made here), then the file name, then a single
-     * unambiguous title match. Two books with the same title are left for the user to pick.
+     * B3 guarantee: NO silent title-based or filename-based auto-pairing. Only an exact
+     * local `fileKey` or verified `canonicalFileKey` matches automatically; anything else
+     * returns `null` so the user explicitly picks (or explicitly imports without a book).
      */
     private suspend fun resolveEpubForMap(map: BookSyncMap): Pair<String, Boolean>? {
         val library = libraryRepository ?: return null
-        val key = map.sourceEpubKey?.takeIf { it.isNotBlank() }
-        if (key != null) {
-            // Exact key first: the map may have been made on this device.
-            library.getBookByFileKey(key)?.let { return it.fileKey to it.isDirectPath }
-            // Then the file name, but only when exactly one book carries it. The single-row
-            // lookup this used to call answers "most recently opened", which silently binds
-            // the map to one edition of two.
-            val name = runCatching { Uri.decode(key.substringAfterLast('/')) }.getOrDefault("")
-            if (name.isNotBlank()) {
-                val byName = library.getBooksByFileKeyEndingWith(name)
-                if (byName.size == 1) return byName.first().fileKey to byName.first().isDirectPath
-                if (byName.size > 1) return null
-            }
-        }
-        val wanted = normalisedTitle(map.bookTitle)
-        if (wanted.isBlank()) return null
-        val matches = runCatching {
-            library.observeLibraryBooks("", null, com.example.data.db.LibrarySortOption.RECENT).first()
-        }.getOrDefault(emptyList()).filter { normalisedTitle(it.title) == wanted }
-        return if (matches.size == 1) matches.first().fileKey to matches.first().isDirectPath else null
+        val key = map.sourceEpubKey?.takeIf { it.isNotBlank() } ?: return null
+        library.getBookByFileKey(key)?.let { return it.fileKey to it.isDirectPath }
+        val canonicalKey = CanonicalMediaIdentity.fileIdentityOf(key) ?: return null
+        return library.findBookByCanonicalFileKey(canonicalKey)?.let { it.fileKey to it.isDirectPath }
     }
 
     /**
@@ -670,8 +1032,18 @@ class AudiobookRepository(
         return target.absolutePath
     }
 
-    suspend fun importM4bUri(uri: Uri): AudiobookEntity? = withContext(Dispatchers.IO) {
+    suspend fun importM4bUri(uri: Uri): AudiobookEntity? =
+        importM4bUriInternal(uri, provenance = MediaProvenance.MANUAL_FILE)
+
+    private suspend fun importM4bUriInternal(
+        uri: Uri,
+        provenance: MediaProvenance,
+        knownCanonicalFileKey: String? = null,
+        knownCanonicalFolderKey: String? = null
+    ): AudiobookEntity? = withContext(Dispatchers.IO) {
         val key = uri.toString()
+        val canonicalFile = knownCanonicalFileKey ?: CanonicalMediaIdentity.fileIdentityOf(key)
+        val canonicalFolder = knownCanonicalFolderKey ?: CanonicalMediaIdentity.parentFolderIdentityOfFile(canonicalFile)
         val existing = audiobookDao.getAudiobookByUri(key)
         val doc = DocumentFile.fromSingleUri(context, uri)
         val fallbackName = doc?.name?.removeSuffix(".m4b")?.removeSuffix(".M4B")?.removeSuffix(".m4a")
@@ -699,96 +1071,164 @@ class AudiobookRepository(
             chapterFilesJson = "[]",
             lastPositionMs = existing?.lastPositionMs ?: 0L,
             lastPlayedAt = existing?.lastPlayedAt ?: 0L,
-            addedAt = existing?.addedAt ?: System.currentTimeMillis()
+            addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+            canonicalFileKey = canonicalFile,
+            canonicalFolderKey = canonicalFolder,
+            provenance = provenance.name
         )
-        val id = audiobookDao.upsertAudiobookPreservingProgress(entity)
-        audiobookDao.getAudiobookByUri(key) ?: entity.copy(id = id)
+        if (identityCoordinator != null) {
+            identityCoordinator.claimAndUpsertAudiobook(
+                candidate = entity,
+                resolvedCanonicalFileKey = canonicalFile,
+                resolvedCanonicalFolderKey = canonicalFolder,
+                provenance = provenance
+            ).audiobook
+        } else {
+            val id = audiobookDao.upsertAudiobookPreservingProgress(entity)
+            audiobookDao.getAudiobookByUri(key) ?: entity.copy(id = id)
+        }
     }
 
     suspend fun scanFoldersForAudiobooks() = withContext(Dispatchers.IO) {
-        val watched = folderDao.getAllFolders()
+        val audioWatchScopes = if (folderScopeDao != null) {
+            folderScopeDao.getScopesByTypeOnce(FolderScopeType.AUDIO_WATCH.name)
+        } else {
+            folderDao.getAllFolders().map {
+                FolderScopeEntity(
+                    canonicalFolderKey = CanonicalMediaIdentity.folderIdentityOf(it.uriOrPath),
+                    rawUriOrPath = it.uriOrPath,
+                    scope = FolderScopeType.AUDIO_WATCH.name,
+                    displayName = it.displayName,
+                    isDirectPath = it.isDirectPath,
+                    addedAt = it.addedAt,
+                    lastSyncedAt = it.lastSyncedAt,
+                    cachedItemCount = 0,
+                    provenance = "LEGACY_WATCHED"
+                )
+            }
+        }
         val exportFolderUris = runCatching {
             preferencesRepository?.savedExportFolders?.first()?.map { it.uri }.orEmpty()
         }.getOrDefault(emptyList())
+        val exclusionRules = getAudioExclusionRules()
 
         val scannedSafTrees = HashSet<String>()
         val discoveredFolderKeys = HashSet<String>()
 
         // Automatic whole-device discovery through MediaStore first. Audio is
         // media, so this needs no restricted permission and no folder picking.
-        scanMediaStoreForAudiobooks(discoveredFolderKeys)
+        scanMediaStoreForAudiobooks(discoveredFolderKeys, exclusionRules)
 
-        for (folder in watched) {
-            if (folder.isDirectPath) {
-                scanDirectDirectoryForAudiobooks(File(folder.uriOrPath), discoveredFolderKeys)
+        for (scope in audioWatchScopes) {
+            if (scope.isDirectPath) {
+                scanDirectDirectoryForAudiobooks(File(scope.rawUriOrPath), discoveredFolderKeys, exclusionRules)
             } else {
-                if (scannedSafTrees.add(folder.uriOrPath)) {
-                    val treeUri = Uri.parse(folder.uriOrPath)
+                if (scannedSafTrees.add(scope.rawUriOrPath)) {
+                    val treeUri = Uri.parse(scope.rawUriOrPath)
                     val rootId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: continue
-                    scanSafDirectoryForAudiobooks(treeUri, rootId, discoveredFolderKeys)
+                    scanSafDirectoryForAudiobooks(treeUri, rootId, discoveredFolderKeys, exclusionRules)
                 }
             }
+            folderScopeDao?.updateSyncStats(
+                scope = FolderScopeType.AUDIO_WATCH.name,
+                rawUriOrPath = scope.rawUriOrPath,
+                timestamp = System.currentTimeMillis(),
+                count = scope.cachedItemCount
+            )
         }
 
         for (uriStr in exportFolderUris) {
             if (scannedSafTrees.add(uriStr)) {
                 val treeUri = Uri.parse(uriStr)
                 val rootId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: continue
-                scanSafDirectoryForAudiobooks(treeUri, rootId, discoveredFolderKeys)
+                scanSafDirectoryForAudiobooks(treeUri, rootId, discoveredFolderKeys, exclusionRules)
             }
         }
 
-        // Remove stale/renamed folder rows from Room (never deletes files on storage)
-        if (watched.isNotEmpty() || exportFolderUris.isNotEmpty()) {
-            val allExisting = runCatching { audiobookDao.observeAllAudiobooks().first() }.getOrDefault(emptyList())
+        // Non-destructive survival (B3): manual, exported, linked, explicitly unlinked, played,
+        // or map-bearing rows are NEVER removed by automated scans. Excluded folders are also
+        // skipped so excluding never triggers silent deletion of existing entries.
+        if (audioWatchScopes.isNotEmpty() || exportFolderUris.isNotEmpty()) {
+            val allExisting = runCatching { audiobookDao.getAllAudiobooksOnce() }.getOrDefault(emptyList())
             for (item in allExisting) {
                 if (!item.isFolderAudiobook) continue
-                if (item.fileUri in discoveredFolderKeys) continue
-                // "Not rediscovered" is not proof the folder is gone: a revoked
-                // permission, an unmounted volume or a lost SAF grant all look the
-                // same, and deleting on that basis silently wipes library rows the
-                // user never removed. Only drop a row when the folder is provably
-                // absent.
+                if (AudioExclusionMatcher.isAudiobookExcluded(item, exclusionRules)) continue
+                val canonicalFolder = item.canonicalFolderKey
+                    ?: CanonicalMediaIdentity.folderIdentityOf(item.folderUri ?: item.fileUri)
+                if (item.fileUri in discoveredFolderKeys ||
+                    (canonicalFolder != null && canonicalFolder in discoveredFolderKeys)
+                ) continue
+                val isProtected = isProtectedFromAutoPrune(item)
+                if (isProtected) {
+                    if (isFolderProvablyGone(item.fileUri)) {
+                        audiobookDao.updateAudiobookAvailability(
+                            item.id,
+                            MediaAvailabilityState.MISSING_UNVERIFIED.name
+                        )
+                    }
+                    continue
+                }
                 if (isFolderProvablyGone(item.fileUri)) {
                     audiobookDao.deleteAudiobook(item.id)
                 }
             }
 
-            // Rows the old scan created for music and system-sound folders. Removed here
-            // rather than only hidden in one screen, so Listen and Studio agree — and
-            // kept when the user pointed at that folder on purpose, or it is an export
-            // target, because those are deliberate.
+            fun normalizeFallbackFolder(raw: String): String {
+                val cleaned = raw.trim().removePrefix("folder://")
+                val normalized = when {
+                    cleaned.startsWith("content://") ->
+                        CanonicalMediaIdentity.percentDecode(
+                            cleaned.substringBefore('?').substringBefore('#')
+                        ).lowercase(Locale.ROOT)
+                    cleaned.startsWith("file://") ->
+                        CanonicalMediaIdentity.percentDecode(
+                            cleaned.removePrefix("file://").substringBefore('?').substringBefore('#')
+                        ).replace('\\', '/').lowercase(Locale.ROOT)
+                    else ->
+                        cleaned.replace('\\', '/').lowercase(Locale.ROOT)
+                }
+                return normalized.trimEnd('/')
+            }
+
             fun matchesAny(folderKey: String, keys: List<String>): Boolean {
-                val row = runCatching { Uri.decode(folderKey) }.getOrDefault(folderKey)
-                    .lowercase(Locale.ROOT)
+                val canonicalTarget = CanonicalMediaIdentity.folderIdentityOf(folderKey)
+                val row = normalizeFallbackFolder(folderKey)
                 return keys.any { key ->
-                    val decoded = runCatching { Uri.decode(key) }.getOrDefault(key)
-                        .lowercase(Locale.ROOT)
-                    decoded.isNotBlank() && (row == decoded || row.startsWith(decoded))
+                    val canonicalKey = CanonicalMediaIdentity.folderIdentityOf(key)
+                    if (canonicalTarget != null && canonicalKey != null) {
+                        CanonicalMediaIdentity.isWithinFolderBoundary(canonicalTarget, canonicalKey)
+                    } else {
+                        val decoded = normalizeFallbackFolder(key)
+                        decoded.isNotBlank() && (row == decoded || row.startsWith("$decoded/"))
+                    }
                 }
             }
 
-            val deliberate = watched.map { it.uriOrPath } + exportFolderUris
+            val deliberate = audioWatchScopes.map { it.rawUriOrPath } + exportFolderUris
             for (item in allExisting) {
                 if (!item.isFolderAudiobook) continue
+                if (AudioExclusionMatcher.isAudiobookExcluded(item, exclusionRules)) continue
                 if (!isUnderMusicDirectory(item.folderUri ?: item.fileUri)) continue
                 if (matchesAny(item.fileUri.removePrefix("folder://"), deliberate)) continue
-                // A group that carries its own map, a book link or a saved position is a
-                // decision, not scan debris — the import button is not a watched folder, so
-                // without this an imported book under Music/ vanished on the next refresh.
-                if (!item.syncJsonPath.isNullOrBlank()) continue
-                if (!item.sourceEpubKey.isNullOrBlank()) continue
-                if (item.lastPositionMs > 0L) continue
+                if (isProtectedFromAutoPrune(item)) continue
                 audiobookDao.deleteAudiobook(item.id)
             }
         }
 
-        // Nothing is collapsed here any more. This used to group rows by title and duration
-        // and delete all but the richest, which removed a different edition of the same book
-        // sitting unlinked at 0:00 — two recordings of one novel have the same title and can
-        // round to the same duration. Preventing duplicates is done where rows are created
-        // (see shouldCreateStandaloneRow), by file identity, and never by deleting a row the
-        // user may have imported, linked or played.
+        // Only soft-hide demonstrably AUTO_SCAN, identical-source, conflict-free duplicates.
+        identityCoordinator?.reconcileProvenAutoAudioDuplicates()
+    }
+
+    private fun isProtectedFromAutoPrune(item: AudiobookEntity): Boolean {
+        if (item.provenance == MediaProvenance.MANUAL_FOLDER.name ||
+            item.provenance == MediaProvenance.MANUAL_FILE.name ||
+            item.provenance == MediaProvenance.EXPORT.name
+        ) return true
+        if (item.epubLinkState == EpubLinkState.EXPLICIT_UNLINKED.name) return true
+        if (!item.syncJsonPath.isNullOrBlank()) return true
+        if (!item.sourceEpubKey.isNullOrBlank()) return true
+        if (item.lastPositionMs > 0L) return true
+        return false
     }
 
     suspend fun scanFoldersForM4b() = scanFoldersForAudiobooks()
@@ -819,7 +1259,10 @@ class AudiobookRepository(
         val relativePath: String? = null
     )
 
-    private suspend fun scanMediaStoreForAudiobooks(discoveredFolderKeys: MutableSet<String>) {
+    private suspend fun scanMediaStoreForAudiobooks(
+        discoveredFolderKeys: MutableSet<String>,
+        exclusionRules: List<AudioExclusionMatcher.ExclusionRule> = emptyList()
+    ) {
         val candidates = mutableListOf<MediaStoreAudioCandidate>()
 
         collectMediaStoreAudio(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, candidates)
@@ -861,6 +1304,21 @@ class AudiobookRepository(
             val lower = displayName.lowercase(Locale.ROOT)
             val key = preferred.uri.toString()
 
+            val identity = AudioFileIdentity.fromMediaStore(
+                volumeName = preferred.volumeName,
+                relativePath = preferred.relativePath,
+                displayName = displayName
+            )
+            val folderIdentity = CanonicalMediaIdentity.folderFromMediaStore(
+                volumeName = preferred.volumeName,
+                relativePath = preferred.relativePath
+            )
+            // B4 user-controlled recursive exclusion: ignore excluded candidates before any
+            // insert, update, or standalone .mp3 cleanup.
+            if (AudioExclusionMatcher.isExcluded(identity ?: folderIdentity, key, exclusionRules)) {
+                continue
+            }
+
             // The other collection's row for this same file is NOT removed. Same audio is not
             // the same library entry: that row may be the only one carrying the EPUB link or
             // the place the user stopped listening, and identity matching exists to stop new
@@ -883,20 +1341,32 @@ class AudiobookRepository(
                 continue
             }
 
-            val identity = AudioFileIdentity.fromMediaStore(
-                volumeName = preferred.volumeName,
-                relativePath = preferred.relativePath,
-                displayName = displayName
-            )
+            val canonicalAlreadyExists = identity != null &&
+                audiobookDao.getAudiobooksByCanonicalFileKey(identity)
+                    .any { !it.isFolderAudiobook && !it.isIntentionalDuplicate && !it.isAliasHidden }
             val createRow = FolderSyncMapImport.shouldCreateStandaloneRow(
-                hasRowForFile = existing != null,
+                hasRowForFile = existing != null || canonicalAlreadyExists,
                 coveredByGroup = identity != null && identity in mediaStoreCoveredFiles
             )
             if (!createRow) continue
 
-            val entity = mediaStoreM4bEntity(preferred.uri, displayName, key) ?: continue
-            audiobookDao.upsertAudiobookPreservingProgress(entity)
+            val entity = mediaStoreM4bEntity(preferred.uri, displayName, key)?.copy(
+                canonicalFileKey = identity,
+                canonicalFolderKey = folderIdentity,
+                provenance = MediaProvenance.AUTO_SCAN.name
+            ) ?: continue
+            if (identityCoordinator != null) {
+                identityCoordinator.claimAndUpsertAudiobook(
+                    candidate = entity,
+                    resolvedCanonicalFileKey = identity,
+                    resolvedCanonicalFolderKey = folderIdentity,
+                    provenance = MediaProvenance.AUTO_SCAN
+                )
+            } else {
+                audiobookDao.upsertAudiobookPreservingProgress(entity)
+            }
             entity.folderUri?.let { discoveredFolderKeys.add(it) }
+            folderIdentity?.let { discoveredFolderKeys.add(it) }
         }
     }
 
@@ -1015,7 +1485,8 @@ class AudiobookRepository(
 
     private suspend fun scanDirectDirectoryForAudiobooks(
         root: File,
-        discoveredFolderKeys: MutableSet<String>
+        discoveredFolderKeys: MutableSet<String>,
+        exclusionRules: List<AudioExclusionMatcher.ExclusionRule> = emptyList()
     ) {
         if (!root.exists() || !root.isDirectory) return
 
@@ -1024,6 +1495,10 @@ class AudiobookRepository(
         while (queue.isNotEmpty()) {
             val dir = queue.removeFirst()
             if (dir.name.startsWith(".")) continue
+            val dirCanonical = CanonicalMediaIdentity.folderIdentityOf(dir.absolutePath)
+            if (AudioExclusionMatcher.isExcluded(dirCanonical, dir.absolutePath, exclusionRules)) {
+                continue
+            }
             val children = dir.listFiles() ?: continue
 
             val mp3Files = mutableListOf<File>()
@@ -1034,32 +1509,57 @@ class AudiobookRepository(
 
             for (child in children) {
                 if (child.isDirectory) {
-                    if (!child.name.startsWith(".")) queue.addLast(child)
+                    if (!child.name.startsWith(".")) {
+                        val childCanonical = CanonicalMediaIdentity.folderIdentityOf(child.absolutePath)
+                        if (!AudioExclusionMatcher.isExcluded(childCanonical, child.absolutePath, exclusionRules)) {
+                            queue.addLast(child)
+                        }
+                    }
                 } else if (child.isFile) {
                     when {
                         child.name.endsWith(".m4b", ignoreCase = true) -> {
+                            val canonicalFile = CanonicalMediaIdentity.fileIdentityOf(child.absolutePath)
+                            val canonicalFolder = CanonicalMediaIdentity.folderIdentityOf(dir.absolutePath)
+                            if (AudioExclusionMatcher.isExcluded(canonicalFile, child.absolutePath, exclusionRules)) {
+                                continue
+                            }
+                            val existingDirect = audiobookDao.getAudiobookByUri(child.absolutePath)
+                            val canonicalExists = canonicalFile != null &&
+                                audiobookDao.getAudiobooksByCanonicalFileKey(canonicalFile)
+                                    .any { !it.isFolderAudiobook && !it.isIntentionalDuplicate && !it.isAliasHidden }
                             val createRow = FolderSyncMapImport.shouldCreateStandaloneRow(
-                                hasRowForFile = audiobookDao.getAudiobookByUri(child.absolutePath) != null,
+                                hasRowForFile = existingDirect != null || canonicalExists,
                                 coveredByGroup = isCoveredByGroup(child.absolutePath, coveredByGroups)
                             )
                             if (createRow) {
                                 val parsed = inspectM4bFromFile(child, child.nameWithoutExtension, child.absolutePath)
-                                audiobookDao.upsertAudiobook(
-                                    AudiobookEntity(
-                                        fileUri = child.absolutePath,
-                                        isDirectPath = true,
-                                        title = parsed.title,
-                                        author = parsed.author,
-                                        narrator = parsed.narrator,
-                                        year = parsed.year,
-                                        genre = parsed.genre,
-                                        coverPath = parsed.coverPath,
-                                        durationMs = parsed.durationMs,
-                                        chapterCount = parsed.chapters.size.coerceAtLeast(1),
-                                        chaptersJson = SyncAlignmentSerializer.encodeChapters(parsed.chapters),
-                                        folderUri = dir.absolutePath
-                                    )
+                                val entity = AudiobookEntity(
+                                    fileUri = child.absolutePath,
+                                    isDirectPath = true,
+                                    title = parsed.title,
+                                    author = parsed.author,
+                                    narrator = parsed.narrator,
+                                    year = parsed.year,
+                                    genre = parsed.genre,
+                                    coverPath = parsed.coverPath,
+                                    durationMs = parsed.durationMs,
+                                    chapterCount = parsed.chapters.size.coerceAtLeast(1),
+                                    chaptersJson = SyncAlignmentSerializer.encodeChapters(parsed.chapters),
+                                    folderUri = dir.absolutePath,
+                                    canonicalFileKey = canonicalFile,
+                                    canonicalFolderKey = canonicalFolder,
+                                    provenance = MediaProvenance.AUTO_SCAN.name
                                 )
+                                if (identityCoordinator != null) {
+                                    identityCoordinator.claimAndUpsertAudiobook(
+                                        candidate = entity,
+                                        resolvedCanonicalFileKey = canonicalFile,
+                                        resolvedCanonicalFolderKey = canonicalFolder,
+                                        provenance = MediaProvenance.AUTO_SCAN
+                                    )
+                                } else {
+                                    audiobookDao.upsertAudiobookPreservingProgress(entity)
+                                }
                             }
                         }
                         child.name.endsWith(".mp3", ignoreCase = true) -> mp3Files.add(child)
@@ -1069,9 +1569,6 @@ class AudiobookRepository(
             }
 
             if (mp3Files.isNotEmpty()) {
-                // A folder can hold several sync maps (sync_map.json, sync_map (1).json,
-                // sync_map_2.json ...) after recordings move between devices. Merge them
-                // so chapters outside the first file are not silently invisible.
                 val decodedSyncs = syncMapFiles.mapNotNull { f ->
                     runCatching { SyncAlignmentSerializer.decodeBookSyncMap(f.readText()) }
                         .getOrNull()?.let { f to it }
@@ -1087,10 +1584,12 @@ class AudiobookRepository(
                 }
                 val syncMap = buildBookSyncMapFromDirectMp3s(dir, mp3Files, existingSync)
                 discoveredFolderKeys.add("folder://${dir.absolutePath}")
+                CanonicalMediaIdentity.folderIdentityOf(dir.absolutePath)?.let { discoveredFolderKeys.add(it) }
                 registerExportedMp3Folder(
                     folderUri = dir.absolutePath,
                     isDirectPath = true,
-                    syncMap = syncMap
+                    syncMap = syncMap,
+                    provenance = MediaProvenance.AUTO_SCAN
                 )
                 coveredByGroups = folderAudiobookFileKeys()
             }
@@ -1101,7 +1600,8 @@ class AudiobookRepository(
     private suspend fun scanSafDirectoryForAudiobooks(
         treeUri: Uri,
         rootDocId: String,
-        discoveredFolderKeys: MutableSet<String>
+        discoveredFolderKeys: MutableSet<String>,
+        exclusionRules: List<AudioExclusionMatcher.ExclusionRule> = emptyList()
     ) {
         val queue = ArrayDeque<Pair<String, String>>()
         queue.add(rootDocId to "Audiobooks")
@@ -1114,6 +1614,17 @@ class AudiobookRepository(
         while (queue.isNotEmpty()) {
             val (docId, dirName) = queue.removeFirst()
             val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val dirCanonical = CanonicalMediaIdentity.folderIdentityOf(dirUri.toString())
+            val treeCanonical = if (docId == rootDocId) {
+                CanonicalMediaIdentity.folderIdentityOf(treeUri.toString())
+            } else {
+                null
+            }
+            if (AudioExclusionMatcher.isExcluded(dirCanonical ?: treeCanonical, dirUri.toString(), exclusionRules) ||
+                (docId == rootDocId && AudioExclusionMatcher.isExcluded(treeCanonical, treeUri.toString(), exclusionRules))
+            ) {
+                continue
+            }
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
 
             val mp3Docs = mutableListOf<Triple<String, String, Uri>>()
@@ -1132,17 +1643,36 @@ class AudiobookRepository(
                         val name = c.getString(nameIdx).orEmpty()
                         val mime = c.getString(mimeIdx).orEmpty()
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            if (!name.startsWith(".")) queue.addLast(cid to name)
+                            if (!name.startsWith(".")) {
+                                val childDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cid)
+                                val childCanonical = CanonicalMediaIdentity.folderIdentityOf(childDirUri.toString())
+                                if (!AudioExclusionMatcher.isExcluded(childCanonical, childDirUri.toString(), exclusionRules)) {
+                                    queue.addLast(cid to name)
+                                }
+                            }
                         } else {
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cid)
                             when {
                                 name.endsWith(".m4b", ignoreCase = true) -> {
+                                    val canonicalFile = CanonicalMediaIdentity.fileIdentityOf(docUri.toString())
+                                    if (AudioExclusionMatcher.isExcluded(canonicalFile, docUri.toString(), exclusionRules)) {
+                                        continue
+                                    }
+                                    val existingSaf = audiobookDao.getAudiobookByUri(docUri.toString())
+                                    val canonicalExists = canonicalFile != null &&
+                                        audiobookDao.getAudiobooksByCanonicalFileKey(canonicalFile)
+                                            .any { !it.isFolderAudiobook && !it.isIntentionalDuplicate && !it.isAliasHidden }
                                     val createRow = FolderSyncMapImport.shouldCreateStandaloneRow(
-                                        hasRowForFile = audiobookDao.getAudiobookByUri(docUri.toString()) != null,
+                                        hasRowForFile = existingSaf != null || canonicalExists,
                                         coveredByGroup = isCoveredByGroup(docUri.toString(), coveredByGroups)
                                     )
                                     if (createRow) {
-                                        importM4bUri(docUri)
+                                        importM4bUriInternal(
+                                            uri = docUri,
+                                            provenance = MediaProvenance.AUTO_SCAN,
+                                            knownCanonicalFileKey = canonicalFile,
+                                            knownCanonicalFolderKey = CanonicalMediaIdentity.parentFolderIdentityOfFile(canonicalFile)
+                                        )
                                     }
                                 }
                                 name.endsWith(".mp3", ignoreCase = true) -> {
@@ -1156,8 +1686,6 @@ class AudiobookRepository(
             }
 
             if (mp3Docs.isNotEmpty()) {
-                // See the direct-path branch above: merge every sync_map*.json in the
-                // folder so a transfer that produced duplicates does not hide chapters.
                 val decodedSyncs = syncMapUris.mapNotNull { uri ->
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { r ->
@@ -1185,10 +1713,12 @@ class AudiobookRepository(
                     existingSync = existingSync
                 )
                 discoveredFolderKeys.add("folder://$dirUri")
+                CanonicalMediaIdentity.folderIdentityOf(dirUri.toString())?.let { discoveredFolderKeys.add(it) }
                 registerExportedMp3Folder(
                     folderUri = dirUri.toString(),
                     isDirectPath = false,
-                    syncMap = syncMap
+                    syncMap = syncMap,
+                    provenance = MediaProvenance.AUTO_SCAN
                 )
                 coveredByGroups = folderAudiobookFileKeys()
             }

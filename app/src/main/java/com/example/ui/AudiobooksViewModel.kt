@@ -3,12 +3,18 @@ package com.example.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import com.example.LexiVoiceApplication
 import com.example.data.db.AudiobookEntity
+import com.example.data.db.FolderScopeEntity
 import com.example.data.repo.AudiobookRepository
+import com.example.data.repo.AudioExclusionPreview
+import com.example.data.repo.AudioExclusionResult
+import com.example.data.repo.ExclusionExistingRowsAction
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +29,14 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
     val audiobooks: StateFlow<List<AudiobookEntity>> = repo.audiobooks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    /** Independent B5 audio watch folders (`AUDIO_WATCH`). */
+    val audioWatchFolders: StateFlow<List<FolderScopeEntity>> = repo.audioWatchFolders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Reusable B4 excluded audio folders state for B5 (Listen → ⋮ → Audio folders). */
+    val excludedAudioFolders: StateFlow<List<FolderScopeEntity>> = repo.excludedAudioFolders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
@@ -31,6 +45,141 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
             _isScanning.value = true
             runCatching { repo.scanFoldersForM4b() }
             _isScanning.value = false
+        }
+    }
+
+    fun addAudioWatchFolder(
+        uriOrPath: String,
+        displayName: String,
+        isDirectPath: Boolean,
+        scanAfter: Boolean = true,
+        onComplete: ((FolderScopeEntity?) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            _isScanning.value = scanAfter
+            val scope = runCatching {
+                repo.addAudioWatchFolder(
+                    rawUriOrPath = uriOrPath,
+                    displayName = displayName,
+                    isDirectPath = isDirectPath,
+                    scanAfter = scanAfter
+                )
+            }.getOrNull()
+            _isScanning.value = false
+            onComplete?.invoke(scope)
+        }
+    }
+
+    fun addAudioWatchFolderUri(
+        treeUri: Uri,
+        onComplete: ((FolderScopeEntity?) -> Unit)? = null
+    ) {
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        val displayName = runCatching {
+            DocumentFile.fromTreeUri(app, treeUri)?.name
+        }.getOrNull().orEmpty().ifBlank {
+            treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/').orEmpty()
+                .ifBlank { "Audio Folder" }
+        }
+        addAudioWatchFolder(
+            uriOrPath = treeUri.toString(),
+            displayName = displayName,
+            isDirectPath = false,
+            scanAfter = true,
+            onComplete = onComplete
+        )
+    }
+
+    fun removeAudioWatchFolder(rawUriOrPath: String) {
+        viewModelScope.launch {
+            repo.removeAudioWatchFolder(rawUriOrPath)
+        }
+    }
+
+    fun refreshAudioWatchFolder(scope: FolderScopeEntity) {
+        viewModelScope.launch {
+            _isScanning.value = true
+            runCatching { repo.refreshAudioWatchFolder(scope) }
+            _isScanning.value = false
+        }
+    }
+
+    fun commonStorageDirectories(): List<File> {
+        val ext = Environment.getExternalStorageDirectory()
+        return listOf(
+            File(ext, "Audiobooks"),
+            File(ext, "Books"),
+            File(ext, "Download"),
+            File(ext, "Documents"),
+            ext
+        ).distinctBy { it.absolutePath }
+    }
+
+    suspend fun previewAudioExclusion(rawUriOrPath: String): AudioExclusionPreview =
+        repo.previewAudioExclusion(rawUriOrPath)
+
+    fun excludeAudioFolder(
+        uriOrPath: String,
+        displayName: String,
+        isDirectPath: Boolean,
+        existingRowsAction: ExclusionExistingRowsAction = ExclusionExistingRowsAction.KEEP_VISIBLE,
+        onResult: ((AudioExclusionResult) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val result = repo.addAudioExclusion(
+                rawUriOrPath = uriOrPath,
+                displayName = displayName,
+                isDirectPath = isDirectPath,
+                existingRowsAction = existingRowsAction
+            )
+            onResult?.invoke(result)
+        }
+    }
+
+    fun excludeAudioFolderUri(
+        treeUri: Uri,
+        existingRowsAction: ExclusionExistingRowsAction = ExclusionExistingRowsAction.KEEP_VISIBLE,
+        onResult: ((AudioExclusionResult) -> Unit)? = null
+    ) {
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        val displayName = runCatching {
+            DocumentFile.fromTreeUri(app, treeUri)?.name
+        }.getOrNull().orEmpty().ifBlank {
+            treeUri.lastPathSegment?.substringAfterLast(':')?.substringAfterLast('/').orEmpty()
+                .ifBlank { "Excluded Folder" }
+        }
+        excludeAudioFolder(
+            uriOrPath = treeUri.toString(),
+            displayName = displayName,
+            isDirectPath = false,
+            existingRowsAction = existingRowsAction,
+            onResult = onResult
+        )
+    }
+
+    fun removeAudioExclusion(
+        rawUriOrPath: String,
+        rescanAfter: Boolean = false,
+        onComplete: ((Int) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val restored = repo.removeAudioExclusion(rawUriOrPath)
+            if (rescanAfter) {
+                _isScanning.value = true
+                runCatching { repo.scanFoldersForM4b() }
+                _isScanning.value = false
+            }
+            onComplete?.invoke(restored)
         }
     }
 

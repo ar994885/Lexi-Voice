@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -58,12 +59,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
+import com.example.R
 import com.example.audiobook.M4bPlayerStateHolder
 import com.example.data.db.AudiobookEntity
 import com.example.data.db.BookEntity
@@ -113,6 +116,7 @@ fun AudiobooksScreen(
     onOpenQuickListen: () -> Unit,
     onOpenStudio: () -> Unit,
     onOpenBookDetails: (Long) -> Unit,
+    onOpenAudioFolders: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -219,6 +223,15 @@ fun AudiobooksScreen(
                         viewModel.scanFoldersForM4b()
                     },
                     modifier = Modifier.testTag("scan_m4b_button")
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.listen_audio_folders)) },
+                    leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                    onClick = {
+                        overflowOpen = false
+                        onOpenAudioFolders()
+                    },
+                    modifier = Modifier.testTag("listen_audio_folders_button")
                 )
                 DropdownMenuItem(
                     text = { Text("Import folder + sync map") },

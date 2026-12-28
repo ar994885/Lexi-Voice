@@ -50,6 +50,36 @@ class ReaderBookProfileTest {
         Unit
     }
 
+    private fun downgradeV17ToV16(raw: androidx.sqlite.db.SupportSQLiteDatabase) {
+        raw.execSQL("DROP TABLE IF EXISTS `media_aliases`")
+        raw.execSQL("DROP TABLE IF EXISTS `folder_scopes`")
+        raw.execSQL("DROP TABLE IF EXISTS `uri_grants`")
+        raw.execSQL("DROP INDEX IF EXISTS `index_books_canonicalFileKey`")
+        raw.execSQL("DROP INDEX IF EXISTS `index_books_canonicalFolderKey`")
+        listOf(
+            "canonicalFileKey",
+            "canonicalFolderKey",
+            "provenance",
+            "isIntentionalDuplicate",
+            "isAliasHidden",
+            "aliasOfId",
+            "availabilityState"
+        ).forEach { col -> raw.execSQL("ALTER TABLE `books` DROP COLUMN `$col`") }
+        raw.execSQL("DROP INDEX IF EXISTS `index_audiobooks_canonicalFileKey`")
+        raw.execSQL("DROP INDEX IF EXISTS `index_audiobooks_canonicalFolderKey`")
+        listOf(
+            "canonicalFileKey",
+            "canonicalFolderKey",
+            "provenance",
+            "epubLinkState",
+            "foreignSourceEpubHint",
+            "isIntentionalDuplicate",
+            "isAliasHidden",
+            "aliasOfId",
+            "availabilityState"
+        ).forEach { col -> raw.execSQL("ALTER TABLE `audiobooks` DROP COLUMN `$col`") }
+    }
+
     @Test fun actualRoomMigrationFifteenToSixteenPreservesBookAndBookmark()=runBlocking {
         val name="reader-profile-migration.db"
         context.deleteDatabase(name)
@@ -57,13 +87,14 @@ class ReaderBookProfileTest {
         val id=seed.bookDao().upsertBook(sample())
         val markId=seed.bookmarkDao().insertBookmark(BookmarkEntity(bookId=id,chapterIndex=4,sentenceIndex=8,
             selectedText="Original selection",note="Keep note",colorHex="#AAFF00",type="HIGHLIGHT",highlightStyle="WAVY"))
-        // The exact v15 shape is current schema minus the single v16 table.
+        // Strip v17 additions and v16 table so the file matches the exact v15 shape.
         val raw=seed.openHelper.writableDatabase
+        downgradeV17ToV16(raw)
         raw.execSQL("DROP TABLE reader_book_profiles")
         raw.version=15
         seed.close()
         val migrated=Room.databaseBuilder(context,LexiDatabase::class.java,name)
-            .addMigrations(LexiDatabase.MIGRATION_15_16).allowMainThreadQueries().build()
+            .addMigrations(LexiDatabase.MIGRATION_15_16,LexiDatabase.MIGRATION_16_17).allowMainThreadQueries().build()
         try {
             assertEquals(4,migrated.bookDao().getBookById(id)!!.currentChapterIndex)
             assertEquals(8,migrated.bookDao().getBookById(id)!!.currentSentenceIndex)
@@ -85,12 +116,14 @@ class ReaderBookProfileTest {
         val mark=seed.bookmarkDao().insertBookmark(BookmarkEntity(bookId=id,chapterIndex=4,sentenceIndex=8,
             selectedText="Keep old highlight",note="Old note",colorHex="#FFFF00",type="HIGHLIGHT"))
         val raw=seed.openHelper.writableDatabase
+        downgradeV17ToV16(raw)
         raw.execSQL("DROP TABLE reader_book_profiles")
         raw.execSQL("ALTER TABLE bookmarks DROP COLUMN highlightStyle")
         raw.version=14
         seed.close()
         val migrated=Room.databaseBuilder(context,LexiDatabase::class.java,name)
-            .addMigrations(LexiDatabase.MIGRATION_14_15,LexiDatabase.MIGRATION_15_16).allowMainThreadQueries().build()
+            .addMigrations(LexiDatabase.MIGRATION_14_15,LexiDatabase.MIGRATION_15_16,LexiDatabase.MIGRATION_16_17)
+            .allowMainThreadQueries().build()
         try {
             val b=migrated.bookDao().getBookById(id)!!
             assertEquals(4,b.currentChapterIndex);assertEquals(8,b.currentSentenceIndex);assertEquals(.24f,b.progressPercent,0f)

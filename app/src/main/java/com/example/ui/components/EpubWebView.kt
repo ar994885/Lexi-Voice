@@ -1743,12 +1743,24 @@ internal fun buildThemeInjectionScript(
         """.trimIndent()
     } else {
         """
-        html, body {
+        html {
+            background-color: $bgHex !important;
+            color: $textHex !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            box-sizing: border-box !important;
+            overflow-x: hidden !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow-y: auto !important;
+        }
+        body {
             background-color: $bgHex !important;
             color: $textHex !important;
             $rootTypography
             margin: 0 !important;
-            padding: 18px ${marginPx}px 64px ${marginPx}px !important;
+            padding: 14px ${marginPx}px 64px ${marginPx}px !important;
             box-sizing: border-box !important;
             overflow-x: hidden !important;
             word-wrap: break-word !important;
@@ -1765,12 +1777,17 @@ internal fun buildThemeInjectionScript(
             max-height: none !important;
             overflow-y: auto !important;
         }
-        img, svg, figure {
+        img, svg, video, figure {
             max-width: 100% !important;
+            max-height: calc(100vh - 56px) !important;
             height: auto !important;
+            object-fit: contain !important;
             display: block;
             margin-left: auto;
             margin-right: auto;
+        }
+        svg svg {
+            max-height: none !important;
         }
         """.trimIndent()
     }

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Xml
+import com.example.audiobook.CanonicalMediaIdentity
 import com.example.data.db.PronunciationRuleEntity
 import com.example.tts.PronunciationProcessor
 import org.jsoup.Jsoup
@@ -16,7 +17,6 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.BreakIterator
@@ -112,7 +112,7 @@ object EpubParser {
                 ZipFile(file).use { zip ->
                     indexZipForLibrary(zip, fallbackFileName) { opfDir, href ->
                         val resolved = resolvePath(opfDir, href)
-                        saveCoverThumbnail(context, zip, resolved, fileKey)
+                        saveCoverThumbnail(context, zip, resolved, fileKey, overwriteIfPresent = true)
                     }
                 }
             } catch (_: java.util.zip.ZipException) {
@@ -160,7 +160,7 @@ object EpubParser {
                 ZipFile(tempFile).use { zip ->
                     indexZipForLibrary(zip, fallbackFileName) { opfDir, href ->
                         val resolved = resolvePath(opfDir, href)
-                        saveCoverThumbnail(context, zip, resolved, fileKey)
+                        saveCoverThumbnail(context, zip, resolved, fileKey, overwriteIfPresent = true)
                     }
                 }
             } catch (_: java.util.zip.ZipException) {
@@ -194,26 +194,25 @@ object EpubParser {
             }
         }
 
-        val opfPath = runCatching { findOpfPath(zip) }.getOrNull()
-        val opfEntry = opfPath?.let { getZipEntryIgnoreCase(zip, it) }
-        if (opfPath == null || opfEntry == null) {
-            // Preserve imperfect books that lack container.xml/OPF but still contain readable HTML/XHTML chapters.
-            return if (hasReadableDoc) {
-                EpubIndexResult.Valid(defaultMetadata(fallbackFileName))
-            } else {
-                EpubIndexResult.Invalid("Archive is missing an EPUB package document and readable chapters.")
+        val (opfPath, opfEntry) = when (val inspection = inspectPackageContainer(zip)) {
+            is PackageInspection.Invalid -> return EpubIndexResult.Invalid(inspection.reason)
+            is PackageInspection.Absent -> {
+                // Only archives genuinely missing both container.xml and .opf fall back as imperfect HTML-only books.
+                return if (hasReadableDoc) {
+                    EpubIndexResult.Valid(defaultMetadata(fallbackFileName))
+                } else {
+                    EpubIndexResult.Invalid("Archive is missing an EPUB package document and readable chapters.")
+                }
             }
+            is PackageInspection.Found -> inspection.opfPath to inspection.opfEntry
         }
 
-        val opf = runCatching {
+        val opf = try {
             zip.getInputStream(opfEntry).use { parseOpf(it, opfPath) }
-        }.getOrNull()
-        if (opf == null) {
-            return if (hasReadableDoc) {
-                EpubIndexResult.Valid(defaultMetadata(fallbackFileName))
-            } else {
-                EpubIndexResult.Invalid("EPUB package document could not be parsed and no readable chapters were found.")
-            }
+        } catch (e: Exception) {
+            return EpubIndexResult.Invalid(
+                "EPUB package document could not be parsed: ${e.message ?: e.javaClass.simpleName}"
+            )
         }
         if (opf.spineEntries.isEmpty() && !hasReadableDoc) {
             return EpubIndexResult.Invalid("EPUB contains no readable chapters.")
@@ -261,14 +260,18 @@ object EpubParser {
         val shouldDelete = !isDirectPath
         return try {
             ZipFile(localZipFile).use { zip ->
-                val opfPath = findOpfPath(zip)
-                val opfEntry = opfPath?.let { getZipEntryIgnoreCase(zip, it) }
-                if (opfPath == null || opfEntry == null) {
-                    // No container.xml or no package document: read the archive as a
-                    // flat list of documents rather than refusing the book.
-                    return EpubBookStructure(
-                        fallbackTitle, "Unknown Author", "", null, fallbackChaptersFromZip(zip)
-                    )
+                val inspection = inspectPackageContainer(zip)
+                val (opfPath, opfEntry) = when (inspection) {
+                    is PackageInspection.Absent -> {
+                        // No container.xml or package document: read the archive as a flat list of documents.
+                        return EpubBookStructure(
+                            fallbackTitle, "Unknown Author", "", null, fallbackChaptersFromZip(zip)
+                        )
+                    }
+                    is PackageInspection.Invalid -> {
+                        return EpubBookStructure(fallbackTitle, "Unknown Author", "", null, emptyList())
+                    }
+                    is PackageInspection.Found -> inspection.opfPath to inspection.opfEntry
                 }
                 val opf = zip.getInputStream(opfEntry).use { parseOpf(it, opfPath) }
 
@@ -1805,11 +1808,61 @@ var lexiEmitSelection = function() {
     var sel = selection ? selection.toString().trim() : '';
     if (sel.length > 0 && selection && selection.rangeCount > 0) {
       var range = selection.getRangeAt(0);
-      var rect = range.getBoundingClientRect ? range.getBoundingClientRect() : null;
-      if (!rect || (rect.width <= 0 && rect.height <= 0)) {
-        var rects = range.getClientRects ? range.getClientRects() : null;
-        if (rects && rects.length > 0) rect = rects[0];
-      }
+      var vv = window.visualViewport || null;
+      var vvLeft = (vv && isFinite(vv.offsetLeft)) ? vv.offsetLeft : 0;
+      var vvTop = (vv && isFinite(vv.offsetTop)) ? vv.offsetTop : 0;
+      var vw = Math.max(1, (vv && vv.width) || window.innerWidth || document.documentElement.clientWidth || 1);
+      var vh = Math.max(1, (vv && vv.height) || window.innerHeight || document.documentElement.clientHeight || 1);
+      var pickVisibleRect = function(r) {
+        var rawRects = r.getClientRects ? r.getClientRects() : null;
+        var vis = [];
+        if (rawRects && rawRects.length > 0) {
+          for (var ri = 0; ri < rawRects.length; ri++) {
+            var cr = rawRects[ri];
+            if (!cr || cr.width <= 0.5 || cr.height <= 0.5) continue;
+            var l = cr.left - vvLeft;
+            var t = cr.top - vvTop;
+            var rt = cr.right - vvLeft;
+            var bt = cr.bottom - vvTop;
+            if (rt <= 0 || l >= vw || bt <= 0 || t >= vh) continue;
+            vis.push({
+              left: Math.max(0, l),
+              top: Math.max(0, t),
+              right: Math.min(vw, rt),
+              bottom: Math.min(vh, bt),
+              height: Math.max(1, Math.min(vh, bt) - Math.max(0, t))
+            });
+          }
+        }
+        if (vis.length > 0) {
+          var first = vis[0];
+          var firstMidY = (first.top + first.bottom) / 2;
+          var lineTol = Math.max(6, first.height * 0.65);
+          var outL = first.left, outT = first.top, outR = first.right, outB = first.bottom;
+          for (var vi = 1; vi < vis.length; vi++) {
+            var c = vis[vi];
+            var cMidY = (c.top + c.bottom) / 2;
+            if (Math.abs(cMidY - firstMidY) <= lineTol && Math.abs(c.left - outL) < vw * 0.9 && c.left >= outL - 16) {
+              if (c.left < outL) outL = c.left;
+              if (c.top < outT) outT = c.top;
+              if (c.right > outR) outR = c.right;
+              if (c.bottom > outB) outB = c.bottom;
+            }
+          }
+          return { left: outL, top: outT, right: outR, bottom: outB, width: outR - outL, height: outB - outT };
+        }
+        var fb = r.getBoundingClientRect ? r.getBoundingClientRect() : null;
+        if (!fb || (fb.width <= 0 && fb.height <= 0)) return null;
+        return {
+          left: Math.max(0, Math.min(vw, fb.left - vvLeft)),
+          top: Math.max(0, Math.min(vh, fb.top - vvTop)),
+          right: Math.max(0, Math.min(vw, fb.right - vvLeft)),
+          bottom: Math.max(0, Math.min(vh, fb.bottom - vvTop)),
+          width: fb.width,
+          height: fb.height
+        };
+      };
+      var rect = pickVisibleRect(range);
       var tryFindSpan = function(n) {
         if (!n) return null;
         var el = n.nodeType === 1 ? n : n.parentElement;
@@ -1831,8 +1884,6 @@ var lexiEmitSelection = function() {
       window.__lexiLastSelectedSentIdx = sentIdx;
       window.__lexiLastSelectedSpan = span || null;
       lexiHadSelection = true;
-      var vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
-      var vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
       if (window.LexiBridge && window.LexiBridge.onTextSelectedWithRect) {
         var offsetStart = -1;
         var offsetEnd = -1;
@@ -2733,32 +2784,75 @@ document.addEventListener('selectionchange', function() {
         )
     }
 
-    private fun findOpfPath(zip: ZipFile): String? {
+    private sealed class PackageInspection {
+        data class Found(val opfPath: String, val opfEntry: ZipEntry) : PackageInspection()
+        data object Absent : PackageInspection()
+        data class Invalid(val reason: String) : PackageInspection()
+    }
+
+    private fun inspectPackageContainer(zip: ZipFile): PackageInspection {
         val containerEntry = getZipEntryIgnoreCase(zip, "META-INF/container.xml")
         if (containerEntry != null) {
-            zip.getInputStream(containerEntry).use { stream ->
-                val parser = Xml.newPullParser()
-                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                parser.setInput(stream, "UTF-8")
-                var event = parser.eventType
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name.equals("rootfile", ignoreCase = true)) {
-                        val fullPath = parser.getAttributeValue(null, "full-path")
-                        if (!fullPath.isNullOrBlank()) return fullPath
+            val rootfiles = mutableListOf<String>()
+            try {
+                zip.getInputStream(containerEntry).use { stream ->
+                    val parser = Xml.newPullParser()
+                    parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                    parser.setInput(stream, "UTF-8")
+                    var depth = 0
+                    var rootCount = 0
+                    var rootName = ""
+                    var event = parser.eventType
+                    while (event != XmlPullParser.END_DOCUMENT) {
+                        when (event) {
+                            XmlPullParser.START_TAG -> {
+                                val local = parser.name.substringAfter(':').lowercase(Locale.ROOT)
+                                if (depth == 0) {
+                                    rootCount++
+                                    rootName = local
+                                }
+                                depth++
+                                if (local == "rootfile") {
+                                    val fullPath = parser.getAttributeValue(null, "full-path")
+                                    if (!fullPath.isNullOrBlank()) {
+                                        rootfiles += decodeHref(fullPath.trim())
+                                    }
+                                }
+                            }
+                            XmlPullParser.END_TAG -> {
+                                depth--
+                            }
+                        }
+                        event = parser.next()
                     }
-                    event = parser.next()
+                    if (rootCount != 1 || rootName != "container") {
+                        return PackageInspection.Invalid("META-INF/container.xml does not have a valid container root element.")
+                    }
                 }
+            } catch (e: Exception) {
+                return PackageInspection.Invalid(
+                    "META-INF/container.xml is not well-formed XML: ${e.message ?: e.javaClass.simpleName}"
+                )
             }
+            val opfPath = rootfiles.firstOrNull()
+                ?: return PackageInspection.Invalid("META-INF/container.xml names no rootfile.")
+            val opfEntry = getZipEntryIgnoreCase(zip, opfPath)
+                ?: return PackageInspection.Invalid("The EPUB package document ($opfPath) named in container.xml is missing.")
+            return PackageInspection.Found(opfPath, opfEntry)
         }
+
         val entries = zip.entries()
         while (entries.hasMoreElements()) {
             val entry = entries.nextElement()
             if (!entry.isDirectory && entry.name.endsWith(".opf", ignoreCase = true)) {
-                return entry.name
+                return PackageInspection.Found(entry.name, entry)
             }
         }
-        return null
+        return PackageInspection.Absent
     }
+
+    private fun findOpfPath(zip: ZipFile): String? =
+        (inspectPackageContainer(zip) as? PackageInspection.Found)?.opfPath
 
     private fun parseOpf(stream: InputStream, opfPath: String): OpfInfo {
         val opfDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
@@ -2766,52 +2860,104 @@ document.addEventListener('selectionchange', function() {
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         parser.setInput(stream, "UTF-8")
 
-        var title = ""
+        data class TitleCandidate(val id: String, val text: String)
+        val titleCandidates = mutableListOf<TitleCandidate>()
+        val titleTypes = mutableMapOf<String, String>()
         var author = ""
         var language = ""
         var coverIdMeta = ""
         val manifest = linkedMapOf<String, ManifestItem>()
         val spineIds = mutableListOf<String>()
         var tocAttrId = ""
+        var depth = 0
+        var rootCount = 0
+        var rootTag = ""
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG) {
-                val tag = parser.name.substringAfter(':').lowercase(Locale.ROOT)
-                when (tag) {
-                    "title" -> if (title.isBlank()) title = readTextSafe(parser)
-                    "creator" -> if (author.isBlank()) author = readTextSafe(parser)
-                    "language" -> if (language.isBlank()) language = readTextSafe(parser)
-                    "meta" -> {
-                        val name = parser.getAttributeValue(null, "name")
-                        val content = parser.getAttributeValue(null, "content")
-                        if (name.equals("cover", ignoreCase = true) && !content.isNullOrBlank()) {
-                            coverIdMeta = content
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    val tag = parser.name.substringAfter(':').lowercase(Locale.ROOT)
+                    if (depth == 0) {
+                        rootCount++
+                        rootTag = tag
+                    }
+                    depth++
+                    when (tag) {
+                        "title" -> {
+                            val id = parser.getAttributeValue(null, "id").orEmpty().trim()
+                            val value = readTextSafe(parser)
+                            depth-- // readTextSafe consumes matching END_TAG
+                            if (value.isNotBlank()) {
+                                titleCandidates += TitleCandidate(id, value)
+                            }
+                        }
+                        "creator" -> {
+                            val value = readTextSafe(parser)
+                            depth--
+                            if (author.isBlank()) author = value
+                        }
+                        "language" -> {
+                            val value = readTextSafe(parser)
+                            depth--
+                            if (language.isBlank()) language = value
+                        }
+                        "meta" -> {
+                            val name = parser.getAttributeValue(null, "name")
+                            val content = parser.getAttributeValue(null, "content")
+                            if (name.equals("cover", ignoreCase = true) && !content.isNullOrBlank()) {
+                                coverIdMeta = content
+                            }
+                            val refines = parser.getAttributeValue(null, "refines")
+                                ?.trim()
+                                ?.removePrefix("#")
+                                .orEmpty()
+                            val prop = parser.getAttributeValue(null, "property")?.trim().orEmpty()
+                            if (refines.isNotBlank() && prop.equals("title-type", ignoreCase = true)) {
+                                val metaText = readTextSafe(parser).lowercase(Locale.ROOT)
+                                depth--
+                                if (metaText.isNotBlank()) {
+                                    titleTypes[refines] = metaText
+                                }
+                            }
+                        }
+                        "item" -> {
+                            val id = parser.getAttributeValue(null, "id").orEmpty()
+                            val href = parser.getAttributeValue(null, "href").orEmpty().trim()
+                            val mediaType = parser.getAttributeValue(null, "media-type").orEmpty()
+                            val props = parser.getAttributeValue(null, "properties").orEmpty()
+                            if (id.isNotBlank() && href.isNotBlank()) {
+                                manifest[id] = ManifestItem(id, href, mediaType, props)
+                            }
+                        }
+                        "spine" -> {
+                            tocAttrId = parser.getAttributeValue(null, "toc").orEmpty()
+                        }
+                        "itemref" -> {
+                            val linear = parser.getAttributeValue(null, "linear")
+                            val idref = parser.getAttributeValue(null, "idref").orEmpty()
+                            if (idref.isNotBlank() && !linear.equals("no", ignoreCase = true)) {
+                                spineIds.add(idref)
+                            }
                         }
                     }
-                    "item" -> {
-                        val id = parser.getAttributeValue(null, "id").orEmpty()
-                        val href = decodeHref(parser.getAttributeValue(null, "href").orEmpty())
-                        val mediaType = parser.getAttributeValue(null, "media-type").orEmpty()
-                        val props = parser.getAttributeValue(null, "properties").orEmpty()
-                        if (id.isNotBlank() && href.isNotBlank()) {
-                            manifest[id] = ManifestItem(id, href, mediaType, props)
-                        }
-                    }
-                    "spine" -> {
-                        tocAttrId = parser.getAttributeValue(null, "toc").orEmpty()
-                    }
-                    "itemref" -> {
-                        val linear = parser.getAttributeValue(null, "linear")
-                        val idref = parser.getAttributeValue(null, "idref").orEmpty()
-                        if (idref.isNotBlank() && !linear.equals("no", ignoreCase = true)) {
-                            spineIds.add(idref)
-                        }
-                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    depth--
                 }
             }
             event = parser.next()
         }
+        check(rootCount == 1 && rootTag == "package") {
+            "EPUB package document has an invalid root element."
+        }
+
+        val title = titleCandidates.firstOrNull { cand ->
+            cand.id.isNotBlank() && titleTypes[cand.id] == "main"
+        }?.text ?: titleCandidates.firstOrNull { cand ->
+            val titleType = if (cand.id.isNotBlank()) titleTypes[cand.id] else null
+            titleType == null || titleType !in setOf("subtitle", "collection", "edition", "short", "expanded")
+        }?.text ?: titleCandidates.firstOrNull()?.text.orEmpty()
 
         val coverHref = manifest.values.firstOrNull {
             it.properties.split(" ").any { p -> p.equals("cover-image", ignoreCase = true) }
@@ -2936,10 +3082,10 @@ document.addEventListener('selectionchange', function() {
                     val tocNav = doc.select("nav[epub\\:type=toc], nav[role=doc-toc], nav#toc").firstOrNull()
                         ?: doc.select("nav").firstOrNull()
                     tocNav?.select("a[href]")?.forEach { a ->
-                        val href = decodeHref(a.attr("href")).substringBefore('#')
+                        val rawHref = a.attr("href").trim()
                         val label = a.text().trim()
-                        if (href.isNotBlank() && label.isNotBlank()) {
-                            val resolved = normalizePath(resolvePath(navDir, href))
+                        if (rawHref.substringBefore('#').substringBefore('?').isNotBlank() && label.isNotBlank()) {
+                            val resolved = normalizePath(resolvePath(navDir, rawHref))
                             map.putIfAbsent(resolved, label)
                         }
                     }
@@ -2966,10 +3112,9 @@ document.addEventListener('selectionchange', function() {
                                         "navlabel" -> inNavLabel = true
                                         "text" -> if (inNavLabel) currentLabel = readTextSafe(parser)
                                         "content" -> {
-                                            val src = decodeHref(parser.getAttributeValue(null, "src").orEmpty())
-                                                .substringBefore('#')
-                                            if (src.isNotBlank() && currentLabel.isNotBlank()) {
-                                                val resolved = normalizePath(resolvePath(ncxDir, src))
+                                            val rawSrc = parser.getAttributeValue(null, "src").orEmpty().trim()
+                                            if (rawSrc.substringBefore('#').substringBefore('?').isNotBlank() && currentLabel.isNotBlank()) {
+                                                val resolved = normalizePath(resolvePath(ncxDir, rawSrc))
                                                 map.putIfAbsent(resolved, currentLabel.trim())
                                             }
                                         }
@@ -3011,13 +3156,14 @@ document.addEventListener('selectionchange', function() {
         context: Context,
         zip: ZipFile,
         coverEntryPath: String,
-        fileKey: String
+        fileKey: String,
+        overwriteIfPresent: Boolean = false
     ): String? {
         return runCatching {
             val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
             val hash = sha256(fileKey)
             val target = File(coversDir, "$hash.jpg")
-            if (target.exists() && target.length() > 0L) return target.absolutePath
+            if (!overwriteIfPresent && target.exists() && target.length() > 0L) return target.absolutePath
 
             val entry = getZipEntryIgnoreCase(zip, coverEntryPath) ?: return null
             val rawBytes = zip.getInputStream(entry).use { it.readBytes() }
@@ -3121,8 +3267,10 @@ document.addEventListener('selectionchange', function() {
     }
 
     private fun resolvePath(baseDir: String, relative: String): String {
-        val cleanRel = relative.substringBefore('#').trimStart('/')
-        if (relative.startsWith("/")) return normalizePath(cleanRel)
+        val rawPart = relative.substringBefore('#').substringBefore('?')
+        val decoded = decodeHref(rawPart)
+        val cleanRel = decoded.trimStart('/')
+        if (decoded.startsWith("/")) return normalizePath(cleanRel)
         return normalizePath("$baseDir$cleanRel")
     }
 
@@ -3142,7 +3290,7 @@ document.addEventListener('selectionchange', function() {
     fun normalizeZipPath(path: String): String = normalizePath(path)
 
     private fun decodeHref(raw: String): String {
-        return runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }.getOrDefault(raw)
+        return CanonicalMediaIdentity.percentDecode(raw)
     }
 
     private fun readTextSafe(parser: XmlPullParser): String {

@@ -2,6 +2,7 @@ package com.example.data.prefs
 
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.Locale
 
 /** App-private WebView font files: bounded imports and no overwrite/path traversal. */
@@ -34,6 +35,7 @@ internal object ReaderFontFiles {
             }
             val base=displayName.orEmpty().replace('\\','/').substringAfterLast('/').substringBeforeLast('.')
                 .replace(Regex("[^\\p{L}\\p{N} ._()-]"),"_").trim(' ','.').take(100).ifBlank{"Custom font"}
+            val digest = MessageDigest.getInstance("SHA-256").apply { update(header) }
             var total=4L
             try {
                 temp.outputStream().use{out->
@@ -45,6 +47,7 @@ internal object ReaderFontFiles {
                         if(n==0)continue
                         total+=n
                         require(total<=MAX_BYTES){"Font exceeds the 32 MiB limit"}
+                        digest.update(buffer,0,n)
                         out.write(buffer,0,n)
                     }
                     out.flush()
@@ -59,6 +62,17 @@ internal object ReaderFontFiles {
                 throw t
             }
             require(total>=if(type=="woff2")48L else 12L){"Incomplete font file"}
+            val importedHash = digest.digest()
+            val existingMatch = directory.listFiles().orEmpty()
+                .filter(::supported)
+                .sortedWith(compareBy<File>({ it.nameWithoutExtension.length }, { it.name }))
+                .firstOrNull { candidate ->
+                    candidate.length() == total &&
+                        sha256File(candidate)?.let { MessageDigest.isEqual(importedHash, it) } == true
+                }
+            if (existingMatch != null) {
+                return existingMatch.nameWithoutExtension
+            }
             val used=names(directory).map{it.lowercase(Locale.ROOT)}.toHashSet()
             var chosen=base
             var suffix=2
@@ -67,6 +81,19 @@ internal object ReaderFontFiles {
             return chosen
         }finally{temp.delete()}
     }
+
+    private fun sha256File(file: File): ByteArray? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(16 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                if (n > 0) digest.update(buffer, 0, n)
+            }
+        }
+        digest.digest()
+    }.getOrNull()
 
     enum class PagedCondenseSupport {
         SUPPORTED,

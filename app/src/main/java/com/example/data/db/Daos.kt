@@ -40,10 +40,10 @@ interface FolderDao {
 
 @Dao
 interface BookDao {
-    @Query("SELECT * FROM books WHERE lastOpenedAt > 0 AND isHidden = 0 ORDER BY lastOpenedAt DESC LIMIT 12")
+    @Query("SELECT * FROM books WHERE lastOpenedAt > 0 AND isHidden = 0 AND isAliasHidden = 0 ORDER BY lastOpenedAt DESC LIMIT 12")
     fun observeRecentBooks(): Flow<List<BookEntity>>
 
-    @Query("SELECT COUNT(*) FROM books WHERE isHidden = 0")
+    @Query("SELECT COUNT(*) FROM books WHERE isHidden = 0 AND isAliasHidden = 0")
     fun observeTotalCount(): Flow<Int>
 
     @Query("SELECT * FROM books WHERE id = :bookId LIMIT 1")
@@ -72,13 +72,19 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE fileKey LIKE '%' || :fileName ORDER BY lastOpenedAt DESC")
     suspend fun getBooksByFileKeyEndingWith(fileName: String): List<BookEntity>
 
+    @Query("SELECT * FROM books WHERE canonicalFileKey = :canonicalFileKey ORDER BY id ASC")
+    suspend fun getBooksByCanonicalFileKey(canonicalFileKey: String): List<BookEntity>
+
     @Query("SELECT * FROM books WHERE folderKey = :folderKey")
     suspend fun getBooksForFolder(folderKey: String): List<BookEntity>
 
     @Query("SELECT * FROM books")
     suspend fun getAllBooksOnce(): List<BookEntity>
 
-    @Query("SELECT COUNT(*) FROM books WHERE folderKey = :folderKey")
+    @Query("SELECT * FROM books WHERE isAliasHidden = 0")
+    fun observeAllVisibleBooks(): Flow<List<BookEntity>>
+
+    @Query("SELECT COUNT(*) FROM books WHERE folderKey = :folderKey AND isAliasHidden = 0")
     suspend fun countBooksInFolder(folderKey: String): Int
 
     @Query("SELECT DISTINCT language FROM books WHERE language != '' ORDER BY language ASC")
@@ -115,6 +121,61 @@ interface BookDao {
         fileSizeBytes: Long,
         lastModified: Long
     )
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertBookIgnore(book: BookEntity): Long
+
+    @Query(
+        """
+        UPDATE books SET
+            parentFolderName = :parentFolderName,
+            title = :title,
+            author = :author,
+            language = :language,
+            coverPath = COALESCE(:coverPath, coverPath),
+            chapterCount = :chapterCount,
+            fileSizeBytes = :fileSizeBytes,
+            lastModified = :lastModified,
+            canonicalFileKey = COALESCE(:canonicalFileKey, canonicalFileKey),
+            canonicalFolderKey = COALESCE(:canonicalFolderKey, canonicalFolderKey),
+            availabilityState = :availabilityState
+        WHERE id = :bookId
+        """
+    )
+    suspend fun updateBookMetadataById(
+        bookId: Long,
+        parentFolderName: String,
+        title: String,
+        author: String,
+        language: String,
+        coverPath: String?,
+        chapterCount: Int,
+        fileSizeBytes: Long,
+        lastModified: Long,
+        canonicalFileKey: String?,
+        canonicalFolderKey: String?,
+        availabilityState: String
+    )
+
+    @Query(
+        """
+        UPDATE books SET
+            canonicalFileKey = COALESCE(:canonicalFileKey, canonicalFileKey),
+            canonicalFolderKey = COALESCE(:canonicalFolderKey, canonicalFolderKey)
+        WHERE id = :bookId
+        """
+    )
+    suspend fun updateBookCanonicalKeys(
+        bookId: Long,
+        canonicalFileKey: String?,
+        canonicalFolderKey: String?
+    )
+
+    @Query("UPDATE books SET isAliasHidden = :isAliasHidden, aliasOfId = :aliasOfId WHERE id = :bookId")
+    suspend fun updateBookAliasState(bookId: Long, isAliasHidden: Boolean, aliasOfId: Long?)
+
+    @Query("UPDATE books SET availabilityState = :availabilityState WHERE id = :bookId")
+    suspend fun updateBookAvailability(bookId: Long, availabilityState: String)
 
     @Transaction
     suspend fun upsertPreservingProgress(books: List<BookEntity>) {
@@ -208,6 +269,9 @@ interface BookDao {
     @Query("DELETE FROM books WHERE folderKey = :folderKey")
     suspend fun deleteAllInFolder(folderKey: String)
 
+    @Query("DELETE FROM books WHERE folderKey = :folderKey AND provenance != 'MANUAL_IMPORT'")
+    suspend fun deleteAutoScannedInFolder(folderKey: String)
+
     @Query("DELETE FROM books WHERE id = :bookId")
     suspend fun deleteBookById(bookId: Long)
 
@@ -241,9 +305,9 @@ interface BookDao {
         val whereClauses = mutableListOf<String>()
 
         if (showHidden) {
-            whereClauses += "isHidden = 1"
+            whereClauses += "isHidden = 1 AND isAliasHidden = 0"
         } else {
-            whereClauses += "isHidden = 0"
+            whereClauses += "isHidden = 0 AND isAliasHidden = 0"
         }
 
         if (!folderFilter.isNullOrBlank()) {
@@ -344,7 +408,7 @@ interface ShelfDao {
 
 @Dao
 interface AudiobookDao {
-    @Query("SELECT * FROM audiobooks ORDER BY CASE WHEN lastPlayedAt > 0 THEN 0 ELSE 1 END, lastPlayedAt DESC, addedAt DESC")
+    @Query("SELECT * FROM audiobooks WHERE isAliasHidden = 0 ORDER BY CASE WHEN lastPlayedAt > 0 THEN 0 ELSE 1 END, lastPlayedAt DESC, addedAt DESC")
     fun observeAllAudiobooks(): Flow<List<AudiobookEntity>>
 
     @Query("SELECT * FROM audiobooks WHERE id = :id LIMIT 1")
@@ -359,11 +423,20 @@ interface AudiobookDao {
     @Query("SELECT * FROM audiobooks WHERE fileUri = :fileUri LIMIT 1")
     suspend fun getAudiobookByUri(fileUri: String): AudiobookEntity?
 
-    @Query("SELECT * FROM audiobooks WHERE sourceEpubKey = :fileKey ORDER BY lastPlayedAt DESC, addedAt DESC")
+    @Query("SELECT * FROM audiobooks WHERE canonicalFileKey = :canonicalFileKey ORDER BY id ASC")
+    suspend fun getAudiobooksByCanonicalFileKey(canonicalFileKey: String): List<AudiobookEntity>
+
+    @Query("SELECT * FROM audiobooks WHERE canonicalFolderKey = :canonicalFolderKey AND isFolderAudiobook = 1 ORDER BY id ASC")
+    suspend fun getFolderAudiobooksByCanonicalFolderKey(canonicalFolderKey: String): List<AudiobookEntity>
+
+    @Query("SELECT * FROM audiobooks WHERE sourceEpubKey = :fileKey AND isAliasHidden = 0 ORDER BY lastPlayedAt DESC, addedAt DESC")
     fun observeAudiobooksBySourceEpubKey(fileKey: String): Flow<List<AudiobookEntity>>
 
-    @Query("SELECT * FROM audiobooks WHERE sourceEpubKey = :fileKey ORDER BY lastPlayedAt DESC, addedAt DESC LIMIT 1")
+    @Query("SELECT * FROM audiobooks WHERE sourceEpubKey = :fileKey AND isAliasHidden = 0 ORDER BY lastPlayedAt DESC, addedAt DESC LIMIT 1")
     suspend fun getLatestAudiobookForEpub(fileKey: String): AudiobookEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAudiobookIgnore(entity: AudiobookEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAudiobook(entity: AudiobookEntity): Long
@@ -477,8 +550,150 @@ interface AudiobookDao {
     @Query("UPDATE audiobooks SET syncJsonPath = NULL WHERE id = :id")
     suspend fun clearSyncJsonPath(id: Long)
 
+    @Query(
+        """
+        UPDATE audiobooks SET
+            canonicalFileKey = COALESCE(:canonicalFileKey, canonicalFileKey),
+            canonicalFolderKey = COALESCE(:canonicalFolderKey, canonicalFolderKey)
+        WHERE id = :id
+        """
+    )
+    suspend fun updateAudiobookCanonicalKeys(
+        id: Long,
+        canonicalFileKey: String?,
+        canonicalFolderKey: String?
+    )
+
+    @Query(
+        """
+        UPDATE audiobooks SET
+            epubLinkState = :linkState,
+            foreignSourceEpubHint = :foreignHint
+        WHERE id = :id
+        """
+    )
+    suspend fun updateAudiobookLinkState(id: Long, linkState: String, foreignHint: String?)
+
+    @Query("UPDATE audiobooks SET provenance = :provenance WHERE id = :id")
+    suspend fun updateAudiobookProvenance(id: Long, provenance: String)
+
+    @Query("UPDATE audiobooks SET availabilityState = :availabilityState WHERE id = :id")
+    suspend fun updateAudiobookAvailability(id: Long, availabilityState: String)
+
+    @Query("UPDATE audiobooks SET isAliasHidden = :isAliasHidden, aliasOfId = :aliasOfId WHERE id = :id")
+    suspend fun updateAudiobookAliasState(id: Long, isAliasHidden: Boolean, aliasOfId: Long?)
+
     @Query("DELETE FROM audiobooks WHERE id = :id")
     suspend fun deleteAudiobook(id: Long)
+}
+
+@Dao
+interface MediaAliasDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAliasIgnore(alias: MediaAliasEntity): Long
+
+    @Query(
+        """
+        UPDATE media_aliases SET
+            targetEntityId = :targetEntityId,
+            canonicalKey = COALESCE(:canonicalKey, canonicalKey),
+            routeType = :routeType,
+            isDirectPath = :isDirectPath,
+            isReadable = :isReadable,
+            lastSeenAt = :lastSeenAt
+        WHERE mediaType = :mediaType AND rawUri = :rawUri
+        """
+    )
+    suspend fun updateAlias(
+        mediaType: String,
+        rawUri: String,
+        targetEntityId: Long,
+        canonicalKey: String?,
+        routeType: String,
+        isDirectPath: Boolean,
+        isReadable: Boolean,
+        lastSeenAt: Long
+    )
+
+    @Transaction
+    suspend fun upsertAlias(alias: MediaAliasEntity) {
+        val inserted = insertAliasIgnore(alias)
+        if (inserted == -1L) {
+            updateAlias(
+                mediaType = alias.mediaType,
+                rawUri = alias.rawUri,
+                targetEntityId = alias.targetEntityId,
+                canonicalKey = alias.canonicalKey,
+                routeType = alias.routeType,
+                isDirectPath = alias.isDirectPath,
+                isReadable = alias.isReadable,
+                lastSeenAt = alias.lastSeenAt
+            )
+        }
+    }
+
+    @Query("SELECT * FROM media_aliases WHERE mediaType = :mediaType AND rawUri = :rawUri LIMIT 1")
+    suspend fun findByRawUri(mediaType: String, rawUri: String): MediaAliasEntity?
+
+    @Query("SELECT * FROM media_aliases WHERE mediaType = :mediaType AND canonicalKey = :canonicalKey ORDER BY lastSeenAt DESC")
+    suspend fun findByCanonicalKey(mediaType: String, canonicalKey: String): List<MediaAliasEntity>
+
+    @Query("SELECT * FROM media_aliases WHERE mediaType = :mediaType AND targetEntityId = :targetEntityId")
+    suspend fun findForTarget(mediaType: String, targetEntityId: Long): List<MediaAliasEntity>
+
+    @Query("SELECT * FROM media_aliases")
+    suspend fun getAllAliasesOnce(): List<MediaAliasEntity>
+
+    @Query("UPDATE media_aliases SET canonicalKey = :canonicalKey WHERE id = :id")
+    suspend fun updateCanonicalKey(id: Long, canonicalKey: String?)
+
+    @Query("DELETE FROM media_aliases WHERE mediaType = :mediaType AND targetEntityId = :targetEntityId")
+    suspend fun deleteForTarget(mediaType: String, targetEntityId: Long)
+}
+
+@Dao
+interface FolderScopeDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertScopeIgnore(scope: FolderScopeEntity): Long
+
+    @Query("SELECT * FROM folder_scopes WHERE scope = :scope ORDER BY addedAt DESC")
+    fun observeScopesByType(scope: String): Flow<List<FolderScopeEntity>>
+
+    @Query("SELECT * FROM folder_scopes WHERE scope = :scope")
+    suspend fun getScopesByTypeOnce(scope: String): List<FolderScopeEntity>
+
+    @Query("SELECT * FROM folder_scopes")
+    suspend fun getAllScopesOnce(): List<FolderScopeEntity>
+
+    @Query("SELECT * FROM folder_scopes WHERE scope = :scope AND rawUriOrPath = :rawUriOrPath LIMIT 1")
+    suspend fun findScope(scope: String, rawUriOrPath: String): FolderScopeEntity?
+
+    @Query("UPDATE folder_scopes SET canonicalFolderKey = :canonicalFolderKey WHERE id = :id")
+    suspend fun updateCanonicalFolderKey(id: Long, canonicalFolderKey: String?)
+
+    @Query("UPDATE folder_scopes SET lastSyncedAt = :timestamp, cachedItemCount = :count WHERE scope = :scope AND rawUriOrPath = :rawUriOrPath")
+    suspend fun updateSyncStats(scope: String, rawUriOrPath: String, timestamp: Long, count: Int)
+
+    @Query("DELETE FROM folder_scopes WHERE scope = :scope AND rawUriOrPath = :rawUriOrPath")
+    suspend fun deleteScope(scope: String, rawUriOrPath: String)
+}
+
+@Dao
+interface UriGrantDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertGrantIgnore(grant: UriGrantEntity)
+
+    @Query("SELECT * FROM uri_grants WHERE treeOrDocUri = :uri")
+    suspend fun getOwnersForUri(uri: String): List<UriGrantEntity>
+
+    @Query("SELECT * FROM uri_grants")
+    suspend fun getAllGrantsOnce(): List<UriGrantEntity>
+
+    @Query("DELETE FROM uri_grants WHERE treeOrDocUri = :uri AND ownerType = :ownerType AND ownerId = :ownerId")
+    suspend fun removeGrant(uri: String, ownerType: String, ownerId: String)
+
+    @Query("SELECT COUNT(*) FROM uri_grants WHERE treeOrDocUri = :uri")
+    suspend fun countOwnersForUri(uri: String): Int
 }
 
 @Dao

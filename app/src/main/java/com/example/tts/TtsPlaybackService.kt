@@ -553,8 +553,63 @@ class TtsPlaybackService : Service() {
                     val prefs = (application as LexiVoiceApplication)
                         .preferencesRepository.ttsSettings.first()
                     disabledEngines = prefs.disabledEngines
-                    TtsStateHolder.updateState { it.copy(disabledEngines = prefs.disabledEngines) }
-                    initTts(TtsStateHolder.state.value.selectedEnginePackage.ifBlank { null })
+                    val currentEngine = tts
+                    val currentState = TtsStateHolder.state.value
+                    val resolvedDefaultPkg = if (currentEngine != null) {
+                        runCatching { currentEngine.defaultEngine.orEmpty() }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                    val needsReinit = shouldReinitTtsOnEngineListReload(
+                        hasInitializedEngine = currentEngine != null,
+                        isEngineReady = currentState.isEngineReady,
+                        selectedEnginePackage = currentState.selectedEnginePackage,
+                        activeEnginePackage = activeEnginePackage,
+                        resolvedDefaultEnginePackage = resolvedDefaultPkg,
+                        disabledEngines = prefs.disabledEngines
+                    )
+                    val refreshedOptions = if (currentEngine != null) {
+                        runCatching {
+                            currentEngine.engines.map {
+                                TtsEngineOption(it.name, it.label, isEnabled = it.name !in prefs.disabledEngines)
+                            }
+                        }.getOrDefault(
+                            currentState.availableEngines.map {
+                                it.copy(isEnabled = it.packageName !in prefs.disabledEngines)
+                            }
+                        )
+                    } else {
+                        currentState.availableEngines.map {
+                            it.copy(isEnabled = it.packageName !in prefs.disabledEngines)
+                        }
+                    }
+                    TtsStateHolder.updateState {
+                        it.copy(
+                            disabledEngines = prefs.disabledEngines,
+                            availableEngines = refreshedOptions
+                        )
+                    }
+                    if (needsReinit) {
+                        initTts(currentState.selectedEnginePackage.ifBlank { null })
+                    } else {
+                        val runningPkg = activeEnginePackage.ifBlank { resolvedDefaultPkg }
+                        val enabledEngines = refreshedOptions.filter { it.isEnabled }
+                        val catalog = runCatching {
+                            pool().discoverAllEnginesAndVoices(
+                                primaryEngine = currentEngine,
+                                primaryPackage = runningPkg,
+                                installedEngines = enabledEngines
+                            )
+                        }.getOrNull()
+                        if (catalog != null) {
+                            TtsStateHolder.updateState { cur ->
+                                cur.copy(
+                                    allMultiEngineVoices = catalog.voices,
+                                    multiEngineCatalogs = catalog.engines
+                                )
+                            }
+                        }
+                    }
                 }
             }
             ACTION_SET_MULTI_VOICE -> {
@@ -2324,23 +2379,8 @@ class TtsPlaybackService : Service() {
         releaseAudioFocus()
         releaseWakeLock()
         FloatingOverlayController.setVisible(this, false)
-        TtsStateHolder.updateState {
-            it.copy(
-                isActive = false,
-                isPlaying = false,
-                // sourceType was never reset, and FloatingOverlayController.resolvedSource
-                // ends with `tts.sourceType != NONE -> TTS`. So a stopped reader still
-                // resolved to TTS, activeSource never became NONE, and the docked mini bar
-                // outlived the stop until the app was killed (9.2, bug 2). The fields that
-                // only mean anything while active are cleared with it.
-                sourceType = TtsSourceType.NONE,
-                bookId = -1L,
-                chapterTitle = "",
-                currentSentenceText = "",
-                floatingPopupVisible = false,
-                floatingPopupTemporarilyHidden = false
-            )
-        }
+        TtsStateHolder.clearSessionContent()
+        TtsStateHolder.updateState { it.clearedForInactiveSession() }
         mediaSession?.let { session ->
             runCatching {
                 session.setMetadata(null)
@@ -2790,17 +2830,11 @@ class TtsPlaybackService : Service() {
         paintRecords.clear()
         clearCoverArtCache()
         TtsStateHolder.clearWordPaint()
-        if (st.sourceType != TtsSourceType.NONE || st.isActive || st.isPlaying) {
-            TtsStateHolder.updateState {
-                it.copy(
-                    isActive = false,
-                    isPlaying = false,
-                    sourceType = TtsSourceType.NONE,
-                    bookId = -1L,
-                    chapterTitle = "",
-                    currentSentenceText = ""
-                )
-            }
+        if (st.sourceType != TtsSourceType.NONE || st.isActive || st.isPlaying ||
+            st.bookTitle.isNotEmpty() || st.totalSentencesInChapter > 0
+        ) {
+            TtsStateHolder.clearSessionContent()
+            TtsStateHolder.updateState { it.clearedForInactiveSession() }
         }
         cancelTtsNotification()
         MediaSessionArbiter.unregister(MediaSessionArbiter.OWNER_TTS)
@@ -2910,4 +2944,25 @@ class TtsPlaybackService : Service() {
             }
         }
     }
+}
+
+internal fun shouldReinitTtsOnEngineListReload(
+    hasInitializedEngine: Boolean,
+    isEngineReady: Boolean,
+    selectedEnginePackage: String,
+    activeEnginePackage: String,
+    resolvedDefaultEnginePackage: String,
+    disabledEngines: Set<String>
+): Boolean {
+    if (!hasInitializedEngine || !isEngineReady) return true
+    val currentRunningPkg = activeEnginePackage.ifBlank { resolvedDefaultEnginePackage }
+    if (currentRunningPkg.isBlank()) return true
+    if (currentRunningPkg in disabledEngines) return true
+    if (selectedEnginePackage.isNotBlank() &&
+        selectedEnginePackage !in disabledEngines &&
+        selectedEnginePackage != currentRunningPkg
+    ) {
+        return true
+    }
+    return false
 }

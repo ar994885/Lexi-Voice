@@ -457,6 +457,13 @@ fun ReaderScreen(
         selectionRectInfo = TextSelectionRectInfo()
         webActionTrigger = "CLEAR_SELECTION" to System.nanoTime()
     }
+    LaunchedEffect(bookId, uiState.currentChapterIndex, readerSettings.readingMode) {
+        if (selectedWordForRule.isNotBlank() || selectionRectInfo.text.isNotBlank()) {
+            selectedWordForRule = ""
+            selectedSentenceForAction = -1
+            selectionRectInfo = TextSelectionRectInfo()
+        }
+    }
 
     var wasLifecyclePaused by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
@@ -1076,13 +1083,94 @@ fun ReaderScreen(
             .fillMaxSize()
             .background(effectiveBg)
     ) {
-        // Full-Screen Book Content & Quiet Running Footer (edge-to-edge)
+        // Full-Screen Book Content & Quiet Running Footer (edge-to-edge).
+        // Keeping the top bar inside this Column when shown guarantees the live WebView
+        // viewport begins strictly below the measured toolbar height in BOTH Flow and Paged
+        // modes (D1), so titles, covers, synopses, and first lines are never concealed.
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
+            AnimatedVisibility(
+                visible = showReaderChrome,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Surface(
+                    color = effectiveChromeBg.copy(alpha = 0.96f),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TopAppBar(
+                        expandedHeight = chromeAppBarHeight(),
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color.Transparent,
+                            titleContentColor = effectiveText,
+                            navigationIconContentColor = effectiveText,
+                            actionIconContentColor = effectiveText
+                        ),
+                        navigationIcon = {
+                            IconButton(
+                                onClick = {
+                                    freezeViewport()
+                                    onBack()
+                                },
+                                modifier = Modifier.testTag("reader_back_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Library")
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text(
+                                    text = uiState.book?.title ?: "Reader",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val chaptersNow = uiState.chapters
+                                val currentChapter = chaptersNow.getOrNull(uiState.currentChapterIndex)
+                                val numberedTotal = chaptersNow.count { !it.isFrontMatter }
+                                val chNum = when {
+                                    chaptersNow.isEmpty() -> ""
+                                    currentChapter == null -> ""
+                                    currentChapter.isFrontMatter -> currentChapter.title
+                                    numberedTotal == 0 ->
+                                        "Chapter ${uiState.currentChapterIndex + 1} of ${chaptersNow.size}"
+                                    else -> {
+                                        val position = chaptersNow
+                                            .take(uiState.currentChapterIndex + 1)
+                                            .count { !it.isFrontMatter }
+                                        "Chapter $position of $numberedTotal"
+                                    }
+                                }
+                                Text(
+                                    text = chNum,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = effectiveSecondaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        actions = {
+                            ReaderTopShortcuts(topToolbarItems)
+                            Box(modifier = Modifier.testTag("reader_top_more")) {
+                                IconButton(
+                                    onClick = { showMoreMenu = true },
+                                    modifier = Modifier
+                                        .size(width = 48.dp, height = 48.dp)
+                                        .testTag("reader_more_menu_button")
+                                ) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "More")
+                                }
+                            }
+                        }
+                    )
+                }
+            }
             if (exportProgress.isRunning) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -1425,57 +1513,26 @@ fun ReaderScreen(
 
                 ReaderGesturePreview(gesturePreview,Modifier.align(Alignment.TopCenter).padding(top=12.dp))
 
-                // Floating Selection Action Pill anchored directly above (or below near top chrome) selected text
+                // Floating Selection Action Pill anchored directly above (or below near top edge) selected text
                 val showSelectionPill = selectedWordForRule.isNotBlank() && uiState.book != null
                 if (showSelectionPill) {
                     val offsetPx = remember(
                         selectionRectInfo,
                         selectionPillSize,
-                        webViewContainerSize,
-                        showReaderChrome
+                        webViewContainerSize
                     ) {
-                        val containerW = webViewContainerSize.width
-                        val containerH = webViewContainerSize.height
                         val gapPx = with(density) { 10.dp.roundToPx() }
                         val edgeMarginPx = with(density) { 8.dp.roundToPx() }
-                        val topChromePx = if (showReaderChrome) {
-                            with(density) { 64.dp.roundToPx() }
-                        } else {
-                            edgeMarginPx
-                        }
-                        val pillW = selectionPillSize.width
-                        val pillH = selectionPillSize.height
-                        if (containerW <= 0 || containerH <= 0) {
-                            IntOffset(edgeMarginPx, topChromePx)
-                        } else if (selectionRectInfo.text.isNotBlank() && selectionRectInfo.viewportWidthCssPx > 1f) {
-                            val scaleX = containerW.toFloat() / selectionRectInfo.viewportWidthCssPx
-                            val scaleY = if (selectionRectInfo.viewportHeightCssPx > 1f) {
-                                containerH.toFloat() / selectionRectInfo.viewportHeightCssPx
-                            } else {
-                                scaleX
-                            }
-                            val selTopPx = selectionRectInfo.topCssPx * scaleY
-                            val selBottomPx = selectionRectInfo.bottomCssPx * scaleY
-                            val selCenterX = ((selectionRectInfo.leftCssPx + selectionRectInfo.rightCssPx) / 2f) * scaleX
-
-                            val maxX = (containerW - pillW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                            val x = (selCenterX - pillW / 2f).roundToInt().coerceIn(edgeMarginPx, maxX)
-
-                            val aboveY = (selTopPx - pillH - gapPx).roundToInt()
-                            val isFullViewportSelection = selTopPx <= topChromePx && selBottomPx >= containerH - gapPx
-                            val y = when {
-                                isFullViewportSelection -> topChromePx + gapPx
-                                aboveY >= topChromePx -> aboveY
-                                else -> {
-                                    val maxY = (containerH - pillH - gapPx).coerceAtLeast(topChromePx)
-                                    (selBottomPx + gapPx).roundToInt().coerceIn(topChromePx, maxY)
-                                }
-                            }
-                            IntOffset(x, y)
-                        } else {
-                            val maxX = (containerW - pillW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                            IntOffset(((containerW - pillW) / 2).coerceIn(edgeMarginPx, maxX), topChromePx + gapPx)
-                        }
+                        com.example.ui.components.SelectionPillAnchor.computeOffset(
+                            rect = selectionRectInfo,
+                            containerWidthPx = webViewContainerSize.width,
+                            containerHeightPx = webViewContainerSize.height,
+                            pillWidthPx = selectionPillSize.width,
+                            pillHeightPx = selectionPillSize.height,
+                            gapPx = gapPx,
+                            edgeMarginPx = edgeMarginPx,
+                            topInsetPx = edgeMarginPx
+                        )
                     }
 
                     Box(
@@ -1629,93 +1686,7 @@ fun ReaderScreen(
             }
         }
 
-        // Floating Top Bar Overlay
-        AnimatedVisibility(
-            visible = showReaderChrome,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            Surface(
-                color = effectiveChromeBg.copy(alpha = 0.96f),
-                shadowElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                TopAppBar(
-                    modifier = Modifier.statusBarsPadding(),
-                    expandedHeight = chromeAppBarHeight(),
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        titleContentColor = effectiveText,
-                        navigationIconContentColor = effectiveText,
-                        actionIconContentColor = effectiveText
-                    ),
-                    navigationIcon = {
-                        IconButton(
-                            onClick = {
-                                freezeViewport()
-                                onBack()
-                            },
-                            modifier = Modifier.testTag("reader_back_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Library")
-                        }
-                    },
-                    title = {
-                        Column {
-                            Text(
-                                text = uiState.book?.title ?: "Reader",
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            // Chapter position only: the chapter name belongs in the
-                            // footer, and the same figure must not appear twice (8.5.1).
-                            // Front matter is in the list but is not a chapter, so the raw index
-                            // is not a chapter number: cover, information and synopsis used to
-                            // make chapter 1 read "Chapter 4 of 692". A split chapter is one
-                            // entry now, so its fragments no longer consume a number either.
-                            val chaptersNow = uiState.chapters
-                            val currentChapter = chaptersNow.getOrNull(uiState.currentChapterIndex)
-                            val numberedTotal = chaptersNow.count { !it.isFrontMatter }
-                            val chNum = when {
-                                chaptersNow.isEmpty() -> ""
-                                currentChapter == null -> ""
-                                currentChapter.isFrontMatter -> currentChapter.title
-                                numberedTotal == 0 ->
-                                    "Chapter ${uiState.currentChapterIndex + 1} of ${chaptersNow.size}"
-                                else -> {
-                                    val position = chaptersNow
-                                        .take(uiState.currentChapterIndex + 1)
-                                        .count { !it.isFrontMatter }
-                                    "Chapter $position of $numberedTotal"
-                                }
-                            }
-                            Text(
-                                text = chNum,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = effectiveSecondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    actions = {
-                        ReaderTopShortcuts(topToolbarItems)
-                        Box(modifier = Modifier.testTag("reader_top_more")) {
-                            IconButton(
-                                onClick = { showMoreMenu = true },
-                                modifier = Modifier
-                                    .size(width = 48.dp, height = 48.dp)
-                                    .testTag("reader_more_menu_button")
-                            ) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "More")
-                            }
-                        }
-                    }
-                )
-            }
-        }
+        // Top bar moved inside the Column above the reading Box (D1).
 
         // Floating Bottom Appearance Capsule or Docked TTS Bar
         AnimatedVisibility(

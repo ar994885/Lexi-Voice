@@ -41,6 +41,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.withFrameNanos
+import com.example.audiobook.M4bArtworkPolicy
+import com.example.audiobook.MapTranscriptBuilder
+import com.example.audiobook.MapTranscriptResult
 import com.example.audiobook.ReadAlongBlock
 import com.example.audiobook.ReadAlongBlockSplitter
 import com.example.audiobook.ReadAlongGlowSource
@@ -97,6 +100,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -183,9 +187,11 @@ fun M4bPlayerScreen(
     // The book this audiobook was generated from, when there is one (8.9 "Book details").
     // Resolved from the sync key rather than passed in, so the entry point works however
     // the player was opened — row, notification, deep link.
-    var linkedBookId by remember { mutableStateOf<Long?>(null) }
-    var epubChapters by remember { mutableStateOf<List<EpubChapterSummary>>(emptyList()) }
-    var loadedWebPayload by remember { mutableStateOf<EpubParser.WebChapterPayload?>(null) }
+    var linkedBookId by remember(playerState.audiobookId, playerState.sessionGeneration) { mutableStateOf<Long?>(null) }
+    var epubChapters by remember(playerState.audiobookId, playerState.sessionGeneration) { mutableStateOf<List<EpubChapterSummary>>(emptyList()) }
+    var loadedWebPayload by remember(playerState.audiobookId, playerState.sessionGeneration) { mutableStateOf<EpubParser.WebChapterPayload?>(null) }
+    var epubLoadFailed by remember(playerState.audiobookId, playerState.sessionGeneration) { mutableStateOf(false) }
+    var epubLoading by remember(playerState.audiobookId, playerState.sessionGeneration) { mutableStateOf(false) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekSliderPos by remember { mutableFloatStateOf(0f) }
     var lastMatchedGlobalIndex by remember(playerState.audiobookId, playerState.activeSyncChapterIndex) {
@@ -222,57 +228,96 @@ fun M4bPlayerScreen(
         }
     }
 
-    // Parse linked EPUB structure once when available
-    LaunchedEffect(playerState.sourceEpubKey, playerState.sourceEpubIsDirect) {
+    // Parse linked EPUB structure once when a verified readable local EPUB exists.
+    LaunchedEffect(
+        playerState.audiobookId,
+        playerState.sessionGeneration,
+        playerState.sourceEpubKey,
+        playerState.sourceEpubIsDirect,
+        playerState.hasReadableLocalEpub
+    ) {
         val epubKey = playerState.sourceEpubKey
-        if (!epubKey.isNullOrBlank()) {
-            val struct = withContext(Dispatchers.IO) {
-                EpubParser.parseBookStructure(
-                    context = context,
-                    fileKey = epubKey,
-                    isDirectPath = playerState.sourceEpubIsDirect,
-                    fallbackTitle = playerState.title
-                )
+        val reqGen = playerState.sessionGeneration
+        val reqBookId = playerState.audiobookId
+        epubLoadFailed = false
+        if (playerState.hasReadableLocalEpub && !epubKey.isNullOrBlank()) {
+            epubLoading = true
+            val struct = runCatching {
+                withContext(Dispatchers.IO) {
+                    EpubParser.parseBookStructure(
+                        context = context,
+                        fileKey = epubKey,
+                        isDirectPath = playerState.sourceEpubIsDirect,
+                        fallbackTitle = playerState.title
+                    )
+                }
+            }.getOrNull()
+            if (playerState.audiobookId != reqBookId || playerState.sessionGeneration != reqGen) {
+                return@LaunchedEffect
             }
-            epubChapters = struct.chapters
+            epubLoading = false
+            if (struct != null && struct.chapters.isNotEmpty()) {
+                epubChapters = struct.chapters
+            } else {
+                epubChapters = emptyList()
+                loadedWebPayload = null
+                epubLoadFailed = true
+            }
         } else {
+            epubLoading = false
             epubChapters = emptyList()
             loadedWebPayload = null
         }
     }
 
-    // Keep synced EPUB chapter loaded for both Lyric Read-Along & Cover Live Subtitle Box
+    // Keep synced EPUB chapter loaded when a readable local EPUB is active.
     LaunchedEffect(
+        playerState.audiobookId,
+        playerState.sessionGeneration,
         playerState.activeSyncChapterIndex,
         epubChapters,
-        playerState.hasSyncedEpub
+        playerState.hasReadableLocalEpub
     ) {
         val epubKey = playerState.sourceEpubKey
-        if (!playerState.hasSyncedEpub || epubKey.isNullOrBlank() || epubChapters.isEmpty()) {
+        if (!playerState.hasReadableLocalEpub || epubKey.isNullOrBlank() || epubChapters.isEmpty()) {
             return@LaunchedEffect
         }
+        val reqGen = playerState.sessionGeneration
+        val reqBookId = playerState.audiobookId
         val targetCh = epubChapters.firstOrNull { it.index == playerState.activeSyncChapterIndex }
             ?: epubChapters.getOrNull(playerState.activeSyncChapterIndex)
             ?: return@LaunchedEffect
         if (loadedWebPayload?.chapterIndex != targetCh.index) {
-            val payload = withContext(Dispatchers.IO) {
-                EpubParser.loadChapterForWebView(
-                    context = context,
-                    fileKey = epubKey,
-                    isDirectPath = playerState.sourceEpubIsDirect,
-                    chapterIndex = targetCh.index,
-                    chapterHref = targetCh.href,
-                    chapterTitle = targetCh.title,
-                    // The read-along text must cover the whole chapter, or the subtitle box
-                    // goes blank half-way through a split one.
-                    continuationHrefs = targetCh.continuationHrefs
-                )
+            epubLoading = true
+            val payload = runCatching {
+                withContext(Dispatchers.IO) {
+                    EpubParser.loadChapterForWebView(
+                        context = context,
+                        fileKey = epubKey,
+                        isDirectPath = playerState.sourceEpubIsDirect,
+                        chapterIndex = targetCh.index,
+                        chapterHref = targetCh.href,
+                        chapterTitle = targetCh.title,
+                        continuationHrefs = targetCh.continuationHrefs
+                    )
+                }
+            }.getOrNull()
+            if (playerState.audiobookId != reqBookId || playerState.sessionGeneration != reqGen) {
+                return@LaunchedEffect
             }
-            loadedWebPayload = payload
+            epubLoading = false
+            if (payload != null && payload.paragraphs.isNotEmpty()) {
+                loadedWebPayload = payload
+                epubLoadFailed = false
+            } else {
+                loadedWebPayload = null
+                epubLoadFailed = true
+            }
         }
     }
 
-    val showingReadAlong = playerState.hasSyncedEpub && readAlongEnabled
+    val canShowReadAlong = playerState.hasReadableLocalEpub || playerState.hasTranscript
+    val showingReadAlong = canShowReadAlong && readAlongEnabled
     val currentChMeta = playerState.chapters.getOrNull(playerState.currentChapterIndex)
     val chStartMs = currentChMeta?.startMs ?: 0L
     val chEndMs = (currentChMeta?.endMs ?: playerState.durationMs).coerceAtLeast(chStartMs + 1L)
@@ -414,6 +459,30 @@ fun M4bPlayerScreen(
             sentenceStartInParagraph = sentence.startInParagraph,
             sentenceText = sentence.text,
             timings = karaokeTimings
+        )
+    }
+
+    // Map-only transcript for Read-Along when no readable local EPUB exists (or EPUB load failed).
+    val mapTranscript: MapTranscriptResult? = remember(
+        bookSyncSegments,
+        playerState.activeSyncChapterIndex,
+        currentChMeta?.title
+    ) {
+        if (bookSyncSegments.isEmpty()) return@remember null
+        MapTranscriptBuilder.buildChapterTranscript(
+            chapterIndex = playerState.activeSyncChapterIndex,
+            chapterTitle = currentChMeta?.title.orEmpty(),
+            segments = bookSyncSegments
+        )
+    }
+    val mapActiveParagraphIdx = remember(mapTranscript, playerState.activeSyncSentenceIndex) {
+        MapTranscriptBuilder.findActiveParagraphIndex(mapTranscript, playerState.activeSyncSentenceIndex)
+    }
+    val mapGlowSource = remember(mapTranscript, playerState.activeSyncSentenceIndex, karaokeTimings) {
+        MapTranscriptBuilder.resolveGlowSource(
+            transcript = mapTranscript,
+            activeSentenceIndex = playerState.activeSyncSentenceIndex,
+            activeTimings = karaokeTimings
         )
     }
 
@@ -569,7 +638,7 @@ fun M4bPlayerScreen(
                             tint = if (overlayHiddenForNow) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary
                         )
                     }
-                    if (playerState.hasSyncedEpub) {
+                    if (canShowReadAlong) {
                         IconButton(
                             onClick = { readAlongEnabled = !readAlongEnabled },
                             modifier = Modifier.testTag("m4b_toggle_read_along_button")
@@ -798,37 +867,93 @@ fun M4bPlayerScreen(
                 .padding(paddingValues)
         ) {
             if (showingReadAlong) {
-                val payload = loadedWebPayload
-                if (payload != null) {
-                    LyricReadAlongView(
-                        payload = payload,
-                        playerState = playerState,
-                        activeParagraphIndex = activeParagraphIdx,
-                        glowSource = readAlongGlowSource,
-                        // The same clock the Cover View uses; read inside the active
-                        // paragraph only, so a word tick does not recompose the list.
-                        clock = { karaokeClockMs },
-                        onSeekToParagraph = { paraIndex ->
-                            val targetPara = payload.paragraphs.getOrNull(paraIndex) ?: return@LyricReadAlongView
-                            val targetSentenceIdx = targetPara.sentences.firstOrNull()?.globalIndex ?: 0
-                            lastMatchedGlobalIndex = targetSentenceIdx
-                            val posMs = resolveParagraphStartMs(
-                                payload = payload,
-                                targetSentenceIdx = targetSentenceIdx,
-                                playerState = playerState
-                            )
-                            if (posMs != null) {
-                                M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_SEEK_TO) {
-                                    putExtra(M4bPlaybackService.EXTRA_POSITION_MS, posMs)
-                                    putExtra(M4bPlaybackService.EXTRA_AUTO_PLAY, true)
+                val epubPayload = if (playerState.hasReadableLocalEpub && !epubLoadFailed) loadedWebPayload else null
+                when {
+                    epubPayload != null -> {
+                        LyricReadAlongView(
+                            payload = epubPayload,
+                            playerState = playerState,
+                            activeParagraphIndex = activeParagraphIdx,
+                            glowSource = readAlongGlowSource,
+                            clock = { karaokeClockMs },
+                            onSeekToParagraph = { paraIndex ->
+                                val targetPara = epubPayload.paragraphs.getOrNull(paraIndex) ?: return@LyricReadAlongView
+                                val targetSentenceIdx = targetPara.sentences.firstOrNull()?.globalIndex ?: 0
+                                lastMatchedGlobalIndex = targetSentenceIdx
+                                val posMs = resolveParagraphStartMs(
+                                    payload = epubPayload,
+                                    targetSentenceIdx = targetSentenceIdx,
+                                    playerState = playerState
+                                )
+                                if (posMs != null) {
+                                    M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_SEEK_TO) {
+                                        putExtra(M4bPlaybackService.EXTRA_POSITION_MS, posMs)
+                                        putExtra(M4bPlaybackService.EXTRA_AUTO_PLAY, true)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    playerState.hasReadableLocalEpub && epubLoading && !epubLoadFailed -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    mapTranscript != null -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (epubLoadFailed || playerState.localEpubHintUnavailable) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("m4b_map_transcript_banner")
+                                ) {
+                                    Text(
+                                        text = "Linked EPUB is unavailable on this device — showing transcript from the sync map.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                    )
                                 }
                             }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                            LyricReadAlongView(
+                                payload = mapTranscript.payload,
+                                playerState = playerState,
+                                activeParagraphIndex = mapActiveParagraphIdx,
+                                glowSource = mapGlowSource,
+                                clock = { karaokeClockMs },
+                                onSeekToParagraph = { paraIndex ->
+                                    val posMs = mapTranscript.paragraphStartMs[paraIndex] ?: return@LyricReadAlongView
+                                    lastMatchedGlobalIndex = mapTranscript.segmentsByParagraph[paraIndex]
+                                        ?.firstOrNull()?.sentenceIndex ?: -1
+                                    M4bPlaybackService.sendAction(context, M4bPlaybackService.ACTION_SEEK_TO) {
+                                        putExtra(M4bPlaybackService.EXTRA_POSITION_MS, posMs)
+                                        putExtra(M4bPlaybackService.EXTRA_AUTO_PLAY, true)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            )
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (playerState.hasSyncTimings) {
+                                    "This audiobook has chapter timing markers only — no transcript text is included in the sync map."
+                                } else {
+                                    "No transcript is available for this chapter."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             } else {
@@ -1271,19 +1396,26 @@ private fun DynamicAudiobookCover(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val coverFile = remember(coverPath) {
-        coverPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    val validatedPath = remember(coverPath) {
+        M4bArtworkPolicy.validateCoverPath(coverPath)
     }
-    val painter = if (coverFile != null) {
-        rememberAsyncImagePainter(
-            model = ImageRequest.Builder(context)
-                .data(coverFile)
-                .size(Size.ORIGINAL)
-                .crossfade(true)
-                .build()
-        )
-    } else {
-        painterResource(id = R.drawable.img_default_cover)
+    val coverFile = remember(validatedPath) { validatedPath?.let { File(it) } }
+    // Key by validated path so switching from a covered book to a coverless book immediately
+    // drops any in-flight or previously decoded Coil painter (C1).
+    val painter = key(validatedPath) {
+        if (coverFile != null) {
+            rememberAsyncImagePainter(
+                model = ImageRequest.Builder(context)
+                    .data(coverFile)
+                    .size(Size.ORIGINAL)
+                    .placeholder(R.drawable.img_default_cover)
+                    .error(R.drawable.img_default_cover)
+                    .crossfade(false)
+                    .build()
+            )
+        } else {
+            painterResource(id = R.drawable.img_default_cover)
+        }
     }
     val intrinsicSize = painter.intrinsicSize
     val aspectRatio = if (

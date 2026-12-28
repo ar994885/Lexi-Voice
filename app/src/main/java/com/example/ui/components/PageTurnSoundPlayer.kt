@@ -26,7 +26,7 @@ private const val TAG = "LexiPageTurnSfx"
  */
 internal fun generatePageTurnNoisePcm(
     sampleRate: Int = 24_000,
-    durationMs: Int = 210
+    durationMs: Int = 190
 ): ShortArray {
     val safeRate = sampleRate.coerceIn(8_000, 48_000)
     val safeDuration = durationMs.coerceIn(20, 400)
@@ -44,7 +44,8 @@ internal fun generatePageTurnNoisePcm(
     var b5 = 0.0
     var b6 = 0.0
 
-    var lpState = 0.0
+    var lpState1 = 0.0
+    var lpState2 = 0.0
     var hpPrevIn = 0.0
     var hpState = 0.0
     val dt = 1.0 / safeRate
@@ -63,38 +64,39 @@ internal fun generatePageTurnNoisePcm(
         b6 = white * 0.115926
 
         val p = if (count <= 1) 1.0 else i.toDouble() / (count - 1).toDouble()
-        // Sweeping bandpass: softer dark lift -> brighter mid-page brush -> soft settle.
+        // Sweeping warm bandpass (1.2-2.2 kHz LP, 240-420 Hz HP) with 2-pole LP roll-off so
+        // sibilant hiss is tamed into a soft single-page paper brush.
         val arch = sin(p * PI)
-        val lpCutoffHz = 2100.0 + 2500.0 * arch
-        val hpCutoffHz = 460.0 + 440.0 * arch
+        val lpCutoffHz = 1200.0 + 1000.0 * arch
+        val hpCutoffHz = 240.0 + 180.0 * arch
 
         val lpOmega = 2.0 * PI * lpCutoffHz * dt
-        val lpAlpha = (lpOmega / (lpOmega + 1.0)).coerceIn(0.05, 0.95)
-        lpState += lpAlpha * (pink - lpState)
+        val lpAlpha = (lpOmega / (lpOmega + 1.0)).coerceIn(0.04, 0.90)
+        lpState1 += lpAlpha * (pink - lpState1)
+        lpState2 += lpAlpha * (lpState1 - lpState2)
 
         val hpRc = 1.0 / (2.0 * PI * hpCutoffHz)
         val hpAlpha = (hpRc / (hpRc + dt)).coerceIn(0.05, 0.99)
-        hpState = hpAlpha * (hpState + lpState - hpPrevIn)
-        hpPrevIn = lpState
+        hpState = hpAlpha * (hpState + lpState2 - hpPrevIn)
+        hpPrevIn = lpState2
 
-        // Dual-phase paper-brush envelope: quick gentle lift, soft sliding crest, tapered settle.
+        // Smooth C1-continuous Hann-tapered paper-brush envelope: gentle lift -> soft crest -> tapered settle.
         val env = when {
-            p < 0.06 -> (p / 0.06).pow(1.4) * 0.35
-            p < 0.42 -> {
-                val u = (p - 0.06) / 0.36
-                0.35 + 0.65 * sin(u * PI * 0.5)
+            p < 0.14 -> {
+                val u = p / 0.14
+                (0.5 - 0.5 * kotlin.math.cos(PI * u)) * 0.52
             }
-            p < 0.72 -> {
-                val u = (p - 0.42) / 0.30
-                1.0 - 0.52 * u * u
+            p < 0.48 -> {
+                val u = (p - 0.14) / 0.34
+                0.52 + 0.48 * (0.5 - 0.5 * kotlin.math.cos(PI * u))
             }
             else -> {
-                val u = (p - 0.72) / 0.28
-                0.48 * (1.0 - u).pow(1.7)
+                val u = (p - 0.48) / 0.52
+                (0.5 + 0.5 * kotlin.math.cos(PI * u)).pow(1.35)
             }
         }
-        // Subtle organic fiber grain modulation (not a click or tremolo beep).
-        val grain = 0.86 + 0.10 * sin(2.0 * PI * (p * 3.1 + 0.15)) + 0.04 * sin(2.0 * PI * (p * 7.3))
+        // Subtle slow paper-fiber motion without rapid flutter or harsh transients.
+        val grain = 0.90 + 0.07 * sin(2.0 * PI * (p * 1.6 + 0.15)) + 0.03 * sin(2.0 * PI * (p * 3.4))
         raw[i] = hpState * env * grain
     }
 
@@ -102,11 +104,11 @@ internal fun generatePageTurnNoisePcm(
     raw[0] = 0.0
     raw[count - 1] = 0.0
 
-    // Gentle RMS target with soft peak ceiling so it is audible on phone speakers without clipping.
+    // Soft, gentle paper-brush RMS (~0.092 FS) and conservative peak ceiling (<= 0.36 FS).
     val maxAbs = raw.maxOf { abs(it) }.coerceAtLeast(1e-6)
     val rms = sqrt(raw.sumOf { it * it } / count).coerceAtLeast(1e-6)
-    val targetRms = 0.165
-    val maxPeak = 0.72
+    val targetRms = 0.092
+    val maxPeak = 0.36
     val gain = minOf(targetRms / rms, maxPeak / maxAbs)
 
     val pcm = ShortArray(count)
@@ -215,7 +217,7 @@ private class AndroidStaticAudioTrackBackend(
 internal class PageTurnSoundPlayer(
     private val context: Context? = null,
     private val sampleRate: Int = 24_000,
-    private val durationMs: Int = 210,
+    private val durationMs: Int = 190,
     private val runAsync: Boolean = true,
     private val backendFactory: ((ShortArray, Int) -> PageTurnAudioBackend?)? = null,
     private val logger: (level: String, message: String, error: Throwable?) -> Unit = ::defaultLog
