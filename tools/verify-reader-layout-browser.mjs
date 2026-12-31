@@ -97,6 +97,50 @@ window.addEventListener('load',()=>setTimeout(()=>{
   assert.ok(compatibilityResult.ok,JSON.stringify(compatibilityResult));
   console.log('OK measured compatibility',JSON.stringify(compatibilityResult));
 
+  // A realistic interaction missing from the original stress EPUB: auto-layout
+  // table with a 1% image cell and a fixed-size, unclamped publisher illustration.
+  // The image must remain inside the table/card rather than paint into page 2.
+  // This is synthetic content; the original EPUB fixtures remain untouched.
+  const cardFile=path.join(tmp,'compat-illustrated-table.html');
+  const mascot='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="72" height="109"><rect width="72" height="109" fill="#8c66b8"/></svg>');
+  const cardCss='body{font:20px/1.45 serif}.sys{position:relative;margin:1.1em 0;padding:12px 16px;border:1px solid #79669b}.sys.card{break-inside:avoid;page-break-inside:avoid}.sys.card table{width:100%;border-collapse:collapse;margin:0}.sys.card td{vertical-align:middle;padding:0;text-align:left}.sys.card td.pic{width:1%}.sys.intro td.pic{padding-left:.8em}.sys.intro td.pic img{display:block;margin-left:auto;width:5.2em!important;max-width:none!important;height:auto!important}';
+  const cardMarkup='<div class="sys card intro" id="card"><table id="card-table"><tr><td class="txt">Synthetic character<br>Profile details</td><td class="pic" id="picture-cell"><img id="mascot" alt="Synthetic illustration" width="72" height="109" src="'+mascot+'"></td></tr></table></div><table id="author-fixed" style="table-layout:fixed;width:100%"><tr><td>Explicit publisher fixed layout</td></tr></table>';
+  const cardTest=`
+window.addEventListener('load',()=>setTimeout(()=>{
+  const api=window.LexiPaged;
+  api.configure({marginPx:20,condensePct:100,wideSpread:false,pageAnimation:'NONE'});
+  api.recalc(0);
+  const table=document.getElementById('card-table'), card=document.getElementById('card');
+  const cell=document.getElementById('picture-cell'), img=document.getElementById('mascot');
+  const cr=card.getBoundingClientRect(), ir=img.getBoundingClientRect(), tr=table.getBoundingClientRect(), pr=cell.getBoundingClientRect();
+  const state=api.getState();
+  const inside=img.complete&&img.naturalWidth>0&&ir.width>20&&
+    ir.left>=pr.left-2&&ir.right<=pr.right+2&&ir.right<=tr.right+2&&ir.right<=cr.right+2;
+  const defaultAuto=getComputedStyle(table).tableLayout==='auto';
+  const explicitFixed=getComputedStyle(document.getElementById('author-fixed')).tableLayout==='fixed';
+  api.goToPage(1,false);
+  const noSpill=img.getBoundingClientRect().right<=2;
+  api.setEnabled(false);
+  const restored=getComputedStyle(table).tableLayout==='auto'&&table.style.getPropertyValue('table-layout')==='';
+  const result={inside,defaultAuto,explicitFixed,noSpill,restored,pageCount:state.total,
+    imageRight:ir.right,cellRight:pr.right,tableRight:tr.right,cardRight:cr.right,
+    ok:inside&&defaultAuto&&explicitFixed&&noSpill&&restored&&state.total>1};
+  const out=document.createElement('pre');out.id='lexi-card-result';
+  out.textContent=JSON.stringify(result);document.documentElement.appendChild(out);
+},200));`;
+  fs.writeFileSync(cardFile,'<!doctype html><html><head><meta charset="utf-8"><style>'+cardCss+'</style></head><body>'+cardMarkup+prose+'<script>'+engine+'</script><script>'+cardTest+'</script></body></html>');
+  for(const width of [390,801]){
+    const cardOptions=['--headless','--disable-gpu','--disable-background-networking','--disable-dev-shm-usage','--window-size='+width+',800','--virtual-time-budget=3000','--dump-dom','--user-data-dir='+path.join(tmp,'profile-card-'+width)];
+    if(process.env.CHROME_TEST_NO_SANDBOX==='1')cardOptions.push('--no-sandbox');
+    const cardRun=spawnSync(binary,[...cardOptions,'file://'+cardFile],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});
+    assert.equal(cardRun.status,0,cardRun.error?.message||cardRun.stderr?.slice(-500));
+    const cardMatch=cardRun.stdout.match(/<pre id="lexi-card-result">([^<]+)<\/pre>/);
+    assert.ok(cardMatch,'Missing illustrated table browser result');
+    const cardResult=JSON.parse(cardMatch[1].replaceAll('&quot;','"').replaceAll('&amp;','&'));
+    assert.ok(cardResult.ok,JSON.stringify(cardResult));
+    console.log('OK illustrated publisher table',width,JSON.stringify(cardResult));
+  }
+
   // Real CSSOM mapping: including nested rules, explicit inline style and restoration.
   const fontScript=fs.readFileSync(path.join(root,'app/src/main/assets/reader-publisher-fonts.js'),'utf8');
   const fontFile=path.join(tmp,'publisher-fonts.html');

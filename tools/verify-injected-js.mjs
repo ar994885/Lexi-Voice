@@ -455,6 +455,12 @@ function checkPagedTurnLifecycle(engine) {
     numeric.textContent='A chapter'; f.api.recalc(0);
     if(!numeric.hasAttribute('data-lexi-number-link'))pass('numeric link marker clears when text changes');
     else fail('stale numeric link marker');
+    // Publisher table layout owns the intrinsic allocation of image cells.
+    // A global fixed-layout override makes a tiny declared picture column
+    // paint its full-sized image outside the visible page.
+    if (!/table[^{}]*\{[^{}]*table-layout\s*:\s*fixed\s*!important/i.test(css))
+      pass('paged CSS preserves author table layout and intrinsic image-cell sizing');
+    else fail('paged CSS globally forces a fixed table layout');
     // One shared descendant selector covers actual body + non-live cloned
     // bodies under html and the previously omitted div/heading max-width.
     const widthRule=css.split('}').find(r=>r.includes('max-width:100%!important;box-sizing:border-box!important;') && r.includes('html body div'));

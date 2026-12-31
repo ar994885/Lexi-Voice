@@ -671,7 +671,8 @@
         // almost as wide as the number. Preserve its box model and keep the
         // complete number together; other prose/links still wrap safely.
         'html body a[data-lexi-number-link]{white-space:nowrap!important;overflow-wrap:normal!important;word-break:normal!important;}' +
-        'html body table{table-layout:fixed!important;}' +
+        // Publisher table layout owns the intrinsic allocation of image cells.
+        // A forced fixed layout can paint illustrations into the next column.
         'html body pre{white-space:pre-wrap!important;}' +
         'figure,img,svg,table,pre,h1,h2,h3,h4,h5,h6{break-inside:avoid-column;-webkit-column-break-inside:avoid;}' +
         'p,li,blockquote{orphans:2;widows:2;}' +
