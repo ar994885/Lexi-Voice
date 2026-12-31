@@ -162,6 +162,10 @@
     compatibility: {cloneSafe: false, reasons: [], corrections: 0, unresolved: false, bands: []},
     compatibilityEdits: [],
     compatibilityMedia: [],
+    stillImageCandidate: false,
+    imageStageParityRevision: -1,
+    lastTurnRenderer: null,
+    unavailableNoticeStyles: Object.create(null),
     pendingNeighbors: {},
     sourceFrame: null,
     layoutRevision: 0,
@@ -526,6 +530,33 @@
     return unresolved;
   }
 
+  // The conservative DOM path may use ordinary, already decoded local
+  // JPEG/PNG illustrations. This is an eligibility hint, NOT permission to
+  // show a mismatching clone. Responsive, lazy, remote, known animated and
+  // stateful media stay on the non-cloned path. PNG animation (APNG with a
+  // .png extension) cannot be inferred from the DOM; native raster capture
+  // is still needed for strict support of all publisher media.
+  function stillImageEligible(img) {
+    if (!img || img.tagName !== 'IMG' || !img.complete ||
+        !(img.naturalWidth > 0 && img.naturalHeight > 0) ||
+        !img.getAttribute || (img.closest && img.closest('picture'))) return false;
+    if (img.getAttribute('srcset') || img.getAttribute('sizes') ||
+        String(img.getAttribute('loading') || '').toLowerCase() === 'lazy') return false;
+    var src = String(img.getAttribute('src') || '');
+    if (!/\.(?:png|jpe?g)(?:[?#].*)?$/i.test(src)) return false;
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
+      try {
+        if (new global.URL(src, document.baseURI).origin !== global.location.origin) return false;
+      } catch (_) { return false; }
+    }
+    try {
+      if (typeof img.getAnimations === 'function' && img.getAnimations().length) return false;
+      var css = global.getComputedStyle(img);
+      if (css && css.animationName && css.animationName !== 'none') return false;
+    } catch (_) { return false; }
+    return true;
+  }
+
   function assessCompatibility(geometry) {
     var reasons = [];
     var body = document.body;
@@ -555,6 +586,9 @@
     var dynamic = body.querySelectorAll('marquee,canvas,video,audio,iframe,object,embed,svg,math,picture,img,input,select,textarea,details,[contenteditable]');
     if (dynamic.length > COMPAT_NODE_LIMIT) reasons.push('complex-content');
     S.compatibilityMedia = dynamic.length <= COMPAT_NODE_LIMIT ? Array.prototype.slice.call(dynamic) : [];
+    // Never relax the chapter-wide publisher/axis/stateful veto.
+    S.stillImageCandidate = reasons.length === 0 && S.compatibilityMedia.length > 0 &&
+      S.compatibilityMedia.every(stillImageEligible);
     S.compatibility = {cloneSafe: reasons.length === 0, reasons: reasons,
       corrections: S.compatibilityEdits.length, unresolved: unresolved || !!unsupportedAxis,
       neighborSafe: !rules.neighbor, bands: []};
@@ -571,13 +605,17 @@
     }).filter(function(r) { return r !== null; });
   }
 
+  function intersectsMedia(target) {
+    var a = Math.min(S.index, target.targetPageIndex) * S.pageW;
+    var b = (Math.max(S.index, target.targetPageIndex) + 1) * S.pageW;
+    return S.compatibility.bands.some(function(r) { return r.left < b && r.right > a; });
+  }
+
   function liveStripNeeded(target) {
     if (target.targetKind !== 'same-chapter') return false;
     var c = S.compatibility;
     if (!c.cloneSafe) return true;
-    var a = Math.min(S.index, target.targetPageIndex) * S.pageW;
-    var b = (Math.max(S.index, target.targetPageIndex) + 1) * S.pageW;
-    return c.bands.some(function(r) { return r.left < b && r.right > a; });
+    return intersectsMedia(target) && !S.stillImageCandidate;
   }
 
   function realBoundaryNeeded(target) {
@@ -1152,6 +1190,7 @@
     S.layers = null;
     S.clones = null;
     S.stageStale = true;
+    S.imageStageParityRevision = -1;
   }
 
   /**
@@ -1346,7 +1385,7 @@
     var L = S.layers;
     var p = turn.progress;
     var isNext = turn.direction === 'next';
-    var style = CFG.pageAnimation;
+    var style = turn.selectedAnimation || CFG.pageAnimation;
 
     L.flap.style.display = 'none';
     L.shadow.style.opacity = '0';
@@ -1383,8 +1422,103 @@
     }
   }
 
+  // Test the actual mounted layout once per stage/layout revision before
+  // revealing illustrated clones. No per-frame layout reads. Position each
+  // clone at the committed page while hidden, including the Curl flap.
+  function warmIllustratedStage() {
+    if (!S.stillImageCandidate || S.total > 20 || S.compatibilityMedia.length > 8 ||
+        CFG.pageAnimation === 'NONE' || typeof global.requestIdleCallback !== 'function') return;
+    var revision = S.layoutRevision;
+    global.requestIdleCallback(function () {
+      if (!S.enabled || S.turn || S.holdingChapter || S.layoutRevision !== revision ||
+          !S.stillImageCandidate || S.stage || CFG.pageAnimation === 'NONE') return;
+      if (document.body.getElementsByTagName && document.body.getElementsByTagName('*').length > 1500) return;
+      try {
+        buildStage();
+        if (CFG.ghostText) ensureFlapClone();
+      } catch (_) { destroyStage(); }
+    });
+  }
+
+  function validateIllustratedStage() {
+    if (!S.stage || !S.clones || !S.stillImageCandidate) return false;
+    if (S.imageStageParityRevision === S.layoutRevision) return true;
+    var live = S.compatibilityMedia;
+    var stage = S.stage;
+    var oldVisibility = stage.style.visibility;
+    var epsilon = 2;
+    function equalRect(a, b) {
+      return ['left','right','top','bottom'].every(function(k) {
+        return isFinite(a[k]) && isFinite(b[k]) && Math.abs(a[k] - b[k]) <= epsilon;
+      });
+    }
+    try {
+      stage.style.visibility = 'hidden';
+      stage.classList.add('lexi-on');
+      [S.layers.front, S.layers.reveal, S.layers.flap].forEach(function(layer) {
+        layer.style.transform = 'none';
+        layer.style.clipPath = 'none';
+        layer.style.webkitClipPath = 'none';
+      });
+      var clones = [S.clones.front, S.clones.reveal];
+      // Pre-validate the back-of-paper clone even if a flat effect is selected:
+      // a later style change must not use an unmeasured image.
+      if (CFG.ghostText) {
+        var flap = ensureFlapClone();
+        if (!flap) return false;
+        S.layers.flap.style.display = 'block';
+        clones.push(flap);
+      }
+      // Compare geometry with identical real layout, never a mirrored flap.
+      for (var i = 0; i < clones.length; i++) {
+        var c = clones[i];
+        if (!c) return false;
+        c.style.display = 'block';
+        placeClone(c, S.index, false);
+        var imgs = c.querySelectorAll('img');
+        if (imgs.length !== live.length ||
+            !isFinite(c.scrollWidth) || Math.abs(c.scrollWidth - document.body.scrollWidth) * condenseScale() > epsilon)
+          return false;
+        for (var j = 0; j < imgs.length; j++) {
+          var a = live[j], b = imgs[j];
+          if (!stillImageEligible(a) || !stillImageEligible(b) ||
+              (a.currentSrc || a.src) !== (b.currentSrc || b.src) ||
+              a.naturalWidth !== b.naturalWidth || a.naturalHeight !== b.naturalHeight)
+            return false;
+          var ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
+          if (!equalRect(ar, br) || ar.right <= ar.left || ar.bottom <= ar.top) return false;
+          var ac = a.closest && a.closest('td,th'), bc = b.closest && b.closest('td,th');
+          if (!!ac !== !!bc) return false;
+          if (ac) {
+            var cr = ac.getBoundingClientRect();
+            if (ar.left < cr.left - epsilon || ar.right > cr.right + epsilon ||
+                !equalRect(cr, bc.getBoundingClientRect())) return false;
+          }
+        }
+      }
+      S.imageStageParityRevision = S.layoutRevision;
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      stage.classList.remove('lexi-on');
+      stage.style.visibility = oldVisibility;
+      if (S.layers) S.layers.flap.style.display = 'none';
+    }
+  }
+
+  function recordTurnRenderer(selected, effective, reason) {
+    S.lastTurnRenderer = { selected: selected, effective: effective, reason: reason || null };
+    if (!reason || selected === 'NONE' || S.unavailableNoticeStyles[selected]) return;
+    S.unavailableNoticeStyles[selected] = true;
+    try {
+      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+      callBridge('onPageAnimationUnavailable', selected, reason, marker ? marker.getAttribute('content') : '');
+    } catch (_) {}
+  }
+
   function renderTurn(turn) {
-    if (turn.realBoundary) return; // retain outgoing paint until the real chapter is ready
+    if (turn.realBoundary || turn.holdOnly) return; // keep the real page until commit/readiness
     if (turn.liveStrip) {
       // Legacy marquee has an internal browser animation, not a CSS animation;
       // cloning/revealing it restarts the banner. Slide the real paginated
@@ -1397,7 +1531,7 @@
     if (!S.stage) return;
     S.stage.style.width = S.pageW + 'px';
     S.stage.style.height = viewportH() + 'px';
-    if (CFG.pageAnimation === 'CURL_SHADOW') renderCurl(turn);
+    if ((turn.selectedAnimation || CFG.pageAnimation) === 'CURL_SHADOW') renderCurl(turn);
     else renderFlat(turn);
   }
 
@@ -1407,6 +1541,7 @@
 
   function startTurn(direction, target, fingerYRatio) {
     if (CFG.pageAnimation === 'NONE') {
+      recordTurnRenderer('NONE', 'NONE', null);
       commitTurn({
         direction: direction,
         targetKind: target.targetKind,
@@ -1414,8 +1549,11 @@
       });
       return;
     }
+    var selected = CFG.pageAnimation;
     var liveStrip = liveStripNeeded(target);
     var realBoundary = realBoundaryNeeded(target);
+    var needsImageParity = target.targetKind === 'same-chapter' && S.stillImageCandidate && intersectsMedia(target);
+    var parityFailed = false;
     if (!liveStrip && !realBoundary) {
       try {
         if (!S.stage || S.stageStale) buildStage();
@@ -1423,7 +1561,12 @@
             !ensureNeighborClone(target.targetKind === 'prev-chapter' ? 'prev' : 'next')) {
           realBoundary = true;
         }
-        if (!S.stage) {
+        if (needsImageParity && (!S.stage || !validateIllustratedStage())) {
+          parityFailed = true;
+          // Keep a hidden safe stage so images that are still decoding may
+          // become usable on the next turn. Never display a failed stage.
+          liveStrip = true;
+        } else if (!S.stage) {
           if (target.targetKind === 'same-chapter') liveStrip = true;
           else realBoundary = true;
         }
@@ -1433,6 +1576,14 @@
         else realBoundary = true;
       }
     }
+    // SLIDE can faithfully use the real strip. No other selected effect is
+    // silently swapped for SLIDE. Until a native raster renderer is available
+    // for unsafe documents, retain the page and report an explicit instant
+    // fallback (or the existing real boundary hold).
+    var holdOnly = (liveStrip && selected !== 'SLIDE') || realBoundary;
+    var reason = realBoundary ? 'destination-needs-real-surface' :
+      (holdOnly ? (parityFailed ? 'illustrated-stage-unverified' : 'clone-unsafe') : null);
+    recordTurnRenderer(selected, holdOnly ? 'NONE' : selected, reason);
     if (liveStrip || realBoundary) hideStage();
     S.turn = {
       direction: direction,
@@ -1442,6 +1593,8 @@
       targetPageIndex: target.targetPageIndex,
       liveStrip: liveStrip,
       realBoundary: realBoundary,
+      holdOnly: holdOnly,
+      selectedAnimation: selected,
       animating: false
     };
     if (!liveStrip && !realBoundary && S.stage) S.stage.classList.add('lexi-on');
@@ -1536,7 +1689,7 @@
       S.raf = null;
     }
 
-    if (CFG.pageAnimation === 'NONE' || turn.realBoundary) {
+    if ((turn.selectedAnimation || CFG.pageAnimation) === 'NONE' || turn.realBoundary || turn.holdOnly) {
       if (commit) commitTurn(turn);
       else {
         hideStage();
@@ -1992,6 +2145,7 @@
       if (layoutChanged) { S.stageStale = true; S.neighborLayoutDirty=true; applyModeStyles(); }
       if (typeof opts.dragGain === 'number' && opts.dragGain > 0) CFG.dragGain = opts.dragGain;
       if (typeof opts.ghostText === 'boolean') {
+        if (CFG.ghostText !== opts.ghostText) S.imageStageParityRevision = -1;
         CFG.ghostText = opts.ghostText;
         if (!opts.ghostText) S.stageStale = true;
       }
@@ -2214,6 +2368,7 @@
       global.__lexiPagedMode = true;
       jumpTo(S.index, false);
       updateCompatibilityBands();
+      warmIllustratedStage();
       flushPendingLayout();
       notifyPageState();
       return API;
@@ -2287,6 +2442,8 @@
         condensePct: clamp(Math.round(CFG.condensePct == null ? 100 : CFG.condensePct), 75, 125),
         condenseScale: condenseScale(),
         style: CFG.pageAnimation,
+        lastTurnRenderer: S.lastTurnRenderer,
+        stillImageCandidate: S.stillImageCandidate,
         speedMs: CFG.speedMs,
         turning: !!(S.turn && S.turn.animating),
         progress: S.turn ? S.turn.progress : 0,

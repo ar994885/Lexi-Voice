@@ -16,6 +16,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -249,6 +250,7 @@ private class PagedJsBridge(
     private val onCenterTappedCallback: () -> Unit,
     private val onPagedSurfaceTappedCallback: () -> Unit,
     private val onPageTurnCommittedCallback: () -> Unit,
+    private val onPageAnimationUnavailableCallback: (String, String, Long) -> Unit,
     private val onExternalLinkClickedCallback: (String) -> Unit,
     private val onInternalLinkClickedCallback: (String) -> Unit,
     private val onFootnoteLinkClickedCallback: (String) -> Unit,
@@ -367,6 +369,15 @@ private class PagedJsBridge(
     @JavascriptInterface
     fun onPageTurnCommitted() {
         if(isAliveProvider())onPageTurnCommittedCallback()
+    }
+
+    @JavascriptInterface
+    fun onPageAnimationUnavailable(style: String, reason: String, documentToken: String) {
+        if (!isAliveProvider()) return
+        val token = documentToken.toLongOrNull() ?: return
+        if (style !in setOf("CURL_SHADOW", "SLIDE", "COVER", "SHIFT", "FADE")) return
+        if (reason !in setOf("destination-needs-real-surface", "illustrated-stage-unverified", "clone-unsafe")) return
+        onPageAnimationUnavailableCallback(style, reason, token)
     }
 
     @JavascriptInterface
@@ -957,6 +968,22 @@ fun PagedReader(
                                             if (isDisplayed(this@apply)) {
                                                 latestPageTurnHaptic()
                                                 latestPageTurnSound()
+                                            }
+                                        }
+                                    },
+                                    onPageAnimationUnavailableCallback = { style, reason, token ->
+                                        post {
+                                            if (isDisplayed(this@apply) && chapterLoadToken == token) {
+                                                val label = when (style) {
+                                                    "CURL_SHADOW" -> "Paper Curl"
+                                                    "SLIDE" -> "Slide"
+                                                    "COVER" -> "Cover"
+                                                    "SHIFT" -> "Shift"
+                                                    "FADE" -> "Fade"
+                                                    else -> return@post
+                                                }
+                                                Log.d("LexiPageTurn", "selected=$style effective=NONE reason=$reason token=$token")
+                                                Toast.makeText(ctx, "$label unavailable on this page; using Instant.", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     },

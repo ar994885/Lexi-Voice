@@ -141,6 +141,51 @@ window.addEventListener('load',()=>setTimeout(()=>{
     console.log('OK illustrated publisher table',width,JSON.stringify(cardResult));
   }
 
+  // Check actual illustrated page geometry and the selected renderer, not
+  // just the stage's presence or reported settings. Local PNG is deliberately
+  // a tiny non-animated image; real book assets are private and unchanged.
+  const stillFile=path.join(tmp,'still.png');
+  fs.writeFileSync(stillFile,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK5sAAAAASUVORK5CYII=','base64'));
+  const stillMarkup=cardMarkup.replace(mascot,'still.png');
+  const animatedFile=path.join(tmp,'illustrated-turn.html');
+  const animatedTest=`
+window.addEventListener('load',()=>setTimeout(()=>{
+  const api=window.LexiPaged;
+  api.configure({marginPx:20,condensePct:100,wideSpread:false,pageAnimation:'CURL_SHADOW',speedMs:300});
+  api.recalc(0);
+  function attempt(retried){
+    api.flip(1);
+    const state=api.getState(), stage=document.getElementById('lexi-turn-stage');
+    const front=stage&&stage.querySelector('[data-lexi-layer="front"]');
+    const flap=stage&&stage.querySelector('[data-lexi-layer="flap"]');
+    const curl=!!(stage&&stage.classList.contains('lexi-on')&&front&&flap&&
+      front.style.clipPath.includes('polygon')&&flap.style.display==='block');
+    if (!curl&&!retried) {
+      // A cold, unverified copy may be deferred; allow the hidden stage a
+      // chance to decode before explicitly retrying. Never accept the
+      // fallback itself as a successful Curl rendering.
+      api.goToPage(0,false);
+      setTimeout(()=>attempt(true),300);
+      return;
+    }
+    const result={state,curl,ok:curl&&state.lastTurnRenderer&&
+      state.lastTurnRenderer.selected==='CURL_SHADOW'&&state.lastTurnRenderer.effective==='CURL_SHADOW'};
+    const out=document.createElement('pre');out.id='lexi-illustrated-turn-result';
+    out.textContent=JSON.stringify(result);document.documentElement.appendChild(out);
+  }
+  setTimeout(()=>attempt(false),400);
+},200));`;
+  fs.writeFileSync(animatedFile,'<!doctype html><html><head><meta charset="utf-8"><style>'+cardCss+'</style></head><body>'+stillMarkup+prose+'<script>'+engine+'</script><script>'+animatedTest+'</script></body></html>');
+  const animatedOptions=['--headless','--disable-gpu','--disable-background-networking','--disable-dev-shm-usage','--window-size=390,800','--virtual-time-budget=4000','--dump-dom','--user-data-dir='+path.join(tmp,'profile-illustrated-turn')];
+  if(process.env.CHROME_TEST_NO_SANDBOX==='1')animatedOptions.push('--no-sandbox');
+  const animatedRun=spawnSync(binary,[...animatedOptions,'file://'+animatedFile],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});
+  assert.equal(animatedRun.status,0,animatedRun.error?.message||animatedRun.stderr?.slice(-500));
+  const animatedMatch=animatedRun.stdout.match(/<pre id="lexi-illustrated-turn-result">([^<]+)<\/pre>/);
+  assert.ok(animatedMatch,'Missing illustrated turn browser result');
+  const animatedResult=JSON.parse(animatedMatch[1].replaceAll('&quot;','"').replaceAll('&amp;','&'));
+  assert.ok(animatedResult.ok,JSON.stringify(animatedResult));
+  console.log('OK illustrated Curl rendering',JSON.stringify(animatedResult));
+
   // Real CSSOM mapping: including nested rules, explicit inline style and restoration.
   const fontScript=fs.readFileSync(path.join(root,'app/src/main/assets/reader-publisher-fonts.js'),'utf8');
   const fontFile=path.join(tmp,'publisher-fonts.html');

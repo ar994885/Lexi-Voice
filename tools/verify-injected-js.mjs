@@ -183,13 +183,17 @@ function checkPagedTurnLifecycle(engine) {
     const created = [];
     function enhance(el) {
       const props = {}, priorities = {};
+      const classes = new Set();
+      el.classList = {add:n=>classes.add(n), remove:n=>classes.delete(n), contains:n=>classes.has(n)};
       el.style = {
         setProperty(n,v,priority='') { props[n]=v; priorities[n]=priority; },
         getPropertyValue(n) { return props[n] || ''; },
         getPropertyPriority(n) { return priorities[n] || ''; },
         removeProperty(n) { delete props[n]; delete priorities[n]; }
       };
-      el.appendChild = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child); };
+      el.appendChild = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child);
+        if (el.fixtureImages && child.tagName==='IMG') el.fixtureImages.push(child);
+      };
       el.insertBefore = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child); };
       el.removeChild = child => { child.parentNode = null; if (child && child.id) byId.delete(child.id); };
       el.contains = child => child.live === true;
@@ -197,7 +201,14 @@ function checkPagedTurnLifecycle(engine) {
     }
     doc.getElementById = id => byId.get(id) || null;
     const create = doc.createElement;
-    doc.createElement = tag => { const el = enhance(create()); el.tagName = tag.toUpperCase(); created.push(el); return el; };
+    doc.createElement = tag => {
+      const el = enhance(create()); el.tagName = tag.toUpperCase();
+      if (el.tagName==='BODY') {
+        el.fixtureImages=[]; el.scrollWidth=doc.body.scrollWidth;
+        el.querySelectorAll=selector=>selector==='img'?el.fixtureImages:[];
+      }
+      created.push(el); return el;
+    };
     enhance(doc.body);
     doc.body.className = initialBody.className || '';
     for(const [prop,value,priority] of initialBody.inline || []) doc.body.style.setProperty(prop,value,priority);
@@ -222,7 +233,7 @@ function checkPagedTurnLifecycle(engine) {
     const positions = [];
     let manualEvents = 0;
     let committedTurns = 0;
-    const boundaryTurns = [], boundarySequences = [];
+    const boundaryTurns = [], boundarySequences = [], unavailable = [];
     const liveLinks = [], liveMedia = [], wideBlocks = [];
     let mediaQueries = 0;
     const liveSentences = [];
@@ -266,12 +277,13 @@ function checkPagedTurnLifecycle(engine) {
       onPageBoundaryReached(direction) { boundaryTurns.push(direction); },
       onChapterBoundaryRequested(direction,sequence) { boundaryTurns.push(direction); boundarySequences.push(sequence); },
       onUserPageNavigation() { manualEvents++; },
-      onPageTurnCommitted() { committedTurns++; }
+      onPageTurnCommitted() { committedTurns++; },
+      onPageAnimationUnavailable(style,reason,token) { unavailable.push({style,reason,token}); }
     };
     vm.runInContext(engine,vm.createContext(sandbox));
     // Let the engine's initial deferred measure finish.
     while (timers.length) timers.shift()();
-    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns, boundarySequences,
+    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns, boundarySequences, unavailable,
       addLink(text) {
         const attrs = new Map([['href','chapter.xhtml']]);
         const link = {textContent:text, getAttribute:k=>attrs.get(k) ?? null,
@@ -285,6 +297,21 @@ function checkPagedTurnLifecycle(engine) {
           const x=page*400 - sandbox.LexiPaged.getState().page*400 + 20;
           return {left:x,right:x+200,top:100,bottom:140};
         }});
+      },
+      addStillImage({src='img/profile.png', loaded=true, differentClone=false, page=0}={}) {
+        function createImage(cloned=false) {
+          const el=enhance(create());
+          el.tagName='IMG';el.live=!cloned;el.complete=loaded;el.naturalWidth=72;el.naturalHeight=109;
+          el.src=el.currentSrc=src;el.getAttribute=k=>k==='src'?src:null;
+          el.getAnimations=()=>[];
+          el.getBoundingClientRect=()=>{
+            const x=(page-sandbox.LexiPaged.getState().page)*400+20+(cloned&&differentClone?15:0);
+            return {left:x,right:x+100,top:100,bottom:210};
+          };
+          el.cloneNode=()=>createImage(true);
+          return el;
+        }
+        const img=createImage();liveMedia.push(img);doc.body.childNodes.push(img);
       },
       addWideBlock(repairable = true) {
         const el=enhance(create());
@@ -474,22 +501,59 @@ function checkPagedTurnLifecycle(engine) {
     f.api.recalc(0);
     const queries = f.mediaQueries;
     f.api.configure({pageAnimation:'CURL_SHADOW',speedMs:300});
+    f.api.flip(1); f.finish();
+    if (!f.doc.getElementById('lexi-turn-stage') && f.api.getState().page===1 &&
+        f.committedTurns===1 && f.api.getState().lastTurnRenderer?.effective==='NONE' &&
+        f.unavailable.length===1 && f.unavailable[0].style==='CURL_SHADOW' &&
+        f.unavailable[0].token==='123')
+      pass('unsafe native marquee never silently substitutes Slide for selected Curl');
+    else fail('unsafe marquee fallback is still misleading');
+    f.api.flip(-1); f.finish();
+    if (f.unavailable.length===1 && f.api.getState().page===0 && f.committedTurns===2)
+      pass('unavailable animation notice is once per chapter/style; reverse commits once');
+    else fail('unavailable animation notice spam or wrong commit');
+    f.api.configure({pageAnimation:'SLIDE'});
     f.api.flip(1);
-    const intermediate = f.doc.body.style.getPropertyValue('transform');
-    if (!f.doc.getElementById('lexi-turn-stage') && intermediate.startsWith('translate3d(-') && intermediate!=='translate3d(-400px, 0, 0)')
-      pass('adjacent native marquee turn moves live strip instead of restarting cloned banner');
-    else fail('native marquee still cloned or not translated');
+    const intermediate=f.doc.body.style.getPropertyValue('transform');
+    if(!f.doc.getElementById('lexi-turn-stage') && intermediate!=='translate3d(-400px, 0, 0)' &&
+        f.api.getState().lastTurnRenderer?.effective==='SLIDE') pass('explicit Slide uses live strip without cloning marquee');
+    else fail('selected Slide did not use live strip');
     f.finish();
-    if (f.mediaQueries === queries && f.api.getState().page===1 && f.committedTurns===1 && f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
-      pass('live-strip marquee turn commits exact page once');
-    else fail('live marquee turn failed to commit');
+    if (f.mediaQueries === queries && f.api.getState().page===1 && f.committedTurns===3 &&
+        f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
+      pass('live-strip Slide commits exact page once without a new scan');
+    else fail('live-strip Slide commit or scan regression');
     f.pointer('pointerdown',300,400,0);
     f.pointer('pointermove',280,400,200);
     f.pointer('pointercancel',280,400,10);
-    if (f.api.getState().page===1 && f.committedTurns===1 && f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
+    if(f.api.getState().page===1&&f.committedTurns===3&&
+       f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
       pass('cancelled live-strip drag restores exact page without commit');
     else fail('cancelled live marquee drag lost position');
   }
+  {
+    for(const selected of ['CURL_SHADOW','SLIDE','COVER','SHIFT','FADE']) {
+      const f=fixture();f.addStillImage();f.api.recalc(0);f.api.configure({pageAnimation:selected});
+      f.api.flip(1);
+      if(f.api.getState().stillImageCandidate&&f.api.getState().lastTurnRenderer?.effective===selected&&
+         f.doc.getElementById('lexi-turn-stage')?.classList.contains('lexi-on')&&f.unavailable.length===0)
+        pass('decoded image with matching clone geometry honors '+selected);
+      else fail('matching illustrated stage failed '+selected);
+      f.finish();
+      if(f.api.getState().page!==1||f.committedTurns!==1)fail('illustrated turn commit '+selected);
+      f.api.flip(-1);f.finish();
+      if(f.api.getState().page!==0||f.committedTurns!==2)fail('illustrated reverse commit '+selected);
+    }
+    for(const options of [{differentClone:true},{loaded:false},{src:'img/animated.gif'}]) {
+      const f=fixture();f.addStillImage(options);f.api.recalc(0);f.api.configure({pageAnimation:'CURL_SHADOW'});
+      f.api.flip(1);f.finish();
+      if(f.api.getState().lastTurnRenderer?.effective==='NONE'&&f.unavailable.length===1&&
+         !f.doc.getElementById('lexi-turn-stage')?.classList.contains('lexi-on')&&f.api.getState().page===1&&f.committedTurns===1)
+        pass('unverified or unsuitable image holds real page with an explicit fallback');
+      else fail('unverified illustration was animated or committed incorrectly');
+    }
+  }
+
   {
     const f=fixture();
     f.api.configure({pageAnimation:'CURL_SHADOW'});
