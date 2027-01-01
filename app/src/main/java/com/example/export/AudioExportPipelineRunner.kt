@@ -75,6 +75,11 @@ class AudioExportPipelineRunner(
         val config = rawConfig.normalizedForRun(rawConfig.runId)
         val runId = config.runId
         val retryCtx = config.retryContext
+        // Also cover service/observer entry points carrying a delayed, stale plan.
+        retryCtx?.let {
+            ExportRetryPlanner.staleContextReason(it, runStore.ledgers.value)
+                ?.let { reason -> throw StaleRetryPlanException(reason) }
+        }
 
         val deduplicatedTargets = ExportRunSummaryReducer.deduplicateAndValidateSelection(config.chapters)
         val fullSelection = if (retryCtx != null && retryCtx.fullSelectedChapters.isNotEmpty()) {
@@ -289,13 +294,16 @@ class AudioExportPipelineRunner(
             }
             // A retry may have been prepared before startup recovered a completed chapter.
             // Do not regenerate it using a stale retry plan.
-            val parentAfterRecovery = retryCtx?.parentRunId?.let(runStore::findByRunId)
-            if (parentAfterRecovery != null && parentAfterRecovery.succeededChapters.any { it.chapterIndex in targetIndexSet }) {
-                val reason = "Previous export recovery changed the retry selection. Open Recent exports and retry the updated failed chapters."
-                failRemainingTargets(deduplicatedTargets.take(1), FailureStage.SYNC_MAP_COMMIT,
-                    FailureCode.SYNC_MAP_COMMIT_FAILED, reason)
-                updateLedgerAndEmit(0, -1, "Refresh retry selection", 0, isActive = false)
-                return ledger
+            val staleReason = retryCtx?.let {
+                ExportRetryPlanner.staleContextReason(it, runStore.ledgers.value, excludedRunId = runId)
+            }
+            if (staleReason != null) {
+                // No new chapter write has started. Discard only this unexecuted
+                // attempt's placeholder ledger, not the recovered parent or audio.
+                // Persisting it as a new failure would supersede the now-authoritative
+                // recovered ledger and allow the same stale chapters to be retried.
+                runStore.removeByRunId(runId)
+                throw StaleRetryPlanException(staleReason)
             }
 
             // 4. Resolve cover art strictly without silent fallback

@@ -269,6 +269,7 @@ function checkPagedTurnLifecycle(engine) {
       minWidth:node.compatMinWidth || '0px', writingMode:node.writingMode || 'horizontal-tb', direction:node.direction || 'ltr'});
     doc.body.querySelectorAll = selectSentences;
     doc.querySelectorAll = selectSentences;
+    const benchmarkResults = [];
     doc.head.querySelector = selector => selector === 'meta[name="lexi-chapter-load"]'
       ? {getAttribute: () => '123'} : null;
     sandbox.LexiBridge = {
@@ -278,12 +279,13 @@ function checkPagedTurnLifecycle(engine) {
       onChapterBoundaryRequested(direction,sequence) { boundaryTurns.push(direction); boundarySequences.push(sequence); },
       onUserPageNavigation() { manualEvents++; },
       onPageTurnCommitted() { committedTurns++; },
+      onBenchmarkTurnResult(payload) { benchmarkResults.push(JSON.parse(payload)); },
       onPageAnimationUnavailable(style,reason,token) { unavailable.push({style,reason,token}); }
     };
     vm.runInContext(engine,vm.createContext(sandbox));
     // Let the engine's initial deferred measure finish.
     while (timers.length) timers.shift()();
-    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns, boundarySequences, unavailable,
+    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns, boundarySequences, unavailable, benchmarkResults,
       addLink(text) {
         const attrs = new Map([['href','chapter.xhtml']]);
         const link = {textContent:text, getAttribute:k=>attrs.get(k) ?? null,
@@ -357,6 +359,46 @@ function checkPagedTurnLifecycle(engine) {
         const delayed=timers.splice(0);for (const fn of delayed) fn();
       }
     }};
+  }
+
+  // Exercise the real production flip and commit path through the benchmark
+  // entry point. Do not treat accept as completion or a fallback as a match.
+  {
+    const f = fixture();
+    for (const style of ['NONE', 'CURL_SHADOW', 'COVER', 'FADE', 'SHIFT', 'SLIDE']) {
+      f.api.configure({pageAnimation:style, speedMs:300});
+      let st=f.api.getState(), count=f.benchmarkResults.length;
+      if(f.api.benchmarkFlip('stale',1,style,'999',st.layoutRevision)!=='STALE_DOCUMENT'||
+         f.api.benchmarkFlip('bad-rev',1,style,'123',st.layoutRevision+1)!=='STALE_DOCUMENT'||
+         f.api.benchmarkFlip('edge',-1,style,'123',st.layoutRevision)!=='NO_INTERIOR_PAGE')
+        fail('benchmark token/revision/boundary fences '+style);
+      else pass('benchmark token/revision/boundary fences '+style);
+      let accept=f.api.benchmarkFlip(style+'-forward',1,style,'123',st.layoutRevision);
+      if(accept!=='ACCEPTED') fail('benchmark dispatch '+style);
+      if(style!=='NONE'&&f.benchmarkResults.length!==count)fail('benchmark early animated completion '+style);
+      f.finish();
+      let result=f.benchmarkResults.at(-1);
+      if(f.benchmarkResults.length===count+1&&result?.committed&&result.id===style+'-forward'&&
+         result.page===1&&result.from===0&&result.token==='123'&&result.renderer.effective===style&&
+         result.renderer.backend===(style==='NONE'?'JS_INSTANT':'JS_PAGE_CLONES'))
+        pass('benchmark actual forward commit/style/backend '+style);
+      else fail('benchmark forward result '+style);
+      st=f.api.getState();
+      f.api.benchmarkFlip(style+'-back',-1,style,'123',st.layoutRevision);f.finish();
+      result=f.benchmarkResults.at(-1);
+      if(result?.committed&&result.id===style+'-back'&&result.page===0&&result.from===1)
+        pass('benchmark actual backward commit '+style);
+      else fail('benchmark reverse result '+style);
+    }
+  }
+  {
+    const f=fixture(); f.addMarquee(1); f.api.recalc(0);f.api.configure({pageAnimation:'CURL_SHADOW'});
+    f.api.benchmarkFlip('fallback',1,'CURL_SHADOW','123',f.api.getState().layoutRevision); f.finish();
+    const result=f.benchmarkResults.at(-1);
+    if(result?.committed&&result.renderer.selected==='CURL_SHADOW'&&result.renderer.effective==='NONE'&&
+       result.renderer.backend==='JS_INSTANT'&&result.renderer.reason)
+      pass('benchmark reports real moved page but explicit unsupported Curl fallback');
+    else fail('benchmark hides fallback');
   }
 
   {
@@ -1429,7 +1471,7 @@ function checkReaderViewportResume() {
       navigate.includes('initialPageOnLoad = if (jumpToEnd) -1 else 0'))
     pass('saved ratio only seeds reopen, not ordinary chapter navigation');
   else fail('saved ratio only seeds reopen, not ordinary chapter navigation');
-  if (screen.includes('if (!viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId)') &&
+  if (screen.includes('if (benchmarkRun == null && !viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId)') &&
       !screen.includes('LaunchedEffect(uiState.currentChapterIndex) {\n        if (readerSettings.readingMode == ReaderMode.PAGED)'))
     pass('no placeholder page saved before actual presentation');
   else fail('no placeholder page saved before actual presentation');

@@ -73,6 +73,7 @@ class FloatingOverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_HIDE -> {
+                FloatingOverlayController.onSystemOverlayDismissedByUser()
                 removeSystemOverlay()
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -531,6 +532,7 @@ class FloatingOverlayService : Service() {
         removeSystemOverlay()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         serviceScope.cancel()
+        FloatingOverlayController.onSystemOverlayServiceDestroyed()
         super.onDestroy()
     }
 

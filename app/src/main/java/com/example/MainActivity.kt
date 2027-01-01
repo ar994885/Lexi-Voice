@@ -507,6 +507,9 @@ private fun LexiVoiceAppRoot(
                     // (Phase 15.5). refreshOverlayPermission takes a Context.
                     FloatingOverlayController.refreshOverlayPermission(context)
                 }
+                // Settings may pause this Activity without stopping it (e.g. multi-window).
+                // Reconcile again on resume; the controller is idempotent.
+                Lifecycle.Event.ON_RESUME -> FloatingOverlayController.refreshOverlayPermission(context)
                 Lifecycle.Event.ON_STOP -> if (counted) {
                     counted = false
                     app.activityStopped()

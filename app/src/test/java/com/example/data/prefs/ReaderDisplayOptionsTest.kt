@@ -17,6 +17,186 @@ class ReaderDisplayOptionsTest {
         assertEquals(16,invalid.fontSize)
         assertEquals(4,invalid.margin)
     }
+    @Test fun footerSlotsRoundTripLegacyFallbackAndCorruptIsolation() {
+        val legacy = ReaderFooterSettings.decode("""{"enabled":true,"title":true,"chapterPages":true,"fontSize":12,"margin":18}""")
+        assertEquals(ReaderFooterSlot.LEFT, legacy.titleSlot)
+        assertEquals(ReaderFooterSlot.LEFT, legacy.chapterPagesSlot)
+        assertEquals(ReaderFooterSlot.LEFT, legacy.bookPagesSlot)
+        assertEquals(ReaderFooterSlot.LEFT, legacy.bookProgressSlot)
+        assertEquals(ReaderFooterSlot.LEFT, legacy.batterySlot)
+        assertEquals(ReaderFooterSlot.LEFT, legacy.clockSlot)
+
+        val custom = ReaderFooterSettings(
+            enabled = true,
+            title = true,
+            chapterPages = true,
+            bookProgress = true,
+            bookPages = true,
+            battery = true,
+            clock = true,
+            titleSlot = ReaderFooterSlot.CENTER,
+            chapterPagesSlot = ReaderFooterSlot.RIGHT,
+            bookPagesSlot = ReaderFooterSlot.LEFT,
+            bookProgressSlot = ReaderFooterSlot.RIGHT,
+            batterySlot = ReaderFooterSlot.LEFT,
+            clockSlot = ReaderFooterSlot.CENTER
+        )
+        assertEquals(custom, ReaderFooterSettings.decode(custom.encode()))
+
+        // One corrupt slot falls back to LEFT without resetting valid sibling slots.
+        val partialCorrupt = ReaderFooterSettings.decode(
+            """{"titleSlot":"CENTER","chapterPagesSlot":"DIAGONAL","bookProgressSlot":"RIGHT","clockSlot":123}"""
+        )
+        assertEquals(ReaderFooterSlot.CENTER, partialCorrupt.titleSlot)
+        assertEquals(ReaderFooterSlot.LEFT, partialCorrupt.chapterPagesSlot)
+        assertEquals(ReaderFooterSlot.RIGHT, partialCorrupt.bookProgressSlot)
+        assertEquals(ReaderFooterSlot.LEFT, partialCorrupt.clockSlot)
+
+        // Disabling an item retains its placement for later re-enabling.
+        val disabledRetained = custom.copy(title = false)
+        assertEquals(ReaderFooterSlot.CENTER, ReaderFooterSettings.decode(disabledRetained.encode()).titleSlot)
+
+        // Reset defaults every placement back to LEFT.
+        val reset = ReaderFooterSettings()
+        assertEquals(ReaderFooterSlot.LEFT, reset.titleSlot)
+        assertEquals(ReaderFooterSlot.LEFT, reset.clockSlot)
+    }
+    @Test fun resolveFooterSlotsSharesTitleSlotAndPreservesApproxSemantics() {
+        val off = resolveReaderFooterSlots(
+            settings = ReaderFooterSettings(enabled = false, title = true, battery = true),
+            title = "Chapter 1",
+            chapterIndex = 0,
+            chapterCount = 10,
+            chapterRatio = 0.5f,
+            currentPage = 1,
+            totalPages = 5,
+            pagesKnown = true,
+            batteryText = "80%"
+        )
+        assertTrue(off.isEmpty)
+
+        // Compatibility label shares titleSlot even when title toggle is off.
+        val compatOnly = resolveReaderFooterSlots(
+            settings = ReaderFooterSettings(
+                title = false,
+                chapterPages = true,
+                bookPages = true,
+                bookProgress = true,
+                battery = true,
+                clock = true,
+                titleSlot = ReaderFooterSlot.RIGHT,
+                chapterPagesSlot = ReaderFooterSlot.CENTER,
+                bookPagesSlot = ReaderFooterSlot.CENTER,
+                bookProgressSlot = ReaderFooterSlot.LEFT,
+                batterySlot = ReaderFooterSlot.LEFT,
+                clockSlot = ReaderFooterSlot.RIGHT
+            ),
+            title = "Hidden Title",
+            chapterIndex = 2,
+            chapterCount = 10,
+            chapterRatio = 0.5f,
+            currentPage = 1,
+            totalPages = 4,
+            pagesKnown = true,
+            approximatePages = true,
+            compatibilityLabel = "Vertical",
+            batteryText = "75%",
+            clockText = "09:15"
+        )
+        assertEquals("25% · 75%", compatOnly.left)
+        assertEquals("~2/4 · ~10/40", compatOnly.center)
+        assertEquals("Vertical · 09:15", compatOnly.right)
+
+        // Unknown pages omit page counters cleanly with no dangling separators.
+        val unknown = resolveReaderFooterSlots(
+            settings = ReaderFooterSettings(title = true, chapterPages = true, bookPages = true),
+            title = "Chapter 1",
+            chapterIndex = 0,
+            chapterCount = 10,
+            chapterRatio = 0f,
+            currentPage = 0,
+            totalPages = 0,
+            pagesKnown = false
+        )
+        assertEquals("Chapter 1", unknown.left)
+        assertEquals("", unknown.center)
+        assertEquals("", unknown.right)
+    }
+    @Test fun allocateFooterSlotsKeepsTrueCenterAndNeverOverlaps() {
+        val wide = com.example.ui.components.allocateFooterSlots(
+            totalWidth = 600, gap = 8,
+            leftNatural = 40, centerNatural = 80, rightNatural = 120,
+            hasLeft = true, hasCenter = true, hasRight = true
+        )
+        assertEquals(260, wide.centerX)
+        assertTrue(wide.leftMax + 8 <= wide.centerX)
+        assertTrue(wide.centerX + wide.centerMax + 8 <= 600 - wide.rightMax)
+
+        val narrow = com.example.ui.components.allocateFooterSlots(
+            totalWidth = 180, gap = 8,
+            leftNatural = 140, centerNatural = 120, rightNatural = 110,
+            hasLeft = true, hasCenter = true, hasRight = true
+        )
+        assertTrue(narrow.leftMax + 8 <= narrow.centerX)
+        assertTrue(narrow.centerX + narrow.centerMax + 8 <= 180 - narrow.rightMax)
+
+        val rightOnly = com.example.ui.components.allocateFooterSlots(
+            totalWidth = 300, gap = 8,
+            leftNatural = 0, centerNatural = 0, rightNatural = 70,
+            hasLeft = false, hasCenter = false, hasRight = true
+        )
+        assertEquals(0, rightOnly.leftMax)
+        assertEquals(0, rightOnly.centerMax)
+        assertEquals(300, rightOnly.rightMax)
+    }
+    @Test fun everyStatusItemResolvesToExactlyOneChosenPhysicalSlot() {
+        val onlyItem = listOf<(ReaderFooterSlot) -> ReaderFooterSettings>(
+            { slot -> ReaderFooterSettings(titleSlot = slot) },
+            { slot -> ReaderFooterSettings(title = false, chapterPages = true, chapterPagesSlot = slot) },
+            { slot -> ReaderFooterSettings(title = false, bookPages = true, bookPagesSlot = slot) },
+            { slot -> ReaderFooterSettings(title = false, bookProgress = true, bookProgressSlot = slot) },
+            { slot -> ReaderFooterSettings(title = false, battery = true, batterySlot = slot) },
+            { slot -> ReaderFooterSettings(title = false, clock = true, clockSlot = slot) }
+        )
+        val expected = listOf("Chapter", "1/5", "~1/50", "0%", "75%", "12:00")
+        onlyItem.forEachIndexed { index, settingsForSlot ->
+            ReaderFooterSlot.entries.forEach { slot ->
+                val settings = settingsForSlot(slot)
+                assertEquals(settings, ReaderFooterSettings.decode(settings.encode()))
+                val slots = resolveReaderFooterSlots(
+                    settings, "Chapter", 0, 10, 0f, 0, 5, true,
+                    batteryText = "75%", clockText = "12:00"
+                )
+                val actual = listOf(slots.left, slots.center, slots.right)
+                assertEquals(1, actual.count(String::isNotBlank))
+                assertEquals(expected[index], actual[slot.ordinal])
+            }
+        }
+    }
+
+    @Test fun allocationRemainsBoundedForAllOccupancyPatternsAtTinyWidths() {
+        for (width in listOf(0, 1, 2, 3, 4, 7, 8, 16, 35, 180, 390, 1080)) {
+            for (mask in 1..7) {
+                for (left in listOf(5, 70, 1500)) for (center in listOf(2, 95, 1900)) for (right in listOf(7, 120, 2000)) {
+                    val l = mask and 1 != 0
+                    val c = mask and 2 != 0
+                    val r = mask and 4 != 0
+                    val a = com.example.ui.components.allocateFooterSlots(width, 8, left, center, right, l, c, r)
+                    val lw = minOf(left, a.leftMax)
+                    val cw = minOf(center, a.centerMax)
+                    val rw = minOf(right, a.rightMax)
+                    assertTrue(a.leftMax in 0..width)
+                    assertTrue(a.centerMax in 0..width)
+                    assertTrue(a.rightMax in 0..width)
+                    assertTrue(a.centerX in 0..width)
+                    if (l && c) assertTrue("width $width mask $mask $a", lw <= a.centerX)
+                    if (c && r) assertTrue("width $width mask $mask $a", a.centerX + cw <= width - rw)
+                    if (l && r && !c) assertTrue("width $width mask $mask $a", lw <= width - rw)
+                    if (c && !l && !r) assertEquals((width - cw) / 2, a.centerX)
+                }
+            }
+        }
+    }
     @Test fun typographyRoundTrips() {
         val type=ReaderTypographySettings(.03f,.09f,2f,700,true,true,true,true,false,true, overrideTextSize=true, overrideParagraphSpacing=true)
         assertEquals(type,ReaderTypographySettings.decode(type.encode()))

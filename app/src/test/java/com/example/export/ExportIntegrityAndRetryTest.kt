@@ -1055,7 +1055,7 @@ class ExportIntegrityAndRetryTest {
 
         val completedLedger = ExportRunSummaryReducer.reduce(
             ExportRunLedger(
-                runId = retryConfig.runId,
+                runId = "run_retry_success",
                 rootRunId = ledger.rootRunId,
                 parentRunId = ledger.runId,
                 retryAttemptNumber = 1,
@@ -1078,6 +1078,32 @@ class ExportIntegrityAndRetryTest {
         assertEquals("Export complete: 30/30", completedLedger.headline)
         assertEquals(30, completedLedger.counts.succeeded)
         assertEquals(0, completedLedger.counts.failed)
+
+        // A completed descendant must neutralize buttons and previously captured plans
+        // for the old row, without changing its historical 23/30 accounting.
+        val storePath = File(tempDir, "retry-lineage")
+        ExportRunStore(storePath).apply {
+            upsertLedger(ledger)
+            upsertLedger(completedLedger)
+        }
+        val history = ExportRunStore(storePath).ledgers.value
+        assertEquals(2, history.size)
+        assertEquals(23, history.single { it.runId == ledger.runId }.counts.succeeded)
+        assertTrue(ExportRetryPlanner.availableActions(ledger, history).isEmpty())
+        assertTrue(ExportRetryPlanner.availableActions(completedLedger, history).isEmpty())
+        assertNotNull(ExportRetryPlanner.staleContextReason(retryCtx, history))
+        assertNull(ExportRetryPlanner.staleContextReason(retryCtx, listOf(ledger)))
+        val otherDestination = completedLedger.copy(outputTreeUri = "content://tree/different")
+        val independent = completedLedger.copy(rootRunId = "independent")
+        assertFalse(ExportRetryPlanner.isSuperseded(ledger, listOf(ledger, otherDestination, independent)))
+        val recoveredParent = ledger.copy(chapterResults = ledger.chapterResults.map {
+            if (it.chapterIndex == failedIndices.first()) it.copy(status = ChapterExportStatus.SUCCEEDED)
+            else it
+        })
+        assertNotNull(ExportRetryPlanner.staleContextReason(retryCtx, listOf(recoveredParent)))
+        // The new run is excluded during its own second guard, after SAF recovery.
+        assertNull(ExportRetryPlanner.staleContextReason(retryCtx, listOf(ledger, completedLedger),
+            excludedRunId = completedLedger.runId))
 
         // 4. Test partial retry: 5 of the 7 succeed, 2 remain failed -> yields 28/30
         val partialRetriedResults = ArrayList(retryCtx.priorResultsByIndex.values)
@@ -1103,6 +1129,8 @@ class ExportIntegrityAndRetryTest {
             ExportRunLedger(
                 runId = "run_retry_partial",
                 rootRunId = ledger.rootRunId,
+                parentRunId = ledger.runId,
+                retryAttemptNumber = 1,
                 createdAtMs = System.currentTimeMillis(),
                 updatedAtMs = System.currentTimeMillis(),
                 sourceTitle = "Epic Tale",
@@ -1124,6 +1152,13 @@ class ExportIntegrityAndRetryTest {
         val nextRetry = ExportRetryPlanner.buildConfigForMode(partialLedger, RetryTargetMode.FAILED_ONLY)
         assertNotNull(nextRetry)
         assertEquals(listOf(28, 29), nextRetry!!.chapters.map { it.index })
+        val partialHistory = listOf(partialLedger, ledger)
+        assertTrue(ExportRetryPlanner.availableActions(ledger, partialHistory).isEmpty())
+        assertEquals(2, ExportRetryPlanner.availableActions(partialLedger, partialHistory).first().targetChapterCount)
+        assertNull(ExportRetryPlanner.staleContextReason(nextRetry.retryContext!!, partialHistory))
+        assertNotNull(ExportRetryPlanner.staleContextReason(retryCtx, partialHistory))
+        assertEquals("Original success records remain exactly unchanged", ledger.succeededChapters,
+            completedLedger.succeededChapters.filter { it.chapterIndex in succeededIndices })
     }
 
     /**

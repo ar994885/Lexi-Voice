@@ -321,6 +321,8 @@ private fun ExportChaptersScreen(
     val ownedTerminalLedger = if (hasActiveTerminalRun) exportProgress.runLedger else null
     val persistedLedgers by remember(app) { ExportRunStore.getInstance(app).ledgers }
         .collectAsStateWithLifecycle()
+    val ownedRetryMode = persistedLedgers.firstOrNull { it.runId == ownedTerminalLedger?.runId }
+        ?.let { ExportRetryPlanner.availableActions(it, persistedLedgers).firstOrNull()?.mode }
     val persistedRecoverableLedger = remember(
         persistedLedgers,
         draft.sourceKey,
@@ -338,7 +340,7 @@ private fun ExportChaptersScreen(
                     it.sourceKey == draft.sourceKey &&
                     it.matchesRecoveryDestination(draft.selectedFolderUri) &&
                     it.runId != draft.dismissedRunId &&
-                    it.hasAnyFailedOrRemaining
+                    ExportRetryPlanner.availableActions(it, persistedLedgers).isNotEmpty()
             }
         }
     }
@@ -896,9 +898,10 @@ private fun ExportChaptersScreen(
                                                 Text("Open $ownedOutputTargetLabel")
                                             }
                                         }
-                                        if (ownedTerminalLedger != null && (exportProgress.isCancelled || exportProgress.errorMessage != null)) {
+                                        if (ownedTerminalLedger != null && ownedRetryMode != null &&
+                                            (exportProgress.isCancelled || exportProgress.errorMessage != null)) {
                                             TextButton(
-                                                onClick = { retryCoordinator.requestRetry(ownedTerminalLedger, RetryTargetMode.FAILED_AND_REMAINING) },
+                                                onClick = { retryCoordinator.requestRetry(ownedTerminalLedger, ownedRetryMode) },
                                                 enabled = !draft.isSubmitting && !isOtherRunRunning
                                             ) {
                                                 Text("Retry in $ownedOutputTargetLabel")
@@ -1670,9 +1673,10 @@ private fun ExportChaptersScreen(
                                     Text("Open $ownedOutputTargetLabel")
                                 }
                             }
-                            if (ownedTerminalLedger != null && (exportProgress.isCancelled || exportProgress.errorMessage != null)) {
+                            if (ownedTerminalLedger != null && ownedRetryMode != null &&
+                                (exportProgress.isCancelled || exportProgress.errorMessage != null)) {
                                 TextButton(
-                                    onClick = { retryCoordinator.requestRetry(ownedTerminalLedger, RetryTargetMode.FAILED_AND_REMAINING) },
+                                    onClick = { retryCoordinator.requestRetry(ownedTerminalLedger, ownedRetryMode) },
                                     enabled = !draft.isSubmitting && !isOtherRunRunning
                                 ) {
                                     Text("Retry in $ownedOutputTargetLabel")

@@ -251,6 +251,7 @@ private class PagedJsBridge(
     private val onPagedSurfaceTappedCallback: () -> Unit,
     private val onPageTurnCommittedCallback: () -> Unit,
     private val onPageAnimationUnavailableCallback: (String, String, Long) -> Unit,
+    private val onBenchmarkTurnResultCallback: (String) -> Unit,
     private val onExternalLinkClickedCallback: (String) -> Unit,
     private val onInternalLinkClickedCallback: (String) -> Unit,
     private val onFootnoteLinkClickedCallback: (String) -> Unit,
@@ -372,6 +373,11 @@ private class PagedJsBridge(
     }
 
     @JavascriptInterface
+    fun onBenchmarkTurnResult(payload: String) {
+        if (isAliveProvider() && payload.length <= 4096) onBenchmarkTurnResultCallback(payload)
+    }
+
+    @JavascriptInterface
     fun onPageAnimationUnavailable(style: String, reason: String, documentToken: String) {
         if (!isAliveProvider()) return
         val token = documentToken.toLongOrNull() ?: return
@@ -473,12 +479,17 @@ fun PagedReader(
     captureHandoffAnchor: Boolean = false,
     onHandoffAnchorCaptured: (Int) -> Unit = {},
     initialHandoffSentence: Int? = null,
-    initialHandoffRatio: Float? = null
+    initialHandoffRatio: Float? = null,
+    onBenchmarkPort: ((ReaderBenchmarkPort) -> Unit)? = null,
+    benchmarkOccluded: Boolean = false
 ) {
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
     val publisherFontScript = remember(context) { context.assets.open("reader-publisher-fonts.js").bufferedReader().use { it.readText() } }
-    val typographyAidsScript = remember(context) { context.assets.open("reader-typography-aids.js").bufferedReader().use { it.readText() } }
+    val typographyAidsScript = remember(context) {
+        context.assets.open("reader-typography-aids.js").bufferedReader().use { it.readText() } +
+            "\n" + context.assets.open("reader-surface-contrast.js").bufferedReader().use { it.readText() }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -494,6 +505,24 @@ fun PagedReader(
     var zipOpenCompleted by remember(fileKey, isDirectPath) { mutableStateOf(fileKey.isBlank()) }
     var webViewRef by remember { mutableStateOf<PagedWebView?>(null) }
     var surfaceRef by remember { mutableStateOf<ReaderChapterSurface<PagedWebView>?>(null) }
+    // INVISIBLE retains the actual viewport/layout and suppresses drawing and
+    // accessibility while an isolated benchmark surface owns the screen.
+    // Do not call pauseTimers(): that pauses every WebView, including the benchmark.
+    DisposableEffect(surfaceRef, benchmarkOccluded) {
+        val surface = surfaceRef
+        val priorVisibility = surface?.visibility
+        val priorAccessibility = surface?.importantForAccessibility
+        if (benchmarkOccluded && surface != null) {
+            surface.visibility = android.view.View.INVISIBLE
+            surface.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        onDispose {
+            if (benchmarkOccluded && surface != null && !surface.isDisposed) {
+                priorVisibility?.let { surface.visibility = it }
+                priorAccessibility?.let { surface.importantForAccessibility = it }
+            }
+        }
+    }
     var lastLoadedKey by remember { mutableStateOf("") }
     var pageLoadedKey by remember { mutableStateOf("") }
     var renderGeneration by remember { mutableIntStateOf(0) }
@@ -507,6 +536,8 @@ fun PagedReader(
     val latestOnTextSelected by rememberUpdatedState(onTextSelectedWithSentence)
     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
+    val latestBenchmarkPortCallback by rememberUpdatedState(onBenchmarkPort)
+    var benchmarkPort by remember { mutableStateOf<ReaderBenchmarkPort?>(null) }
     val latestOnProgressRatioChanged by rememberUpdatedState(onProgressRatioChanged)
     val latestOnVisibleSentenceChanged by rememberUpdatedState(onVisibleSentenceChanged)
     val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
@@ -971,6 +1002,9 @@ fun PagedReader(
                                             }
                                         }
                                     },
+                                    onBenchmarkTurnResultCallback = { payload ->
+                                        post { if (isDisplayed(this@apply)) benchmarkPort?.onPagedTurnResult(payload) }
+                                    },
                                     onPageAnimationUnavailableCallback = { style, reason, token ->
                                         post {
                                             if (isDisplayed(this@apply) && chapterLoadToken == token) {
@@ -983,7 +1017,7 @@ fun PagedReader(
                                                     else -> return@post
                                                 }
                                                 Log.d("LexiPageTurn", "selected=$style effective=NONE reason=$reason token=$token")
-                                                Toast.makeText(ctx, "$label unavailable on this page; using Instant.", Toast.LENGTH_SHORT).show()
+                                                if (latestBenchmarkPortCallback == null) Toast.makeText(ctx, "$label unavailable on this page; using Instant.", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     },
@@ -1247,6 +1281,11 @@ fun PagedReader(
                                         wv.presentedChapterToken = token
                                         pageLoadedKey = lastLoadedKey
                                         latestOnDocumentPresented()
+                                        latestBenchmarkPortCallback?.let { callback ->
+                                            val port = ReaderBenchmarkPort(wv, token, { isDisplayed(wv) && wv.chapterLoadToken == token }, true)
+                                            benchmarkPort = port
+                                            callback(port)
+                                        }
                                         wv.pendingPageState?.let { state ->
                                             latestOnPageStateChanged(state.page, state.total)
                                             latestOnProgressRatioChanged(state.savedRatio)

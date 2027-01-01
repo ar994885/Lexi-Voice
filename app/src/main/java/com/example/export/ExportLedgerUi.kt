@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.LexiVoiceApplication
 import com.example.data.db.PronunciationRuleEntity
 import com.example.epub.EpubParser
@@ -70,6 +71,7 @@ fun rememberExportRetryCoordinator(
     val context = LocalContext.current
     val app = context.applicationContext as LexiVoiceApplication
     val scope = rememberCoroutineScope()
+    val runStore = remember(app) { ExportRunStore.getInstance(app) }
 
     var isEvaluating by remember { mutableStateOf(false) }
     var pendingDrift by remember { mutableStateOf<RetryPlanEvaluation.NeedsDriftConfirmation?>(null) }
@@ -100,6 +102,14 @@ fun rememberExportRetryCoordinator(
         scope.launch {
             try {
                 val evaluation = withContext(Dispatchers.IO) {
+                    val history = runStore.ledgers.value
+                    val fresh = history.firstOrNull { it.runId == ledger.runId }
+                    if (fresh == null || fresh.isActive ||
+                        ExportRetryPlanner.availableActions(fresh, history).none { it.mode == mode }) {
+                        return@withContext RetryPlanEvaluation.Blocked(
+                            "This retry is no longer actionable. Open Recent exports to see the updated result."
+                        )
+                    }
                     val tts = TtsStateHolder.state.value
                     val liveVoice = ExportVoiceParams(
                         enginePackage = tts.selectedEnginePackage,
@@ -116,12 +126,12 @@ fun rememberExportRetryCoordinator(
                         app.pronunciationRepository.getEnabledRulesForPlayback(matchedBookId)
 
                     val effectiveLedger = if (!overrideFolderTreeUri.isNullOrBlank()) {
-                        ledger.copy(
+                        fresh.copy(
                             outputTreeUri = overrideFolderTreeUri,
-                            outputFolderName = overrideFolderName ?: ledger.outputFolderName
+                            outputFolderName = overrideFolderName ?: fresh.outputFolderName
                         )
                     } else {
-                        ledger
+                        fresh
                     }
 
                     val currentChapters: List<ExportChapterRequest>? =
@@ -330,7 +340,14 @@ fun ExportLedgerDetailsPanel(
     val failed = ledger.failedChapters
     val skipped = ledger.skippedChapters
     val remaining = ledger.remainingChapters
-    val actions = remember(ledger) { ExportRetryPlanner.availableActions(ledger) }
+    val appContext = LocalContext.current.applicationContext
+    val persisted by remember(appContext) { ExportRunStore.getInstance(appContext).ledgers }
+        .collectAsStateWithLifecycle()
+    val currentLedger = persisted.firstOrNull { it.runId == ledger.runId }
+    val superseded = currentLedger == null || ExportRetryPlanner.isSuperseded(currentLedger, persisted)
+    val actions = remember(currentLedger, persisted) {
+        currentLedger?.takeUnless { it.isActive }?.let { ExportRetryPlanner.availableActions(it, persisted) }.orEmpty()
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -439,6 +456,13 @@ fun ExportLedgerDetailsPanel(
             )
         }
 
+        if (superseded && ledger.hasAnyFailedOrRemaining) {
+            Text(
+                text = "Historical attempt. Use the latest export result for retries.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         if (!ledger.isActive && actions.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

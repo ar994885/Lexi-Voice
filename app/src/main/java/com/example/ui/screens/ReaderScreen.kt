@@ -157,6 +157,12 @@ import com.example.ui.components.ReaderRulerOverlay
 import com.example.ui.components.ReaderNavigationDrawer
 import com.example.ui.components.ReaderDrawerTab
 import com.example.ui.components.ReaderPerformanceHud
+import com.example.ui.components.ReaderBenchmarkSession
+import com.example.ui.components.ReaderBenchmarkSurface
+import com.example.ui.components.ReaderBenchmarkProgress
+import com.example.ui.components.ReaderBenchmarkReportDialog
+import com.example.audiobook.M4bPlayerStateHolder
+import org.json.JSONObject
 import com.example.data.prefs.ReaderLookup
 import com.example.data.prefs.ReaderGestureKind
 import com.example.data.prefs.ReaderGestureValue
@@ -297,6 +303,13 @@ fun ReaderScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var initialReaderOptionsTab by remember { mutableIntStateOf(0) }
     var showPerformanceHud by remember(bookId) { mutableStateOf(false) }
+    var benchmarkRun by remember(readerSessionId) { mutableStateOf<ReaderBenchmarkSession?>(null) }
+    var benchmarkReport by rememberSaveable(bookId) { mutableStateOf<String?>(null) }
+    val benchmarkAudioState by M4bPlayerStateHolder.state.collectAsStateWithLifecycle()
+    LaunchedEffect(benchmarkRun, ttsState.isPlaying, benchmarkAudioState.isPlaying, exportProgress.isRunning) {
+        if (ttsState.isPlaying || benchmarkAudioState.isPlaying || exportProgress.isRunning)
+            benchmarkRun?.cancel("PLAYBACK_OR_EXPORT_STARTED")
+    }
     // Plain holder: frame samples do not invalidate the reader composition.
     val lastFrameSample = remember(bookId) { java.util.concurrent.atomic.AtomicReference<Pair<String,com.example.ui.components.ReaderFrameSummary>?>(null) }
     val utilityState=remember(bookId){com.example.ui.components.ReaderUtilityState()}
@@ -489,7 +502,7 @@ fun ReaderScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     if (wasLifecyclePaused) {
                         wasLifecyclePaused = false
-                        if(!utilityState.resumeBlocked)viewModel.reloadCurrentChapterForRules()
+                        if(!utilityState.resumeBlocked && benchmarkRun == null)viewModel.reloadCurrentChapterForRules()
                     }
                 }
                 else -> Unit
@@ -550,8 +563,9 @@ fun ReaderScreen(
     }
 
     // Volume Key Page Turning
-    DisposableEffect(readerSettings.volumeKeysTurnPages, readerSettings.gestures.invertVolume, bookId, uiState.currentChapterIndex, readerSettings.readingMode) {
-        if (readerSettings.volumeKeysTurnPages) {
+    DisposableEffect(readerSettings.volumeKeysTurnPages, readerSettings.gestures.invertVolume, bookId, uiState.currentChapterIndex, readerSettings.readingMode, benchmarkRun) {
+        if (benchmarkRun != null) onRegisterVolumeKeyHandler { code -> code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN }
+        else if (readerSettings.volumeKeysTurnPages) {
             onRegisterVolumeKeyHandler { keyCode ->
                 when (keyCode) {
                     KeyEvent.KEYCODE_VOLUME_DOWN -> {
@@ -612,7 +626,7 @@ fun ReaderScreen(
     }
     val timeClock = remember(readerSessionId) { com.example.ui.ReaderForegroundClock() }
     val flushViewport by rememberUpdatedState<() -> Unit>({
-        if (!viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId) {
+        if (benchmarkRun == null && !viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId) {
             viewModel.saveScrollProgress(if (readerSettings.readingMode == ReaderMode.SCROLL) latestScrollY else 0)
             viewModel.flushPagedRatio(chapterProgressRatio)
         }
@@ -635,6 +649,7 @@ fun ReaderScreen(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     readerForeground = false
+                    benchmarkRun?.cancel("ACTIVITY_PAUSED")
                     viewModel.recordReaderForegroundTime(bookId,timeClock.checkpoint(android.os.SystemClock.uptimeMillis(),false))
                     freezeViewport()
                 }
@@ -651,7 +666,7 @@ fun ReaderScreen(
 
     // A coarse clock is active only while the real chapter is visible and resumed.
     // No frame callbacks, TTS clock, screen wake lock or library progress writes.
-    val countReaderTime = readerForeground && !viewportFrozen && viewportPresented && !uiState.isLoading &&
+    val countReaderTime = benchmarkRun == null && readerForeground && !viewportFrozen && viewportPresented && !uiState.isLoading &&
         uiState.book?.id == bookId && !showAppearanceSheet && !showMoreMenu && !showToolbarEditor && !showTtsSheet &&
         !showTocSheet && !showBookmarksSheet && !showImagesDrawer && !showNotesDrawer &&
         !showSearchSheet && !showEditedTermsSheet && !showCharacterCastSheet && !noteDraftOpen && noteTargetId == null &&
@@ -738,6 +753,7 @@ fun ReaderScreen(
 
     BackHandler {
         when {
+            benchmarkRun != null -> benchmarkRun?.cancel("BACK_PRESSED")
             footnotePopup != null -> viewModel.dismissFootnotePopup()
             footnoteOrigin != null && uiState.book?.id == footnoteOrigin?.bookId -> {
                 viewModel.returnToFootnoteOrigin(restoreSameChapterFootnoteOrigin)
@@ -845,7 +861,8 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(ttsState.chapterIndex, isTtsPlayingThisBook) {
+    LaunchedEffect(ttsState.chapterIndex, isTtsPlayingThisBook, benchmarkRun == null) {
+        if (benchmarkRun != null) return@LaunchedEffect
         if (isTtsPlayingThisBook && ttsState.chapterIndex != uiState.currentChapterIndex) {
             viewModel.syncChapterFromTts(ttsState.chapterIndex)
         }
@@ -1274,7 +1291,7 @@ fun ReaderScreen(
                                         viewportPresented = true
                                         chapterPresented = true
                                         chapterProgressRatio = ratio
-                                        viewModel.savePagedRatio(ratio)
+                                        if (benchmarkRun == null) viewModel.savePagedRatio(ratio)
                                     }
                                 },
                                 onCenterTapped = { if (isTargetMode) toggleReaderChrome() },
@@ -1313,6 +1330,7 @@ fun ReaderScreen(
                                 initialHandoffSentence = modeHandoffSentence?.takeIf { isTargetMode && modeHandoffPending },
                                 initialHandoffRatio = chapterProgressRatio.takeIf { isTargetMode && modeHandoffPending },
                                 onDocumentPresented = { if (isTargetMode) presentedReaderMode = renderMode },
+                                benchmarkOccluded = benchmarkRun != null,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -1373,7 +1391,7 @@ fun ReaderScreen(
                                 followAnchorFraction = 0.4f,
                                 focusMode = isTargetMode && followEnabled && isTtsPlayingThisBook,
                                 onUserScrollStarted = { if (isTargetMode) { followEnabled = false; autoScrollRequested = false } },
-                                autoScrollEnabled = isTargetMode && autoScrollRequested && !viewportFrozen && !ttsState.isPlaying &&
+                                autoScrollEnabled = benchmarkRun == null && isTargetMode && autoScrollRequested && !viewportFrozen && !ttsState.isPlaying &&
                                     footnotePopup == null &&
                                     !showAppearanceSheet && !showTtsSheet && !showMoreMenu && !showTocSheet &&
                                     !showBookmarksSheet && !showImagesDrawer && !showNotesDrawer && !showSearchSheet && !showEditedTermsSheet &&
@@ -1388,7 +1406,7 @@ fun ReaderScreen(
                                         chapterPresented = true
                                         latestScrollY = y
                                         // Written while reading, not only on the way out.
-                                        viewModel.saveScrollProgressDebounced(y)
+                                        if (benchmarkRun == null) viewModel.saveScrollProgressDebounced(y)
                                     }
                                 },
                                 onTextSelectedWithSentence = selection@{ selected, sentIdx ->
@@ -1457,6 +1475,7 @@ fun ReaderScreen(
                                 initialHandoffSentence = modeHandoffSentence?.takeIf { isTargetMode && modeHandoffPending },
                                 initialHandoffRatio = chapterProgressRatio.takeIf { isTargetMode && modeHandoffPending },
                                 onDocumentPresented = { if (isTargetMode) presentedReaderMode = renderMode },
+                                benchmarkOccluded = benchmarkRun != null,
                                 modifier = Modifier.fillMaxSize().graphicsLayer {
                                     translationY = pullPaperOffsetDp.dp.toPx()
                                 },
@@ -1657,6 +1676,51 @@ fun ReaderScreen(
                         )
                     }
                 }
+                benchmarkRun?.let { run ->
+                    val benchmarkBook = uiState.book
+                    val benchmarkPayload = uiState.webChapterPayload
+                    if (benchmarkBook != null && benchmarkPayload != null &&
+                        benchmarkPayload.chapterIndex == run.chapterIndex) {
+                        ReaderBenchmarkSurface(
+                            session = run, window = hostActivity?.window,
+                            fileKey = benchmarkBook.fileKey, isDirectPath = benchmarkBook.isDirectPath,
+                            chapterPayload = benchmarkPayload, chapterHighlights = chapterHighlights,
+                            backgroundColor = effectiveBg,
+                            beforeRun = { viewModel.awaitViewportSaves() },
+                            onFinished = { report ->
+                                if (benchmarkRun === run) {
+                                    // The benchmark never sent position/settings commands to
+                                    // this original renderer. Verify its retained seed, don't
+                                    // substitute the benchmark page or a lossy ratio round trip.
+                                    val restored = uiState.currentChapterIndex == run.chapterIndex &&
+                                        readerSettings == run.settings &&
+                                        (if (readerSettings.readingMode == ReaderMode.PAGED)
+                                            currentPage == run.originalPage && chapterProgressRatio == run.originalRatio
+                                        else latestScrollY == run.originalScrollY)
+                                    report.put("restoreEvidence", JSONObject()
+                                        .put("attempted", true).put("restored", restored)
+                                        .put("method", "RETAINED_ORIGINAL_SURFACE")
+                                        .put("originalMode", run.settings.readingMode.name)
+                                        .put("originalTurnStyle", run.settings.pageTurnStyle.name)
+                                        .put("originalChapterIndex", run.chapterIndex)
+                                        .put("originalPage", run.originalPage)
+                                        .put("originalRatio", run.originalRatio)
+                                        .put("originalScrollY", run.originalScrollY)
+                                        .put("originalVisibleSentence", run.originalVisibleSentence)
+                                        .put("historyWritesSuppressed", true)
+                                        .put("hapticsAndSoundSuppressed", true))
+                                    if (!restored) report.put("isPartial", true)
+                                    benchmarkRun = null
+                                    showReaderChrome = run.originalChrome
+                                    autoScrollRequested = run.originalAutoScroll && !TtsStateHolder.state.value.isPlaying &&
+                                        !M4bPlayerStateHolder.state.value.isPlaying
+                                    benchmarkReport = report.toString(2)
+                                }
+                            },
+                            modifier = Modifier.matchParentSize().zIndex(20f)
+                        )
+                    }
+                }
             }
 
             // Quiet 24.dp Running Footer
@@ -1672,8 +1736,8 @@ fun ReaderScreen(
                 }
                 ReaderStatusFooter(
                     settings = readerSettings.footer,
-                    onLeftCorner = footerAction(readerSettings.gestures.footerLeft),
-                    onRightCorner = footerAction(readerSettings.gestures.footerRight),
+                    onLeftCorner = if (benchmarkRun == null) footerAction(readerSettings.gestures.footerLeft) else null,
+                    onRightCorner = if (benchmarkRun == null) footerAction(readerSettings.gestures.footerRight) else null,
                     leftLabel = readerSettings.gestures.footerLeft.label,
                     rightLabel = readerSettings.gestures.footerRight.label,
                     title = chapterTitle,
@@ -1692,7 +1756,7 @@ fun ReaderScreen(
 
         // Floating top chrome: the text is temporarily underneath the controls, not repaginated.
         AnimatedVisibility(
-            visible = showReaderChrome,
+            visible = benchmarkRun == null && showReaderChrome,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
@@ -1777,7 +1841,7 @@ fun ReaderScreen(
             // audio control) and goes away when it is collapsed or the chrome is
             // hidden. It must never be pinned by the playback state alone: doing that
             // left the appearance bar unreachable while TTS kept running.
-            visible = showReaderChrome || showAudioPlayerBar,
+            visible = benchmarkRun == null && (showReaderChrome || showAudioPlayerBar),
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -1865,9 +1929,18 @@ fun ReaderScreen(
             Modifier.matchParentSize().background(Color.Black.copy(alpha = readerSettings.themeDecor.dimmer.coerceIn(0,70)/100f))
         )
 
-        if(showPerformanceHud) key(readerSettings.readingMode) {
+        if(showPerformanceHud && benchmarkRun == null) key(readerSettings.readingMode) {
             ReaderPerformanceHud(hostActivity?.window,Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=12.dp,top=74.dp),
                 onSample={lastFrameSample.set(readerSettings.readingMode.name to it)})
+        }
+        benchmarkRun?.let { run ->
+            Box(Modifier.matchParentSize().zIndex(100f).pointerInput(run) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            })
+            ReaderBenchmarkProgress(run, Modifier.align(Alignment.TopCenter).zIndex(101f)
+                .statusBarsPadding().fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
         }
         // Overlay only: the existing reader retains the same viewport and WebView.
         ReaderNavigationDrawer(
@@ -1997,6 +2070,9 @@ fun ReaderScreen(
     }
 
     ReaderCompositionSection {
+        benchmarkReport?.let { report ->
+            ReaderBenchmarkReportDialog(report) { benchmarkReport = null }
+        }
         if (showAppearanceSheet) {
             val publisherInventory by viewModel.publisherFontInventory.collectAsStateWithLifecycle()
             val publisherLoading by viewModel.publisherFontLoading.collectAsStateWithLifecycle()
@@ -2030,6 +2106,24 @@ fun ReaderScreen(
                 performanceHudEnabled = showPerformanceHud,
                 onTogglePerformanceHud = { if(!showPerformanceHud)lastFrameSample.set(null);showPerformanceHud = !showPerformanceHud },
                 onCopyBenchmark = { utilityActions.copyBenchmark(lastFrameSample.get()) },
+                onRunBenchmark = {
+                    if (benchmarkRun == null) {
+                        if (TtsStateHolder.state.value.isPlaying || M4bPlayerStateHolder.state.value.isPlaying || exportProgress.isRunning) {
+                            Toast.makeText(context, "Pause TTS and audiobook playback and finish exports before benchmarking.", Toast.LENGTH_LONG).show()
+                        } else if (!readerForeground || !viewportPresented || viewportFrozen || modeHandoffPending ||
+                            uiState.isLoading || uiState.webChapterPayload == null || uiState.book?.id != bookId ||
+                            webViewContainerSize.width <= 0 || webViewContainerSize.height <= 0 || footnotePopup != null) {
+                            Toast.makeText(context, "Open a fully loaded chapter before benchmarking.", Toast.LENGTH_LONG).show()
+                        } else {
+                            flushViewport()
+                            val run = ReaderBenchmarkSession(readerSettings, uiState.currentChapterIndex, uiState.chapters.size,
+                                currentPage, chapterProgressRatio, latestScrollY, pagedVisibleSentence,
+                                showReaderChrome, autoScrollRequested, followEnabled, webViewContainerSize)
+                            showAppearanceSheet = false
+                            benchmarkRun = run
+                        }
+                    }
+                },
                 onDiagnostics = {
                     val snapshot = com.example.ui.components.ReaderDiagnosticSnapshot(
                         mode = readerSettings.readingMode.name,

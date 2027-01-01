@@ -3,6 +3,25 @@ package com.example.data.prefs
 import org.json.JSONObject
 import java.util.Locale
 
+enum class ReaderFooterSlot(val label: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right");
+
+    companion object {
+        fun parse(raw: String?): ReaderFooterSlot =
+            entries.firstOrNull { it.name == raw } ?: LEFT
+    }
+}
+
+data class ResolvedReaderFooterSlots(
+    val left: String,
+    val center: String,
+    val right: String
+) {
+    val isEmpty: Boolean get() = left.isEmpty() && center.isEmpty() && right.isEmpty()
+}
+
 /** Additive, versioned preferences. Missing/corrupt values retain the old appearance. */
 data class ReaderFooterSettings(
     val enabled: Boolean = true,
@@ -14,22 +33,105 @@ data class ReaderFooterSettings(
     val clock: Boolean = false,
     val twelveHour: Boolean = false,
     val fontSize: Int = 11,
-    val margin: Int = 16
+    val margin: Int = 16,
+    val titleSlot: ReaderFooterSlot = ReaderFooterSlot.LEFT,
+    val chapterPagesSlot: ReaderFooterSlot = ReaderFooterSlot.LEFT,
+    val bookPagesSlot: ReaderFooterSlot = ReaderFooterSlot.LEFT,
+    val bookProgressSlot: ReaderFooterSlot = ReaderFooterSlot.LEFT,
+    val batterySlot: ReaderFooterSlot = ReaderFooterSlot.LEFT,
+    val clockSlot: ReaderFooterSlot = ReaderFooterSlot.LEFT
 ) {
     fun encode(): String = JSONObject().put("enabled", enabled).put("title", title)
         .put("chapterPages", chapterPages).put("bookProgress", bookProgress).put("bookPages", bookPages)
         .put("battery", battery).put("clock", clock).put("twelveHour", twelveHour)
-        .put("fontSize", fontSize.coerceIn(8, 16)).put("margin", margin.coerceIn(4, 24)).toString()
+        .put("fontSize", fontSize.coerceIn(8, 16)).put("margin", margin.coerceIn(4, 24))
+        .put("titleSlot", titleSlot.name)
+        .put("chapterPagesSlot", chapterPagesSlot.name)
+        .put("bookPagesSlot", bookPagesSlot.name)
+        .put("bookProgressSlot", bookProgressSlot.name)
+        .put("batterySlot", batterySlot.name)
+        .put("clockSlot", clockSlot.name)
+        .toString()
 
     companion object {
         fun decode(raw: String?): ReaderFooterSettings = runCatching {
             val j = JSONObject(raw ?: "{}")
-            ReaderFooterSettings(j.optBoolean("enabled", true), j.optBoolean("title", true),
-                j.optBoolean("chapterPages"), j.optBoolean("bookProgress"), j.optBoolean("bookPages"), j.optBoolean("battery"),
-                j.optBoolean("clock"), j.optBoolean("twelveHour"), j.optInt("fontSize", 11).coerceIn(8,16),
-                j.optInt("margin", 16).coerceIn(4,24))
+            ReaderFooterSettings(
+                enabled = j.optBoolean("enabled", true),
+                title = j.optBoolean("title", true),
+                chapterPages = j.optBoolean("chapterPages"),
+                bookProgress = j.optBoolean("bookProgress"),
+                bookPages = j.optBoolean("bookPages"),
+                battery = j.optBoolean("battery"),
+                clock = j.optBoolean("clock"),
+                twelveHour = j.optBoolean("twelveHour"),
+                fontSize = j.optInt("fontSize", 11).coerceIn(8, 16),
+                margin = j.optInt("margin", 16).coerceIn(4, 24),
+                titleSlot = ReaderFooterSlot.parse(j.optString("titleSlot")),
+                chapterPagesSlot = ReaderFooterSlot.parse(j.optString("chapterPagesSlot")),
+                bookPagesSlot = ReaderFooterSlot.parse(j.optString("bookPagesSlot")),
+                bookProgressSlot = ReaderFooterSlot.parse(j.optString("bookProgressSlot")),
+                batterySlot = ReaderFooterSlot.parse(j.optString("batterySlot")),
+                clockSlot = ReaderFooterSlot.parse(j.optString("clockSlot"))
+            )
         }.getOrDefault(ReaderFooterSettings())
     }
+}
+
+/** Single shared resolver used by both the Status preview and the live reader footer. */
+internal fun resolveReaderFooterSlots(
+    settings: ReaderFooterSettings,
+    title: String,
+    chapterIndex: Int,
+    chapterCount: Int,
+    chapterRatio: Float,
+    currentPage: Int,
+    totalPages: Int,
+    pagesKnown: Boolean,
+    approximatePages: Boolean = false,
+    compatibilityLabel: String? = null,
+    batteryText: String = "",
+    clockText: String = ""
+): ResolvedReaderFooterSlots {
+    if (!settings.enabled) return ResolvedReaderFooterSlots("", "", "")
+    val left = mutableListOf<String>()
+    val center = mutableListOf<String>()
+    val right = mutableListOf<String>()
+
+    fun add(slot: ReaderFooterSlot, value: String) {
+        if (value.isBlank()) return
+        when (slot) {
+            ReaderFooterSlot.LEFT -> left.add(value)
+            ReaderFooterSlot.CENTER -> center.add(value)
+            ReaderFooterSlot.RIGHT -> right.add(value)
+        }
+    }
+
+    if (settings.title) add(settings.titleSlot, title.trim())
+    // System compatibility indicator shares the title slot even when title itself is disabled.
+    if (!compatibilityLabel.isNullOrBlank()) add(settings.titleSlot, compatibilityLabel.trim())
+    if (settings.chapterPages && pagesKnown && totalPages > 0) {
+        val pageLabel = (if (approximatePages) "~" else "") +
+            "${currentPage.coerceIn(0, totalPages - 1) + 1}/$totalPages"
+        add(settings.chapterPagesSlot, pageLabel)
+    }
+    if (settings.bookPages && pagesKnown && totalPages > 0 && chapterCount > 0) {
+        val total = totalPages.toLong() * chapterCount
+        val current = totalPages.toLong() * chapterIndex.coerceIn(0, chapterCount - 1) +
+            currentPage.coerceIn(0, totalPages - 1) + 1
+        add(settings.bookPagesSlot, "~$current/$total")
+    }
+    if (settings.bookProgress) {
+        add(settings.bookProgressSlot, "${readerBookPercent(chapterIndex, chapterCount, chapterRatio)}%")
+    }
+    if (settings.battery) add(settings.batterySlot, batteryText.trim())
+    if (settings.clock) add(settings.clockSlot, clockText.trim())
+
+    return ResolvedReaderFooterSlots(
+        left = left.joinToString(" · "),
+        center = center.joinToString(" · "),
+        right = right.joinToString(" · ")
+    )
 }
 
 enum class DropCapMode(val label: String) {

@@ -180,6 +180,10 @@ fun LibraryScreen(
     val showLibraryFolders by viewModel.showLibraryFolders.collectAsStateWithLifecycle()
     val libraryTexture by viewModel.libraryTexture.collectAsStateWithLifecycle()
     val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
+    // Global library count, not the current search/filter results. In a hidden
+    // books view, a displayed book still means the compact actions are useful.
+    val hasBooks = totalCount > 0 || books.isNotEmpty() || recentBooks.isNotEmpty()
+    val continueBook = latestOpenedLibraryBook(recentBooks)
 
     var showSearch by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
@@ -323,6 +327,17 @@ fun LibraryScreen(
                             contentDescription = stringResource(R.string.cd_search)
                         )
                     }
+                    if (hasBooks) {
+                        IconButton(
+                            onClick = { showAddMenu = true },
+                            modifier = Modifier.testTag("add_folder_fab")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = stringResource(R.string.library_add_books)
+                            )
+                        }
+                    }
                     Box {
                         IconButton(onClick = { showOverflow = true }) {
                             Icon(
@@ -441,16 +456,20 @@ fun LibraryScreen(
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { showAddMenu = true },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.library_add_books)) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = MaterialTheme.shapes.medium,
-                elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
-                modifier = Modifier.testTag("add_folder_fab")
-            )
+            if (hasBooks) {
+                LibraryContinueAction(continueBook, onOpenBook)
+            } else {
+                ExtendedFloatingActionButton(
+                    onClick = { showAddMenu = true },
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text(stringResource(R.string.library_add_books)) },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = MaterialTheme.shapes.medium,
+                    elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
+                    modifier = Modifier.testTag("add_folder_fab")
+                )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -1403,6 +1422,41 @@ fun LibraryScreen(
         )
     }
 }
+
+/** Keep the ordinary open-book route so persisted viewport/speech state remains authoritative. */
+@Composable
+internal fun LibraryContinueAction(continueBook: BookEntity?, onContinue: (Long) -> Unit) {
+    Column(horizontalAlignment = Alignment.End) {
+        if (continueBook == null) {
+            Text(
+                text = stringResource(R.string.library_continue_empty_hint),
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.small)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("library_continue_hint")
+            )
+        }
+        Button(
+            onClick = { continueBook?.let { onContinue(it.id) } },
+            enabled = continueBook != null,
+            shape = MaterialTheme.shapes.medium,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.heightIn(min = 56.dp).testTag("library_continue_button")
+        ) {
+            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.library_continue))
+        }
+    }
+}
+
+/** The quick Continue action follows the global EPUB reading history, never a search result.
+ * Keep the existing hidden/alias-hidden exclusion and don't promote unopened books. */
+internal fun latestOpenedLibraryBook(recentBooks: List<BookEntity>): BookEntity? =
+    recentBooks.asSequence()
+        .filter { it.lastOpenedAt > 0 && !it.isHidden && !it.isAliasHidden }
+        .maxWithOrNull(compareBy<BookEntity> { it.lastOpenedAt }.thenBy { it.id })
 
 /** Continue reading: up to six books, hidden entirely when nothing has been opened. */
 @OptIn(ExperimentalFoundationApi::class)

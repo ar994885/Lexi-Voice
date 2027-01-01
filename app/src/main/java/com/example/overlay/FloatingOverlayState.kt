@@ -91,7 +91,7 @@ data class FloatingOverlayConfig(
      * own app too.
      */
     val appInForeground: Boolean = false,
-    /** Whether Android currently allows the system bubble. Refreshed on app start. */
+    /** Whether Android currently allows the system bubble. Refreshed on start/resume. */
     val overlayPermission: Boolean = false,
     val lastActiveSource: UnifiedOverlaySource = UnifiedOverlaySource.NONE,
     /**
@@ -130,7 +130,9 @@ data class FloatingOverlayState(
     val audiobookId: Long = -1L,
     val chapterIndex: Int = 0,
     val sentenceIndex: Int = 0,
-    val appearanceSettings: FloatingOverlaySettings = FloatingOverlaySettings()
+    val appearanceSettings: FloatingOverlaySettings = FloatingOverlaySettings(),
+    /** Reactive permission state; the popup and permission prompt must update without a master-toggle. */
+    val overlayPermission: Boolean = false
 )
 
 /**
@@ -155,6 +157,7 @@ object FloatingOverlayController {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val config = MutableStateFlow(FloatingOverlayConfig())
+    private val serviceReconciler = OverlayServiceReconciler()
     private val appearanceFlow = MutableStateFlow(FloatingOverlaySettings())
     /** Screens currently drawing their own transport; see [setPlayerSurface]. */
     private val playerSurfaces = MutableStateFlow<Set<String>>(emptySet())
@@ -210,7 +213,8 @@ object FloatingOverlayController {
                     audiobookId = m4b.audiobookId,
                     chapterIndex = m4b.activeSyncChapterIndex.takeIf { m4b.hasSyncedEpub } ?: m4b.currentChapterIndex,
                     sentenceIndex = m4b.activeSyncSentenceIndex.coerceAtLeast(0),
-                    appearanceSettings = appearance
+                    appearanceSettings = appearance,
+                    overlayPermission = cfg.overlayPermission
                 )
             }
             UnifiedOverlaySource.TTS -> {
@@ -234,7 +238,8 @@ object FloatingOverlayController {
                     bookId = tts.bookId,
                     chapterIndex = tts.chapterIndex,
                     sentenceIndex = tts.sentenceIndex,
-                    appearanceSettings = appearance
+                    appearanceSettings = appearance,
+                    overlayPermission = cfg.overlayPermission
                 )
             }
             UnifiedOverlaySource.NONE -> {
@@ -249,7 +254,8 @@ object FloatingOverlayController {
                     activeSource = UnifiedOverlaySource.NONE,
                     isPlaying = false,
                     displayText = "Open an EPUB or Audiobook to play",
-                    appearanceSettings = appearance
+                    appearanceSettings = appearance,
+                    overlayPermission = cfg.overlayPermission
                 )
             }
         }
@@ -269,6 +275,7 @@ object FloatingOverlayController {
         }
     }
 
+    @Synchronized
     fun setMasterEnabled(context: Context, enabled: Boolean) {
         appearanceFlow.update { it.copy(masterEnabled = enabled) }
         prefsRepoRef?.let { repo ->
@@ -287,28 +294,51 @@ object FloatingOverlayController {
      * Before 9.2 nothing set `isVisible` at playback start, so a user who enabled the
      * feature where Settings advertises it got a bubble that could never appear.
      */
+    @Synchronized
     fun onPlaybackStarted(context: Context) {
         if (!appearanceFlow.value.masterEnabled) return
         // No permission gate: the intent to show is independent of who can draw it. The
         // system bubble needs the overlay permission, the in-app popup does not, and both
         // read the same flag — so a device without the permission still gets a player.
-        refreshOverlayPermission(context)
         setVisibleInternal(context, true)
     }
 
     /**
-     * Keeps [FloatingOverlayConfig.overlayPermission] in step with Android. Called when the
-     * app comes to the front, so a permission granted in system settings takes effect on
-     * the way back instead of on the next play.
+     * Reconcile on every permission refresh, not just on a change to the permission bit.
+     * A bubble requested before a grant is not the same thing as an already-started service;
+     * a previously rejected or destroyed service may also need another attempt on resume.
+     * This never changes the user's visibility/collapse preference or playback state.
      */
+    @Synchronized
     fun refreshOverlayPermission(context: Context) {
         val granted = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
-        if (config.value.overlayPermission == granted) return
         config.update { it.copy(overlayPermission = granted) }
-        // Granted mid-session while something is playing: the system bubble is now allowed
-        // and should appear without waiting for the next play/pause cycle.
-        val playing = TtsStateHolder.state.value.isPlaying || M4bPlayerStateHolder.state.value.isPlaying
-        if (granted && playing) setVisibleInternal(context, true)
+        serviceReconciler.reconcile(
+            masterEnabled = appearanceFlow.value.masterEnabled,
+            visibilityRequested = config.value.isVisible,
+            permissionGranted = granted
+        ) { command ->
+            runCatching {
+                val intent = Intent(context, FloatingOverlayService::class.java)
+                when (command) {
+                    OverlayServiceReconciler.Command.SHOW ->
+                        context.startService(intent.setAction(FloatingOverlayService.ACTION_SHOW)) != null
+                    OverlayServiceReconciler.Command.HIDE -> {
+                        // stopService never starts a new service after permission is revoked.
+                        context.stopService(intent)
+                        true
+                    }
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    internal fun onSystemOverlayServiceDestroyed() = serviceReconciler.onServiceDestroyed()
+
+    /** Notification Stop is a deliberate dismissal, not a permission or playback change. */
+    @Synchronized
+    internal fun onSystemOverlayDismissedByUser() {
+        updateVisibilityRequest(false)
     }
 
     /** True when the user's switch is on but Android has not granted the overlay. */
@@ -333,6 +363,7 @@ object FloatingOverlayController {
         config.update { it.copy(lastActiveSource = source) }
     }
 
+    @Synchronized
     fun setVisible(context: Context, visible: Boolean) {
         if (visible && !appearanceFlow.value.masterEnabled) {
             appearanceFlow.update { it.copy(masterEnabled = true) }
@@ -346,9 +377,13 @@ object FloatingOverlayController {
     }
 
     private fun setVisibleInternal(context: Context, visible: Boolean) {
-        // Already started: repeating ACTION_SHOW makes the service tear the overlay down and
-        // rebuild it, which is how a per-sentence call turned into a flicker (Phase 12,
-        // bug 2). Cheap guard, and it makes the call safe to make often.
+        updateVisibilityRequest(visible)
+        refreshOverlayPermission(context)
+    }
+
+    private fun updateVisibilityRequest(visible: Boolean) {
+        // Repeated playback callbacks preserve the user's explicit collapse. The system
+        // service is reconciled separately, including when this request is already true.
         if (visible && config.value.isVisible) return
         config.update {
             it.copy(
@@ -359,13 +394,6 @@ object FloatingOverlayController {
         val effective = appearanceFlow.value.masterEnabled && visible
         TtsStateHolder.updateState {
             it.copy(floatingPopupVisible = effective, floatingPopupTemporarilyHidden = false)
-        }
-        refreshOverlayPermission(context)
-        if (config.value.overlayPermission) {
-            val intent = Intent(context, FloatingOverlayService::class.java).setAction(
-                if (effective) FloatingOverlayService.ACTION_SHOW else FloatingOverlayService.ACTION_HIDE
-            )
-            runCatching { context.startService(intent) }
         }
     }
 

@@ -165,6 +165,7 @@
     stillImageCandidate: false,
     imageStageParityRevision: -1,
     lastTurnRenderer: null,
+    benchmarkTurn: null,
     unavailableNoticeStyles: Object.create(null),
     pendingNeighbors: {},
     sourceFrame: null,
@@ -1507,8 +1508,8 @@
     }
   }
 
-  function recordTurnRenderer(selected, effective, reason) {
-    S.lastTurnRenderer = { selected: selected, effective: effective, reason: reason || null };
+  function recordTurnRenderer(selected, effective, reason, backend) {
+    S.lastTurnRenderer = { selected: selected, effective: effective, reason: reason || null, backend: backend };
     if (!reason || selected === 'NONE' || S.unavailableNoticeStyles[selected]) return;
     S.unavailableNoticeStyles[selected] = true;
     try {
@@ -1541,7 +1542,7 @@
 
   function startTurn(direction, target, fingerYRatio) {
     if (CFG.pageAnimation === 'NONE') {
-      recordTurnRenderer('NONE', 'NONE', null);
+      recordTurnRenderer('NONE', 'NONE', null, 'JS_INSTANT');
       commitTurn({
         direction: direction,
         targetKind: target.targetKind,
@@ -1583,7 +1584,8 @@
     var holdOnly = (liveStrip && selected !== 'SLIDE') || realBoundary;
     var reason = realBoundary ? 'destination-needs-real-surface' :
       (holdOnly ? (parityFailed ? 'illustrated-stage-unverified' : 'clone-unsafe') : null);
-    recordTurnRenderer(selected, holdOnly ? 'NONE' : selected, reason);
+    recordTurnRenderer(selected, holdOnly ? 'NONE' : selected, reason,
+      realBoundary ? 'REAL_BOUNDARY_HOLD' : holdOnly ? 'JS_INSTANT' : liveStrip ? 'JS_LIVE_STRIP' : 'JS_PAGE_CLONES');
     if (liveStrip || realBoundary) hideStage();
     S.turn = {
       direction: direction,
@@ -1658,6 +1660,21 @@
     // against the live nodes or the lit word is left on a page that no longer exists.
     if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
     if (!flushPendingLayout()) notifyPageState();
+    // Only benchmark requests attach a completion receiver. Publication occurs
+    // after the real live page commit, never when flip() merely accepts input.
+    var bench = S.benchmarkTurn;
+    if (bench) {
+      S.benchmarkTurn = null;
+      var painted = S.index === bench.target && S.layoutRevision === bench.revision;
+      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+      callBridge('onBenchmarkTurnResult', JSON.stringify({
+        id: bench.id, token: marker ? marker.getAttribute('content') : '',
+        from: bench.from, page: S.index, total: S.total, revision: S.layoutRevision,
+        committed: painted, reason: painted ? null : 'layout-or-target-changed',
+        renderer: S.lastTurnRenderer,
+        clonePreparationMs: bench.preparationMs == null ? null : bench.preparationMs
+      }));
+    }
   }
 
   function releaseBoundaryHold(sequence) {
@@ -1754,7 +1771,9 @@
     }
 
     userPageNavigation();
+    var beforePreparation = S.benchmarkTurn ? now() : 0;
     startTurn(dir, target, fingerYRatio);
+    if (S.benchmarkTurn) S.benchmarkTurn.preparationMs = Math.max(0, now() - beforePreparation);
     if (S.turn) animateTurn(S.turn, true);
     return true;
   }
@@ -2401,6 +2420,25 @@
 
     flip: function (delta, fingerYRatio) {
       return flip(delta, fingerYRatio);
+    },
+
+    // Benchmark dispatch is a fence + the same production flip() used by
+    // tap/volume navigation. Never cross chapter boundaries from a benchmark.
+    benchmarkFlip: function (id, delta, expectedStyle, expectedToken, expectedRevision) {
+      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+      var token = marker ? marker.getAttribute('content') : '';
+      if (token !== expectedToken || S.layoutRevision !== expectedRevision) return 'STALE_DOCUMENT';
+      if (!S.enabled || S.holdingChapter || S.turn || S.benchmarkTurn) return 'NOT_READY';
+      if (CFG.pageAnimation !== expectedStyle) return 'STYLE_NOT_READY';
+      if (delta !== 1 && delta !== -1) return 'INVALID_DIRECTION';
+      var target = S.index + delta;
+      if (target < 0 || target >= S.total) return 'NO_INTERIOR_PAGE';
+      S.benchmarkTurn = {id: id, from: S.index, target: target, revision: S.layoutRevision, preparationMs: null};
+      if (!flip(delta)) {
+        S.benchmarkTurn = null;
+        return 'DISPATCH_REJECTED';
+      }
+      return 'ACCEPTED';
     },
 
     /**

@@ -386,6 +386,7 @@ fun ReaderTypographySheet(
     performanceHudEnabled: Boolean = false,
     onTogglePerformanceHud: () -> Unit = {},
     onCopyBenchmark: () -> Unit = {},
+    onRunBenchmark: () -> Unit = {},
     onExportReadingBackup: () -> Unit = {},
     onRestoreReadingBackup: () -> Unit = {},
     onCustomizeToolbars: () -> Unit = {}
@@ -964,6 +965,8 @@ fun ReaderTypographySheet(
                         OutlinedButton(onClick = onCopyBenchmark,modifier=Modifier.fillMaxWidth().testTag("reader_copy_frame_report")) {
                             Text("Copy frame report (JSON)")
                         }
+                        OutlinedButton(onClick = onRunBenchmark, modifier = Modifier.fillMaxWidth()
+                            .testTag("reader_run_benchmark")) { Text("Run all-in-one benchmark (7 modes)") }
                     }
                 }
             }

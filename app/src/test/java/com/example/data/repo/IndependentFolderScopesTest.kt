@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -299,6 +300,55 @@ class IndependentFolderScopesTest {
         for (uri in roots) {
             assertEquals(setOf("AUDIO_EXCLUDED:$uri"), db.uriGrantDao().getOwnersForUri(uri).map { it.ownerId }.toSet())
         }
+    }
+
+
+    @Test
+    fun `rescan pruning never removes a manual import that retained its old watched folder key`() = runTest {
+        val db = openDb()
+        val folder = "content://com.android.externalstorage.documents/tree/primary%3AWatch"
+        val dao = db.bookDao()
+        val manual = MediaIdentityCoordinator(db).claimAndUpsertBook(
+            BookEntity(fileKey = "$folder/document/primary%3AWatch%2Fmanual.epub",
+                folderKey = folder, title = "Manual", author = "QA", isDirectPath = false),
+            provenance = MediaProvenance.MANUAL_IMPORT
+        )
+        dao.updateReadingProgress(manual.bookId, 1, 17, 240, .5f, 100L)
+        val scannedKey = "$folder/document/primary%3AWatch%2Fscanned.epub"
+        val other = BookEntity(fileKey = scannedKey, folderKey = folder,
+            title = "Scan", author = "QA", isDirectPath = false, provenance = MediaProvenance.AUTO_SCAN.name)
+        dao.upsertBook(other)
+        // Small-batch prune removes a disappeared auto row but keeps the independently imported row.
+        dao.deleteMissingInFolder(folder, listOf("$folder/document/primary%3AWatch%2Fother.epub"))
+        assertNull(dao.getBookByFileKey(scannedKey))
+        assertEquals(17, dao.getBookById(manual.bookId)!!.currentSentenceIndex)
+
+        // Empty successful traversal and >900-key branch have the same ownership guarantee.
+        dao.upsertBook(other)
+        dao.deleteAutoScannedInFolder(folder)
+        assertNull(dao.getBookByFileKey(scannedKey))
+        dao.upsertBook(other)
+        dao.deleteAutoScannedBookById(dao.getBookByFileKey(scannedKey)!!.id)
+        dao.deleteAutoScannedBookById(manual.bookId)
+        assertNull(dao.getBookByFileKey(scannedKey))
+        assertEquals(240, dao.getBookById(manual.bookId)!!.scrollOffset)
+    }
+
+    @Test
+    fun `opaque document IDs in different providers cannot prompt mistaken duplicates`() = runTest {
+        val db = openDb()
+        val lib = createLibraryRepo(db)
+        val opaque = "content://provider.one/document/123"
+        db.bookDao().upsertBook(BookEntity(fileKey = opaque, folderKey = "Imported",
+            title = "One", author = "A", isDirectPath = false))
+        assertNotNull(lib.findFolderDuplicateForImport(Uri.parse(opaque)))
+        assertNull(lib.findFolderDuplicateForImport(Uri.parse("content://provider.two/document/123")))
+        val treeRoute = "content://com.android.externalstorage.documents/tree/primary%3AWatch/document/primary%3AWatch%2Fone.epub"
+        val claim = MediaIdentityCoordinator(db).claimAndUpsertBook(
+            BookEntity(fileKey = treeRoute, folderKey = "Watch", title = "One", author = "A", isDirectPath = false)
+        )
+        val picker = "content://com.android.externalstorage.documents/document/primary%3AWatch%2Fone.epub"
+        assertEquals(claim.bookId, lib.findFolderDuplicateForImport(Uri.parse(picker))!!.id)
     }
 
 }

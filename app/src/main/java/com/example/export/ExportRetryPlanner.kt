@@ -44,12 +44,68 @@ sealed class RetryPlanEvaluation {
     ) : RetryPlanEvaluation()
 }
 
+/** The plan was rejected before any new chapter write. Use a fresh ledger. */
+class StaleRetryPlanException(message: String) : IllegalStateException(message)
+
 /**
  * Pure planner & preflight evaluator for targeted failed-chapter and remaining-chapter retries (E6).
  */
 object ExportRetryPlanner {
 
-    fun availableActions(ledger: ExportRunLedger): List<RetryActionDescriptor> {
+    private const val REFRESH_RETRY = "Previous export recovery changed the retry selection. Open Recent exports and retry the updated failed chapters."
+
+    /**
+     * Historical attempts stay in Recent exports for accounting, but a later attempt for
+     * the same lineage and destination is authoritative for actionable failures.
+     * Do not suppress a separate export or a retry that went to another destination.
+     */
+    fun isSuperseded(ledger: ExportRunLedger, history: List<ExportRunLedger>): Boolean {
+        val root = ledger.rootRunId.ifBlank { ledger.runId }
+        return history.any { newer ->
+            newer.runId != ledger.runId &&
+                newer.rootRunId.ifBlank { newer.runId } == root &&
+                sameRetryDestination(ledger, newer) &&
+                (newer.retryAttemptNumber > ledger.retryAttemptNumber ||
+                    (newer.retryAttemptNumber == ledger.retryAttemptNumber &&
+                        newer.createdAtMs > ledger.createdAtMs))
+        }
+    }
+
+    private fun sameRetryDestination(first: ExportRunLedger, second: ExportRunLedger): Boolean {
+        if (!first.actualFolderUri.isNullOrBlank() && !second.actualFolderUri.isNullOrBlank()) {
+            return first.actualFolderUri == second.actualFolderUri
+        }
+        return first.outputTreeUri == second.outputTreeUri &&
+            first.outputFolderName == second.outputFolderName
+    }
+
+    /** Revalidate delayed plans before export, and again after destination recovery. */
+    fun staleContextReason(
+        context: ExportRetryContext,
+        history: List<ExportRunLedger>,
+        excludedRunId: String? = null
+    ): String? {
+        val existing = history.filterNot { it.runId == excludedRunId }
+        val parent = existing.firstOrNull { it.runId == context.parentRunId } ?: return REFRESH_RETRY
+        if (parent.isActive || isSuperseded(parent, existing) ||
+            parent.rootRunId.ifBlank { parent.runId } != context.rootRunId ||
+            !parent.failedAndRemainingIndices.containsAll(context.targetChapterIndices)) {
+            return REFRESH_RETRY
+        }
+        // Transactions may also have committed a previously unselected chapter while a
+        // dialog was open. Never silently lose these verified results in the new ledger.
+        val carried = parent.chapterResults.filter {
+            it.status.isTerminalSuccessOrSkipped && it.chapterIndex !in context.targetChapterIndices
+        }.associateBy { it.chapterIndex }
+        if (carried != context.priorResultsByIndex) return REFRESH_RETRY
+        return null
+    }
+
+    fun availableActions(
+        ledger: ExportRunLedger,
+        history: List<ExportRunLedger> = emptyList()
+    ): List<RetryActionDescriptor> {
+        if (isSuperseded(ledger, history)) return emptyList()
         val failedCount = ledger.failedChapters.size
         val remainingCount = ledger.remainingChapters.size
         val actions = mutableListOf<RetryActionDescriptor>()

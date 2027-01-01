@@ -251,8 +251,14 @@ internal object DocumentEpubImport {
             1252 -> charset("windows-1252")
             else -> throw IOException("Unsupported MOBI text encoding")
         }
-        require(int(h+36) < 8) { "KF8/AZW3 MOBI is not supported" }
-        val extras = if (headerLength >= 0xf4 && h+0xf4 <= offsets[1]) u16(h+0xf2) else 0
+        val version = int(h+36)
+        require(version < 8) { "KF8/AZW3 MOBI is not supported" }
+        // Offsets here are relative to record 0; headerLength counts only
+        // the MOBI header after the 16-byte PalmDOC preamble. The two-byte
+        // flags at record offset 0xF2 therefore fit in a 0xE4-byte header.
+        // Classic v5/v6 files commonly have 0xE4 or 0xE8 byte headers.
+        // Earlier versions do not define this field.
+        val extras = if (version >= 5 && headerLength >= 0xe4 && h+0xf4 <= offsets[1]) u16(h+0xf2) else 0
         val output = java.io.ByteArrayOutputStream()
         for (i in 1..records) {
             val start = offsets[i]

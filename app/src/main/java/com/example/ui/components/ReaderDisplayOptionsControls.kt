@@ -15,21 +15,27 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.prefs.DropCapMode
 import com.example.data.prefs.ReaderFooterSettings
-import com.example.data.prefs.readerBookPercent
+import com.example.data.prefs.ReaderFooterSlot
+import com.example.data.prefs.resolveReaderFooterSlots
 import com.example.data.prefs.ReaderSettings
 import com.example.data.prefs.ReaderTypographySettings
 import com.example.data.prefs.ReaderLayoutOptions
 import com.example.data.prefs.ReaderRoleFonts
 import com.example.data.prefs.ReaderRoleFont
 import com.example.data.prefs.ReaderFontFamily
-import com.example.data.prefs.ReaderMode
 import com.example.data.prefs.ReaderBookTypography
 import com.example.data.prefs.TypographyOverrideField
 import kotlinx.coroutines.delay
@@ -48,52 +54,285 @@ internal fun ReaderSettledSlider(value: Float, onValueChange: (Float) -> Unit,
     }, valueRange = valueRange, modifier = modifier)
 }
 
+/** Deterministic non-overlapping horizontal allocation for physical Left / Center / Right footer slots. */
+internal data class FooterSlotAllocation(
+    val leftMax: Int,
+    val centerMax: Int,
+    val rightMax: Int,
+    val centerX: Int
+)
+
+internal fun allocateFooterSlots(
+    totalWidth: Int,
+    gap: Int,
+    leftNatural: Int,
+    centerNatural: Int,
+    rightNatural: Int,
+    hasLeft: Boolean,
+    hasCenter: Boolean,
+    hasRight: Boolean
+): FooterSlotAllocation {
+    val width = totalWidth.coerceAtLeast(0)
+    val requestedGap = gap.coerceAtLeast(0)
+    val lNat = if (hasLeft) leftNatural.coerceAtLeast(0) else 0
+    val cNat = if (hasCenter) centerNatural.coerceAtLeast(0) else 0
+    val rNat = if (hasRight) rightNatural.coerceAtLeast(0) else 0
+
+    val activeCount = (if (hasLeft) 1 else 0) + (if (hasCenter) 1 else 0) + (if (hasRight) 1 else 0)
+    if (activeCount == 0 || width == 0) return FooterSlotAllocation(0, 0, 0, 0)
+    val safeGap = minOf(requestedGap, width / (activeCount.coerceAtLeast(2) * 2))
+    if (activeCount == 1) {
+        return FooterSlotAllocation(
+            leftMax = if (hasLeft) width else 0,
+            centerMax = if (hasCenter) width else 0,
+            rightMax = if (hasRight) width else 0,
+            centerX = if (hasCenter) ((width - minOf(cNat, width)) / 2).coerceAtLeast(0) else 0
+        )
+    }
+
+    if (!hasCenter) {
+        val avail = (width - safeGap).coerceAtLeast(0)
+        if (lNat + rNat <= avail) {
+            return FooterSlotAllocation(lNat, 0, rNat, 0)
+        }
+        val half = avail / 2
+        val lAlloc: Int
+        val rAlloc: Int
+        if (lNat <= half) {
+            lAlloc = lNat
+            rAlloc = (avail - lAlloc).coerceAtLeast(0)
+        } else if (rNat <= half) {
+            rAlloc = rNat
+            lAlloc = (avail - rAlloc).coerceAtLeast(0)
+        } else {
+            lAlloc = half
+            rAlloc = (avail - half).coerceAtLeast(0)
+        }
+        return FooterSlotAllocation(lAlloc, 0, rAlloc, 0)
+    }
+
+    if (!hasLeft) {
+        val avail = (width - safeGap).coerceAtLeast(0)
+        val cCap = minOf(cNat, width)
+        val centeredStart = (width - cCap) / 2
+        if (cNat <= width && centeredStart + cCap + safeGap + rNat <= width) {
+            return FooterSlotAllocation(0, cCap, rNat, centeredStart)
+        }
+        val half = avail / 2
+        val cAlloc = if (cNat <= half) cNat else if (rNat <= half) (avail - rNat).coerceAtLeast(0) else half
+        val rAlloc = (avail - cAlloc).coerceAtLeast(0)
+        val preferredCenterX = (width - cAlloc) / 2
+        val maxCenterX = (width - rAlloc - safeGap - cAlloc).coerceAtLeast(0)
+        return FooterSlotAllocation(0, cAlloc, rAlloc, preferredCenterX.coerceIn(0, maxCenterX))
+    }
+
+    if (!hasRight) {
+        val avail = (width - safeGap).coerceAtLeast(0)
+        val cCap = minOf(cNat, width)
+        val centeredStart = (width - cCap) / 2
+        if (cNat <= width && lNat + safeGap <= centeredStart) {
+            return FooterSlotAllocation(lNat, cCap, 0, centeredStart)
+        }
+        val half = avail / 2
+        val cAlloc = if (cNat <= half) cNat else if (lNat <= half) (avail - lNat).coerceAtLeast(0) else half
+        val lAlloc = (avail - cAlloc).coerceAtLeast(0)
+        val preferredCenterX = (width - cAlloc) / 2
+        val minCenterX = (lAlloc + safeGap).coerceAtMost((width - cAlloc).coerceAtLeast(0))
+        return FooterSlotAllocation(lAlloc, cAlloc, 0, preferredCenterX.coerceIn(minCenterX, (width - cAlloc).coerceAtLeast(0)))
+    }
+
+    // All three slots occupied.
+    val avail = (width - safeGap * 2).coerceAtLeast(0)
+    val trueCenterStart = (width - cNat) / 2
+    val maxSideForTrueCenter = trueCenterStart - safeGap
+    if (cNat <= width && maxSideForTrueCenter >= lNat && maxSideForTrueCenter >= rNat) {
+        return FooterSlotAllocation(lNat, cNat, rNat, trueCenterStart)
+    }
+
+    // Keep center natural when both outer slots still fit with a fair share.
+    val sideBudget = (avail - cNat).coerceAtLeast(0)
+    val minUsefulSide = minOf(48, avail / 4)
+    if (cNat <= avail && sideBudget >= minUsefulSide * 2) {
+        val halfSide = sideBudget / 2
+        val lAlloc = if (lNat <= halfSide) lNat else if (rNat <= halfSide) (sideBudget - rNat).coerceAtLeast(0) else halfSide
+        val rAlloc = (sideBudget - lAlloc).coerceAtLeast(0)
+        val minCenterX = lAlloc + safeGap
+        val maxCenterX = (width - rAlloc - safeGap - cNat).coerceAtLeast(minCenterX)
+        return FooterSlotAllocation(lAlloc, cNat, rAlloc, trueCenterStart.coerceIn(minCenterX, maxCenterX))
+    }
+
+    // Narrow extreme width: allocate fairly across all 3 slots without overlap or silent migration.
+    val sum = (lNat + cNat + rNat).coerceAtLeast(1)
+    val minShare = avail / 4
+    var lAlloc = ((avail.toLong() * lNat) / sum).toInt().coerceAtLeast(minOf(lNat, minShare))
+    var cAlloc = ((avail.toLong() * cNat) / sum).toInt().coerceAtLeast(minOf(cNat, minShare))
+    var rAlloc = ((avail.toLong() * rNat) / sum).toInt().coerceAtLeast(minOf(rNat, minShare))
+    var overflow = lAlloc + cAlloc + rAlloc - avail
+    while (overflow > 0) {
+        when {
+            lAlloc >= cAlloc && lAlloc >= rAlloc && lAlloc > 0 -> lAlloc--
+            cAlloc >= rAlloc && cAlloc > 0 -> cAlloc--
+            rAlloc > 0 -> rAlloc--
+            else -> break
+        }
+        overflow--
+    }
+    val remaining = (avail - (lAlloc + cAlloc + rAlloc)).coerceAtLeast(0)
+    if (remaining > 0) {
+        val giveCenter = minOf(remaining, (cNat - cAlloc).coerceAtLeast(0))
+        cAlloc += giveCenter
+        val rem2 = remaining - giveCenter
+        if (rem2 > 0) {
+            val giveLeft = minOf(rem2, (lNat - lAlloc).coerceAtLeast(0))
+            lAlloc += giveLeft
+            rAlloc += (rem2 - giveLeft).coerceAtLeast(0)
+        }
+    }
+    val minCenterX = lAlloc + safeGap
+    val maxCenterX = (width - rAlloc - safeGap - cAlloc).coerceAtLeast(minCenterX)
+    return FooterSlotAllocation(
+        leftMax = lAlloc,
+        centerMax = cAlloc,
+        rightMax = rAlloc,
+        centerX = ((width - cAlloc) / 2).coerceIn(minCenterX, maxCenterX)
+    )
+}
+
 @Composable
 internal fun ReaderStatusFooter(settings: ReaderFooterSettings, title: String, chapterIndex: Int,
     chapterCount: Int, chapterRatio: Float, currentPage: Int, totalPages: Int, pagesKnown: Boolean,
     background: Color, foreground: Color, preview: Boolean = false, approximatePages: Boolean = false,
+    compatibilityLabel: String? = null,
     onLeftCorner: (() -> Unit)? = null, onRightCorner: (() -> Unit)? = null,
     leftLabel:String = "", rightLabel:String = "") {
     // Keep this strip the same height when hidden: toggling it must not repaginate the book.
     Box(Modifier.fillMaxWidth().height(24.dp).background(background).testTag("reader_running_footer")) {
         if (!settings.enabled) return@Box
-        Row(Modifier.matchParentSize().padding(horizontal = settings.margin.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (settings.battery || settings.clock) {
-            val context = LocalContext.current
-            val status by produceState("", settings.battery, settings.clock, settings.twelveHour, preview) {
-                do {
-                    val battery = if (settings.battery) {
-                        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL,-1) ?: -1
-                        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE,100) ?: 100
-                        if (preview) "75%" else if (level >= 0 && scale > 0) "${level*100/scale}%" else ""
-                    } else ""
-                    val clock = if (settings.clock) SimpleDateFormat(
-                        if (settings.twelveHour) "h:mm a" else "HH:mm", Locale.getDefault()).format(Date()) else ""
-                    value = listOf(battery,clock).filter(String::isNotBlank).joinToString(" · ")
-                    delay(60_000L - System.currentTimeMillis()%60_000L)
-                } while (true)
+        val context = LocalContext.current
+        val deviceStatus by produceState("" to "", settings.battery, settings.clock, settings.twelveHour, preview) {
+            if (!settings.battery && !settings.clock) {
+                value = "" to ""
+                return@produceState
             }
-            Text(status, fontSize = settings.fontSize.sp, color = foreground.copy(alpha=.8f), maxLines=1)
+            do {
+                val battery = if (settings.battery) {
+                    if (preview) "75%"
+                    else {
+                        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                        if (level >= 0 && scale > 0) "${level * 100 / scale}%" else ""
+                    }
+                } else ""
+                val clock = if (settings.clock) SimpleDateFormat(
+                    if (settings.twelveHour) "h:mm a" else "HH:mm", Locale.getDefault()
+                ).format(Date()) else ""
+                value = battery to clock
+                if (preview) break
+                delay(60_000L - System.currentTimeMillis() % 60_000L)
+            } while (true)
         }
-        val page = if (settings.chapterPages && pagesKnown && totalPages > 0)
-            (if (approximatePages) "~" else "") + "${currentPage.coerceIn(0,totalPages-1)+1}/$totalPages" else ""
-        val bookPages = if (settings.bookPages && pagesKnown && totalPages > 0 && chapterCount > 0) {
-            val total = totalPages.toLong()*chapterCount
-            val current = totalPages.toLong()*chapterIndex.coerceIn(0,chapterCount-1)+currentPage.coerceIn(0,totalPages-1)+1
-            "~$current/$total"
-        } else ""
-        Text(listOf(if (settings.title) title else "",page,bookPages).filter(String::isNotBlank).joinToString(" · "),
-            fontSize = settings.fontSize.sp, color = foreground.copy(alpha=.65f), maxLines=1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (settings.bookProgress) Text("${readerBookPercent(chapterIndex,chapterCount,chapterRatio)}%",
-            fontSize = settings.fontSize.sp, color = foreground.copy(alpha=.8f), maxLines=1)
+        val resolved = resolveReaderFooterSlots(
+            settings = settings,
+            title = title,
+            chapterIndex = chapterIndex,
+            chapterCount = chapterCount,
+            chapterRatio = chapterRatio,
+            currentPage = currentPage,
+            totalPages = totalPages,
+            pagesKnown = pagesKnown,
+            approximatePages = approximatePages,
+            compatibilityLabel = compatibilityLabel,
+            batteryText = deviceStatus.first,
+            clockText = deviceStatus.second
+        )
+        // Left/Center/Right are strictly physical viewport edges regardless of RTL locale or book direction.
+        val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.roundToPx() }
+        Layout(
+            content = {
+                if (resolved.left.isNotEmpty()) {
+                    Text(
+                        text = resolved.left,
+                        fontSize = settings.fontSize.sp,
+                        color = foreground.copy(alpha = .75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Left,
+                        modifier = Modifier
+                            .layoutId("left")
+                            .semantics { contentDescription = resolved.left }
+                            .testTag("reader_footer_slot_left")
+                    )
+                }
+                if (resolved.center.isNotEmpty()) {
+                    Text(
+                        text = resolved.center,
+                        fontSize = settings.fontSize.sp,
+                        color = foreground.copy(alpha = .75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .layoutId("center")
+                            .semantics { contentDescription = resolved.center }
+                            .testTag("reader_footer_slot_center")
+                    )
+                }
+                if (resolved.right.isNotEmpty()) {
+                    Text(
+                        text = resolved.right,
+                        fontSize = settings.fontSize.sp,
+                        color = foreground.copy(alpha = .75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Right,
+                        modifier = Modifier
+                            .layoutId("right")
+                            .semantics { contentDescription = resolved.right }
+                            .testTag("reader_footer_slot_right")
+                    )
+                }
+            },
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = settings.margin.dp)
+        ) { measurables, constraints ->
+            val maxW = constraints.maxWidth
+            val maxH = constraints.maxHeight
+            val leftM = measurables.firstOrNull { it.layoutId == "left" }
+            val centerM = measurables.firstOrNull { it.layoutId == "center" }
+            val rightM = measurables.firstOrNull { it.layoutId == "right" }
+            val alloc = allocateFooterSlots(
+                totalWidth = maxW,
+                gap = gapPx,
+                leftNatural = leftM?.maxIntrinsicWidth(maxH) ?: 0,
+                centerNatural = centerM?.maxIntrinsicWidth(maxH) ?: 0,
+                rightNatural = rightM?.maxIntrinsicWidth(maxH) ?: 0,
+                hasLeft = leftM != null,
+                hasCenter = centerM != null,
+                hasRight = rightM != null
+            )
+            val looseH = Constraints(minWidth = 0, maxWidth = 0, minHeight = 0, maxHeight = maxH)
+            val leftP = leftM?.measure(looseH.copy(maxWidth = alloc.leftMax))
+            val centerP = centerM?.measure(looseH.copy(maxWidth = alloc.centerMax))
+            val rightP = rightM?.measure(looseH.copy(maxWidth = alloc.rightMax))
+            layout(maxW, maxH) {
+                leftP?.place(0, ((maxH - leftP.height) / 2).coerceAtLeast(0))
+                centerP?.let {
+                    val activeCount = listOfNotNull(leftP, centerP, rightP).size
+                    val gap = minOf(gapPx, maxW / (activeCount.coerceAtLeast(2) * 2))
+                    val low = (leftP?.width?.plus(gap) ?: 0).coerceAtMost(maxW - it.width)
+                    val high = (maxW - (rightP?.width?.plus(gap) ?: 0) - it.width).coerceAtLeast(low)
+                    val x = ((maxW - it.width) / 2).coerceIn(low, high)
+                    it.place(x, ((maxH - it.height) / 2).coerceAtLeast(0))
+                }
+                rightP?.place((maxW - rightP.width).coerceAtLeast(0), ((maxH - rightP.height) / 2).coerceAtLeast(0))
+            }
         }
         // The two hit regions are within the already reserved 24dp footer only.
         // No touch-target expansion into the reading text, and no added layout space.
-        if(!preview && onLeftCorner!=null) FooterCorner(Modifier.align(Alignment.CenterStart),leftLabel,onLeftCorner)
-        if(!preview && onRightCorner!=null) FooterCorner(Modifier.align(Alignment.CenterEnd),rightLabel,onRightCorner)
+        if (!preview && onLeftCorner != null) FooterCorner(Modifier.align(androidx.compose.ui.AbsoluteAlignment.CenterLeft), leftLabel, onLeftCorner)
+        if (!preview && onRightCorner != null) FooterCorner(Modifier.align(androidx.compose.ui.AbsoluteAlignment.CenterRight), rightLabel, onRightCorner)
     }
 }
 
@@ -106,6 +345,42 @@ private fun FooterCorner(modifier:Modifier,label:String,action:()->Unit) {
     }.pointerInput(Unit){detectTapGestures(onTap={latest()})})
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FooterSlotPicker(
+    itemLabel: String,
+    selected: ReaderFooterSlot,
+    testTagPrefix: String,
+    onSelect: (ReaderFooterSlot) -> Unit
+) {
+    val slots = ReaderFooterSlot.entries
+    SingleChoiceSegmentedButtonRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .testTag(testTagPrefix)
+    ) {
+        slots.forEachIndexed { index, slot ->
+            val slotLabel = stringResource(
+                when (slot) {
+                    ReaderFooterSlot.LEFT -> R.string.footer_slot_left
+                    ReaderFooterSlot.CENTER -> R.string.footer_slot_center
+                    ReaderFooterSlot.RIGHT -> R.string.footer_slot_right
+                }
+            )
+            SegmentedButton(
+                selected = selected == slot,
+                onClick = { onSelect(slot) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = slots.size),
+                label = { Text(slotLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = Modifier
+                    .semantics { contentDescription = "$itemLabel placement: $slotLabel" }
+                    .testTag("${testTagPrefix}_${slot.name.lowercase(Locale.ROOT)}")
+            )
+        }
+    }
+}
+
 @Composable
 internal fun ReaderFooterControls(settings: ReaderFooterSettings, update: (ReaderFooterSettings.() -> ReaderFooterSettings) -> Unit) {
     Text("Status preview", style = MaterialTheme.typography.titleMedium)
@@ -113,17 +388,23 @@ internal fun ReaderFooterControls(settings: ReaderFooterSettings, update: (Reade
         MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, preview = true)
     ReaderSwitchRow("Show reader footer", "Keeps the viewport stable", settings.enabled, "footer_enabled") { checked -> update { copy(enabled=checked) } }
     ReaderSwitchRow("Chapter title", "Current chapter", settings.title, "footer_title") { checked -> update { copy(title=checked) } }
+    FooterSlotPicker("Chapter title", settings.titleSlot, "footer_slot_title") { slot -> update { copy(titleSlot = slot) } }
     ReaderSwitchRow("Chapter page count", "Exact in Paged; approximate screenfuls in Continuous Flow", settings.chapterPages, "footer_pages") { checked -> update { copy(chapterPages=checked) } }
+    FooterSlotPicker("Chapter page count", settings.chapterPagesSlot, "footer_slot_chapter_pages") { slot -> update { copy(chapterPagesSlot = slot) } }
     ReaderSwitchRow("Estimated book pages", "Rough estimate from the current chapter length", settings.bookPages, "footer_book_pages") { checked -> update { copy(bookPages=checked) } }
+    FooterSlotPicker("Estimated book pages", settings.bookPagesSlot, "footer_slot_book_pages") { slot -> update { copy(bookPagesSlot = slot) } }
     ReaderSwitchRow("Book progress", "Estimated from chapters and current position", settings.bookProgress, "footer_progress") { checked -> update { copy(bookProgress=checked) } }
+    FooterSlotPicker("Book progress", settings.bookProgressSlot, "footer_slot_book_progress") { slot -> update { copy(bookProgressSlot = slot) } }
     ReaderSwitchRow("Battery", "Current phone battery", settings.battery, "footer_battery") { checked -> update { copy(battery=checked) } }
+    FooterSlotPicker("Battery", settings.batterySlot, "footer_slot_battery") { slot -> update { copy(batterySlot = slot) } }
     ReaderSwitchRow("Clock", "Local time", settings.clock, "footer_clock") { checked -> update { copy(clock=checked) } }
+    FooterSlotPicker("Clock", settings.clockSlot, "footer_slot_clock") { slot -> update { copy(clockSlot = slot) } }
     ReaderSwitchRow("12-hour clock", "Use AM / PM", settings.twelveHour, "footer_12h") { checked -> update { copy(twelveHour=checked) } }
     Text("Text size: ${settings.fontSize} sp")
     ReaderSettledSlider(settings.fontSize.toFloat(), { value -> update { copy(fontSize=value.roundToInt()) } }, 8f..16f)
     Text("Side margin: ${settings.margin} dp")
     ReaderSettledSlider(settings.margin.toFloat(), { value -> update { copy(margin=value.roundToInt()) } }, 4f..24f)
-    OutlinedButton(onClick={update{ReaderFooterSettings()}},modifier=Modifier.fillMaxWidth()){Text("Reset status footer")}
+    OutlinedButton(onClick={update{ReaderFooterSettings()}},modifier=Modifier.fillMaxWidth().testTag("footer_reset_button")){Text("Reset status footer")}
 }
 
 @OptIn(ExperimentalLayoutApi::class)

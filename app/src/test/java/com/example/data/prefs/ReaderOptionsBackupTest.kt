@@ -95,4 +95,46 @@ class ReaderOptionsBackupTest {
         assertFalse(partial.footer.battery)
         assertEquals(current.focus,partial.focus)
     }
+
+    @Test fun partialBackupPreservesUnspecifiedFooterPlacementSlots() {
+        val current = ReaderSettings(
+            footer = ReaderFooterSettings(
+                title = true,
+                chapterPages = true,
+                clock = true,
+                titleSlot = ReaderFooterSlot.CENTER,
+                chapterPagesSlot = ReaderFooterSlot.RIGHT,
+                clockSlot = ReaderFooterSlot.RIGHT
+            )
+        )
+        val roundTrip = ReaderOptionsBackup.decodeGlobal(
+            ReaderOptionsBackup.encodeGlobal(current),
+            ReaderSettings(),
+            emptySet()
+        )
+        assertEquals(ReaderFooterSlot.CENTER, roundTrip.footer.titleSlot)
+        assertEquals(ReaderFooterSlot.RIGHT, roundTrip.footer.chapterPagesSlot)
+        assertEquals(ReaderFooterSlot.RIGHT, roundTrip.footer.clockSlot)
+
+        // Legacy backup with no slot keys keeps current placement choices intact.
+        val legacyPartial = ReaderOptionsBackup.decodeGlobal(
+            JSONObject("""{"footer":{"battery":true}}"""),
+            current,
+            emptySet()
+        )
+        assertTrue(legacyPartial.footer.battery)
+        assertEquals(ReaderFooterSlot.CENTER, legacyPartial.footer.titleSlot)
+        assertEquals(ReaderFooterSlot.RIGHT, legacyPartial.footer.chapterPagesSlot)
+        assertEquals(ReaderFooterSlot.RIGHT, legacyPartial.footer.clockSlot)
+
+        // Updating one slot does not reset any sibling slot.
+        val singleSlot = ReaderOptionsBackup.decodeGlobal(
+            JSONObject("""{"footer":{"titleSlot":"LEFT"}}"""),
+            current,
+            emptySet()
+        )
+        assertEquals(ReaderFooterSlot.LEFT, singleSlot.footer.titleSlot)
+        assertEquals(ReaderFooterSlot.RIGHT, singleSlot.footer.chapterPagesSlot)
+        assertEquals(ReaderFooterSlot.RIGHT, singleSlot.footer.clockSlot)
+    }
 }

@@ -415,9 +415,7 @@ fun TtsControlsModalSheet(
     var customMinutesInput by remember { mutableStateOf("20") }
     val overlayState by FloatingOverlayController.state.collectAsStateWithLifecycle()
     val exportProgress by ExportStateHolder.state.collectAsStateWithLifecycle()
-    val canDrawOverlay = remember(overlayState.userEnabled) {
-        Settings.canDrawOverlays(context)
-    }
+    val canDrawOverlay = overlayState.overlayPermission
 
     // Filtered voices strictly matching the chosen Language / Locale
     val filteredVoices = remember(ttsState.availableVoices, ttsState.selectedLocaleTag) {
@@ -955,7 +953,7 @@ fun InAppFloatingTtsPopup(
     // With the permission granted the bubble floats over LexiVoice too, so mounting this
     // one as well would put two players on the screen.
     val context = LocalContext.current
-    if (Settings.canDrawOverlays(context)) return
+    if (overlayState.overlayPermission) return
     // Nothing to play means nothing to show: without this the popup mounted a placeholder
     // card ("Open an EPUB or Audiobook to play") on every screen and sat on their headers
     // (Phase 10, bug 2). A paused session still resolves to a source, so pausing keeps the
@@ -1122,7 +1120,7 @@ fun InAppFloatingTtsPopup(
                     // The overlay permission is what lets the bubble leave the app. Without
                     // it setVisibleInternal used to do nothing at all, so the feature failed
                     // silently (Phase 11A, bug 1). One prompt, where the player is.
-                    if (!Settings.canDrawOverlays(context)) {
+                    if (!overlayState.overlayPermission) {
                         TextButton(
                             onClick = {
                                 val intent = Intent(

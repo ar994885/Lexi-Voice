@@ -351,6 +351,15 @@ class AudioExportService : Service() {
                         )
                     }
                 }
+            } catch (e: StaleRetryPlanException) {
+                val reason = e.message ?: "Retry selection changed. Open Recent exports."
+                ExportStateHolder.updateForRun(runId) {
+                    it.copy(
+                        isRunning = false, isCompleted = false, isPaused = false,
+                        errorMessage = reason, runLedger = null
+                    )
+                }
+                showCompletionNotification(title = "Refresh retry selection", text = reason)
             } catch (e: Exception) {
                 val existing = runStore.findByRunId(runId)
                 val friendlyError = if (StoragePreflight.isOutOfSpaceError(e)) {
@@ -632,6 +641,10 @@ class AudioExportService : Service() {
         const val ACTION_RESUME_EXPORT = "com.example.export.RESUME"
 
         fun startExport(context: Context, config: ExportBatchConfig): ExportReservationResult {
+            config.retryContext?.let { retry ->
+                ExportRetryPlanner.staleContextReason(retry, ExportRunStore.getInstance(context).ledgers.value)
+                    ?.let { return ExportReservationResult.RejectedInvalid(it) }
+            }
             val reservation = ExportStateHolder.tryReserveRun(config)
             if (reservation is ExportReservationResult.Accepted) {
                 val intent = Intent(context, AudioExportService::class.java)

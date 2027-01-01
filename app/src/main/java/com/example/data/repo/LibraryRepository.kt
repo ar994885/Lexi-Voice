@@ -363,21 +363,7 @@ class LibraryRepository(
         entity
     }
 
-    /**
-     * The document id of a SAF URI, which is what identifies a file rather than the
-     * route it was reached by. The picker hands out
-     * content://authority/document/<id>; a folder scan stores
-     * content://authority/tree/<tree>/document/<id> for the same file.
-     */
-    private fun documentIdOf(fileKey: String): String? =
-        fileKey.substringAfterLast("/document/", "").takeIf { it.isNotBlank() }
-
-    /**
-     * True when this exact file is already indexed from a folder the user added.
-     *
-     * Deliberately exact: the document id has to match, so two different books that
-     * happen to share a title and a size are never confused for one another.
-     */
+    /** Find only exact or canonically proven matches; opaque provider IDs are not global. */
     suspend fun findFolderDuplicateForImport(uri: Uri): BookEntity? = withContext(Dispatchers.IO) {
         val rawUri = uri.toString()
         val canonicalKey = CanonicalMediaIdentity.fileIdentityOf(rawUri)
@@ -392,13 +378,9 @@ class LibraryRepository(
                 if (target != null && !target.isAliasHidden) return@withContext target
             }
         }
-        val exact = bookDao.getBookByFileKey(rawUri)?.takeIf { !it.isAliasHidden }
-        if (exact != null) return@withContext exact
-        val pickedId = documentIdOf(rawUri) ?: return@withContext null
-        bookDao.getAllBooksOnce().firstOrNull { existing ->
-            !existing.isAliasHidden &&
-                documentIdOf(existing.fileKey) == pickedId
-        }
+        // An ID's "/document/" suffix alone is not identity: two providers may use
+        // the same value. Unknown routes must stay independent.
+        bookDao.getBookByFileKey(rawUri)?.takeIf { !it.isAliasHidden }
     }
 
     suspend fun importSingleEpubUriChecked(
@@ -1226,13 +1208,13 @@ class LibraryRepository(
             )
         ) {
             if (activeKeys.isEmpty()) {
-                bookDao.deleteAllInFolder(folder.uriOrPath)
+                bookDao.deleteAutoScannedInFolder(folder.uriOrPath)
             } else if (activeKeys.size <= 900) {
                 bookDao.deleteMissingInFolder(folder.uriOrPath, activeKeys)
             } else {
                 val activeSet = activeKeys.toHashSet()
                 existingMap.values.filter { it.fileKey !in activeSet }.forEach {
-                    bookDao.deleteBookById(it.id)
+                    bookDao.deleteAutoScannedBookById(it.id)
                 }
             }
         }

@@ -266,7 +266,7 @@ interface BookDao {
     @Query("UPDATE books SET isHidden = :isHidden WHERE id = :bookId")
     suspend fun updateBookHidden(bookId: Long, isHidden: Boolean)
 
-    @Query("DELETE FROM books WHERE folderKey = :folderKey AND fileKey NOT IN (:activeKeys)")
+    @Query("DELETE FROM books WHERE folderKey = :folderKey AND provenance != 'MANUAL_IMPORT' AND fileKey NOT IN (:activeKeys)")
     suspend fun deleteMissingInFolder(folderKey: String, activeKeys: List<String>)
 
     @Query("DELETE FROM books WHERE folderKey = :folderKey")
@@ -274,6 +274,10 @@ interface BookDao {
 
     @Query("DELETE FROM books WHERE folderKey = :folderKey AND provenance != 'MANUAL_IMPORT'")
     suspend fun deleteAutoScannedInFolder(folderKey: String)
+
+    /** Large scan batches still check provenance at deletion time. */
+    @Query("DELETE FROM books WHERE id = :bookId AND provenance != 'MANUAL_IMPORT'")
+    suspend fun deleteAutoScannedBookById(bookId: Long)
 
     @Query("DELETE FROM books WHERE id = :bookId")
     suspend fun deleteBookById(bookId: Long)

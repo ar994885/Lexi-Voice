@@ -229,7 +229,9 @@ class SessionExportObserver(
             val targetedRetryConfig = if (ledger != null && targetedRetryMode != null) {
                 ExportRetryPlanner.buildConfigForMode(ledger, targetedRetryMode)
             } else {
-                capturedConfig?.copy(runId = "")
+                // A rejected targeted plan with no ledger must not resurrect a stale
+                // captured configuration. Current actionable lineage is in Recent exports.
+                capturedConfig?.takeIf { it.retryContext == null }?.copy(runId = "")
             }
             recordTerminal(
                 ExportKind.AUDIOBOOK,

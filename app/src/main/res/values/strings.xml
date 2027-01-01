@@ -52,6 +52,11 @@
     <string name="cd_more_options">Library options</string>
     <string name="library_search_placeholder">Search books by title or author…</string>
     <string name="library_continue_reading">Continue reading</string>
+    <string name="library_continue">Continue</string>
+    <string name="library_continue_empty_hint">Open a book to continue</string>
+    <string name="footer_slot_left">Left</string>
+    <string name="footer_slot_center">Center</string>
+    <string name="footer_slot_right">Right</string>
     <string name="library_your_books">Your books</string>
     <string name="library_book_count">%1$d</string>
     <string name="library_filters">Filters</string>

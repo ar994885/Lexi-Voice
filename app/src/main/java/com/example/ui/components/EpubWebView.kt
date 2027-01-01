@@ -762,12 +762,17 @@ fun EpubWebView(
     captureHandoffAnchor: Boolean = false,
     onHandoffAnchorCaptured: (Int) -> Unit = {},
     initialHandoffSentence: Int? = null,
-    initialHandoffRatio: Float? = null
+    initialHandoffRatio: Float? = null,
+    onBenchmarkPort: ((ReaderBenchmarkPort) -> Unit)? = null,
+    benchmarkOccluded: Boolean = false
 ) {
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
     val publisherFontScript = remember(context) { context.assets.open("reader-publisher-fonts.js").bufferedReader().use { it.readText() } }
-    val typographyAidsScript = remember(context) { context.assets.open("reader-typography-aids.js").bufferedReader().use { it.readText() } }
+    val typographyAidsScript = remember(context) {
+        context.assets.open("reader-typography-aids.js").bufferedReader().use { it.readText() } +
+            "\n" + context.assets.open("reader-surface-contrast.js").bufferedReader().use { it.readText() }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -776,6 +781,24 @@ fun EpubWebView(
     var zipOpenCompleted by remember(fileKey, isDirectPath) { mutableStateOf(fileKey.isBlank()) }
     var webViewRef by remember { mutableStateOf<LexiBookWebView?>(null) }
     var surfaceRef by remember { mutableStateOf<ReaderChapterSurface<LexiBookWebView>?>(null) }
+    // INVISIBLE retains the actual viewport/layout and suppresses drawing and
+    // accessibility while an isolated benchmark surface owns the screen.
+    // Do not call pauseTimers(): that pauses every WebView, including the benchmark.
+    DisposableEffect(surfaceRef, benchmarkOccluded) {
+        val surface = surfaceRef
+        val priorVisibility = surface?.visibility
+        val priorAccessibility = surface?.importantForAccessibility
+        if (benchmarkOccluded && surface != null) {
+            surface.visibility = android.view.View.INVISIBLE
+            surface.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        onDispose {
+            if (benchmarkOccluded && surface != null && !surface.isDisposed) {
+                priorVisibility?.let { surface.visibility = it }
+                priorAccessibility?.let { surface.importantForAccessibility = it }
+            }
+        }
+    }
     var lastLoadedKey by remember { mutableStateOf("") }
     var pageLoadedKey by remember { mutableStateOf("") }
     var renderGeneration by remember { mutableIntStateOf(0) }
@@ -792,6 +815,7 @@ fun EpubWebView(
     val latestOnScroll by rememberUpdatedState(onScrollChanged)
     val latestOnScrollFraction by rememberUpdatedState(onScrollFractionChanged)
     val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
+    val latestBenchmarkPortCallback by rememberUpdatedState(onBenchmarkPort)
     val latestCaptureHandoffAnchor by rememberUpdatedState(captureHandoffAnchor)
     val latestOnHandoffAnchorCaptured by rememberUpdatedState(onHandoffAnchorCaptured)
     val latestInitialHandoffSentence by rememberUpdatedState(initialHandoffSentence)
@@ -1023,9 +1047,8 @@ wv.evaluateJavascript("window.lexiGoToPage && window.lexiGoToPage(${trigger.firs
                 if (effectivePagedMode) {
                     wv.evaluateJavascript("window.lexiFlipPage && window.lexiFlipPage(${trigger.first});", null)
                 } else {
-                    val scrollDelta = (wv.height * 0.85f).toInt() * trigger.first
                     if (wv.canScrollVertically(trigger.first)) latestPageTurnHaptic()
-                    wv.evaluateJavascript("window.scrollBy({top: $scrollDelta, behavior: 'smooth'});", null)
+                    wv.evaluateJavascript(buildFlowPageStepScript(wv.height, trigger.first), null)
                 }
             }
         }
@@ -1402,6 +1425,7 @@ surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, ac
     pageLoadedKey = lastLoadedKey
     initialFraction?.let { lastHandledFractionTs = it.second }
     latestOnDocumentPresented()
+    latestBenchmarkPortCallback?.invoke(ReaderBenchmarkPort(wv, token, { isDisplayed(wv) && wv.chapterLoadToken == token }, false))
     // The real restored position becomes authoritative. Loading-time scroll events were suppressed.
     latestOnScroll(wv.scrollY)
     latestOnScrollFraction(wv.currentScrollFraction())
@@ -1927,6 +1951,10 @@ internal fun buildThemeInjectionScript(
             cursor: pointer;
             border-radius: 4px;
         }
+        /* Sentence inline paint corrections yield to live/user highlights. */
+        [data-lexi-surface-fg="1"]:not(.lexi-active):not(.lexi-user-hl):not(.lexi-active *):not(.lexi-user-hl *) {
+            color: var(--lexi-local-foreground) !important;
+        }
         .lexi-s.lexi-active {
             background-color: $hiBgHex !important;
             color: $hiTextHex !important;
@@ -1965,6 +1993,11 @@ internal fun buildThemeInjectionScript(
     val effectiveAdvanced = if (usePublisher) typography else typography.copy(publisherTypography = false)
     val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$customScrollMarginCss\n$typographyOverrideCss\n$commonCss\n${effectiveAdvanced.css()}\n${effectiveAdvanced.condenseCss(isPaged = condenseIsPaged)}\n${typography.shadowCss()}\n$decorCss\n$aidsCss\n$annotationCss")
     val typographyConfigJson = buildTypographyAidsConfigJson(settings, effectiveAdvanced)
+    val contrastConfig = JSONObject().apply {
+        put("enabled", usePublisher && !decor.overridePublisherColors)
+        put("background", bgHex)
+        put("foreground", textHex)
+    }.toString()
 
     return """
         (function(){
@@ -2080,7 +2113,7 @@ internal fun buildThemeInjectionScript(
           // Styling is not a navigation event. The scroll host explicitly requests the
           // entry effect for a loaded document; the paged engine owns its own transforms.
         })();
-    """.trimIndent() + "\nwindow.__lexiTypographyConfig = $typographyConfigJson;\nif (window.lexiApplyTypographyAids && document.body) { window.lexiApplyTypographyAids(document.body, window.__lexiTypographyConfig); }"
+    """.trimIndent() + "\nwindow.__lexiTypographyConfig = $typographyConfigJson;\nwindow.__lexiSurfaceContrastConfig = $contrastConfig;\nif (window.lexiApplyTypographyAids && document.body) { window.lexiApplyTypographyAids(document.body, window.__lexiTypographyConfig); }"
 }
 
 internal fun buildTypographyAidsConfigJson(
@@ -2268,6 +2301,7 @@ internal fun buildUserCustomCssScript(customCss: String): String {
           }
           if (el.textContent !== '$escaped') el.textContent = '$escaped';
           parent.appendChild(el);
+          if (window.lexiApplySurfaceContrast) window.lexiApplySurfaceContrast();
         })();
     """.trimIndent()
 }

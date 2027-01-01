@@ -168,7 +168,11 @@ class ExportRunStore(
             // Do not evict the only ledger that can finalize an outstanding transaction.
             // The visible Recent list still has its existing ten-row cap.
             val recoveryRunIds = _journalEntries.value.map { it.runId }.toSet()
-            val retained = all.take(MAX_PERSISTED_RUNS).map { it.runId }.toSet() + recoveryRunIds
+            // A running targeted retry must revalidate its parent after storage
+            // recovery even when that parent would otherwise be the eleventh row.
+            val activeParentIds = all.filter { it.isActive }.mapNotNull { it.parentRunId }.toSet()
+            val retained = all.take(MAX_PERSISTED_RUNS).map { it.runId }.toSet() +
+                recoveryRunIds + activeParentIds
             val updated = all.filter { it.runId in retained }
             writeRunsLocked(updated)
             _ledgers.value = updated
