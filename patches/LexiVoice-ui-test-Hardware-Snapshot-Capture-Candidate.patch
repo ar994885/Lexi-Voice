@@ -1,0 +1,114 @@
+diff --git a/app/src/main/java/com/example/ui/components/PageTurnCompositorModel.kt b/app/src/main/java/com/example/ui/components/PageTurnCompositorModel.kt
+index 4bdba01..ab47e7e 100644
+--- a/app/src/main/java/com/example/ui/components/PageTurnCompositorModel.kt
++++ b/app/src/main/java/com/example/ui/components/PageTurnCompositorModel.kt
+@@ -628,6 +628,11 @@ internal fun hasVisibleSampleAlpha(argbSamples: IntArray): Boolean {
+     return false
+ }
+ 
++/** HardwareRenderer is available from API 29. Retain the software path only for
++ * genuinely software-rendered views or devices without this hardware API. */
++internal fun shouldUseHardwareSnapshot(sdkInt: Int, hardwareAccelerated: Boolean): Boolean =
++    sdkInt >= 29 && hardwareAccelerated
++
+ /** Tracks memory and lifetime of a bounded 2-slot viewport snapshot pool. */
+ internal class SnapshotPoolStats {
+     var allocations: Int = 0
+diff --git a/app/src/main/java/com/example/ui/components/PageTurnCompositorView.kt b/app/src/main/java/com/example/ui/components/PageTurnCompositorView.kt
+index 92939f8..10fb1a0 100644
+--- a/app/src/main/java/com/example/ui/components/PageTurnCompositorView.kt
++++ b/app/src/main/java/com/example/ui/components/PageTurnCompositorView.kt
+@@ -202,6 +202,7 @@ internal class WebViewViewportSnapshotCapturer(
+     private val pool: ViewportSnapshotPool = ViewportSnapshotPool()
+ ) : ViewportSnapshotCapturer {
+     private val sampleBuffer = IntArray(64)
++    private var lastLoggedHardwareBackend: Boolean? = null
+ 
+     override fun capture(view: View, paperColor: Int, slot: SnapshotSlot): SnapshotCaptureResult =
+         captureVerified(view, paperColor, slot, null)
+@@ -228,29 +229,44 @@ internal class WebViewViewportSnapshotCapturer(
+             }
+             return hasVisibleSampleAlpha(sampleBuffer) && (proof == null || proof.matches(bitmap, paperColor))
+         }
++        val hardware = shouldUseHardwareSnapshot(Build.VERSION.SDK_INT, view.isHardwareAccelerated)
+         return try {
+-            // Do not prefill opaque paper before checking that anything was painted.
++            // The software path can produce a geometrically correct, opaque bitmap with
++            // malformed glyphs, clipped backgrounds or distorted cover images. The sparse
++            // DOM proof cannot reliably distinguish these pixels from the live GPU page.
++            // On a hardware-accelerated WebView, use the hardware raster as the primary
++            // path for BOTH snapshots. Never accept an unproven software substitute after
++            // a hardware failure; the controller already has an explicit safe fallback.
+             bitmap.eraseColor(Color.TRANSPARENT)
+-            val canvas = Canvas(bitmap)
+-            canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+-            view.draw(canvas)
+-            if (valid()) {
+-                SnapshotCaptureResult.Success(bitmap)
+-            } else if (Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated &&
+-                captureHardware(view, bitmap) && valid()) {
+-                Log.d("LexiReaderRender", "native snapshot recovered with hardware raster")
++            val captured = when {
++                hardware && Build.VERSION.SDK_INT >= 29 -> captureHardware(view, bitmap)
++                else -> {
++                    val canvas = Canvas(bitmap)
++                    canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
++                    view.draw(canvas)
++                    true
++                }
++            }
++            if (captured && valid()) {
++                if (lastLoggedHardwareBackend != hardware) {
++                    lastLoggedHardwareBackend = hardware
++                    Log.d("LexiReaderRender", "native snapshot backend: " +
++                        (if (hardware) "hardware" else "legacy software"))
++                }
+                 SnapshotCaptureResult.Success(bitmap)
+             } else {
+-                Log.w("LexiReaderRender", "native snapshot rejected: paint geometry mismatch")
++                Log.w("LexiReaderRender", "native snapshot rejected: " +
++                    (if (hardware) "hardware" else "legacy software") + " paint failed validation")
+                 SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH)
+             }
+         } catch (_: Throwable) {
+-            SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_FAILED)
++            SnapshotCaptureResult.Failure(if (hardware) EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH
++                else EffectiveTurnReason.CAPTURE_FAILED)
+         }
+     }
+ 
+-    // Only a recovery path for a software raster that demonstrably disagrees with the DOM.
+-    // A hardware RecordingCanvas avoids reusing software-painted multicolumn fragments.
++    // A hardware RecordingCanvas avoids reusing software-painted multicolumn
++    // fragments and is consistent with the hardware-accelerated live WebView.
+     @android.annotation.TargetApi(29)
+     private fun captureHardware(view: View, target: Bitmap): Boolean {
+         val width = target.width
+diff --git a/app/src/test/java/com/example/ui/PageTurnCompositorModelTest.kt b/app/src/test/java/com/example/ui/PageTurnCompositorModelTest.kt
+index 68108b2..6cea85e 100644
+--- a/app/src/test/java/com/example/ui/PageTurnCompositorModelTest.kt
++++ b/app/src/test/java/com/example/ui/PageTurnCompositorModelTest.kt
+@@ -15,6 +15,7 @@ import com.example.ui.components.computeNativeCurlGeometry
+ import com.example.ui.components.computeNativeSettleDurationMs
+ import com.example.ui.components.easeOutCubic
+ import com.example.ui.components.hasVisibleSampleAlpha
++import com.example.ui.components.shouldUseHardwareSnapshot
+ import com.example.ui.components.shouldCommitNativeTurn
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertFalse
+@@ -317,6 +318,15 @@ class PageTurnCompositorModelTest {
+         assertEquals(1000f, start.topFoldX, 1e-2f)
+     }
+ 
++    @Test
++    fun `hardware accelerated supported view uses hardware snapshot while legacy retains software`() {
++        assertTrue(shouldUseHardwareSnapshot(29, true))
++        assertTrue(shouldUseHardwareSnapshot(35, true))
++        assertFalse(shouldUseHardwareSnapshot(28, true))
++        assertFalse(shouldUseHardwareSnapshot(35, false))
++        assertFalse(shouldUseHardwareSnapshot(26, false))
++    }
++
+     @Test
+     fun `easing duration and snapshot helpers behave accurately`() {
+         assertEquals(0f, easeOutCubic(0f), 1e-5f)
