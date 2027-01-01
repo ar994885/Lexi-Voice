@@ -28,6 +28,7 @@ import androidx.media.session.MediaButtonReceiver
 import com.example.BuildConfig
 import com.example.LexiVoiceApplication
 import com.example.MainActivity
+import com.example.R
 import com.example.audiobook.M4bPlaybackService
 import com.example.audiobook.M4bPlayerStateHolder
 import com.example.data.db.BookCharacterEntity
@@ -2772,7 +2773,7 @@ class TtsPlaybackService : Service() {
         val dismissPausedPending = servicePendingIntent(5, ACTION_DISMISS_PAUSED)
 
         return NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_TTS_PLAYBACK)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_notification_lexivoice)
             .setLargeIcon(coverArt)
             .setContentTitle(st.bookTitle.ifBlank { "LexiVoice TTS" })
             .setContentText(st.currentSentenceText.ifBlank { st.chapterTitle })

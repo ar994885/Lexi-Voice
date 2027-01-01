@@ -29,6 +29,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.room.withTransaction
 import com.example.LexiVoiceApplication
 import com.example.MainActivity
+import com.example.R
 import com.example.data.db.AudiobookEntity
 import com.example.overlay.FloatingOverlayController
 import com.example.overlay.UnifiedOverlaySource
@@ -1494,7 +1495,7 @@ class M4bPlaybackService : Service() {
         val coverBmp = resolveNotificationCoverBitmap(st)
 
         return NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_M4B_PLAYBACK)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_notification_lexivoice)
             .setLargeIcon(coverBmp)
             .setContentTitle(st.title.ifBlank { "Audiobook" })
             .setContentText(chTitle)

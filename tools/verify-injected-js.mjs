@@ -2130,8 +2130,42 @@ function checkFootnoteClassifier(injected) {
     fail('R5 complex note flag failed', JSON.stringify(aImg));
   }
 
+  // A WebView loaded with a directory base URL resolves a fragment to that
+  // directory, not to the source XHTML. The host must receive the original hash.
+  const styledNote = new MiniEl('p', { class: 'fn', id: 'footnote-5937' }, 'A synthetic styled note. ');
+  const styledBack = styledNote.appendChild(new MiniEl('a', { class: 'fnback', href: '#footnote-ref-5937' }, '☜'));
+  const styledSup = bodyP.appendChild(new MiniEl('sup', { class: 'fnref', id: 'footnote-ref-5937' }));
+  const styledRef = styledSup.appendChild(new MiniEl('a', { 'epub:type': 'noteref', href: '#footnote-5937' }, '❶'));
+  const dirBase = 'https://appassets.androidplatform.net/epub/EPUB/';
+  const styled = sandbox.window.lexiClassifyLocalLink(styledRef, '#footnote-5937', dirBase + '#footnote-5937');
+  if (styled.kind === 'note' && styled.sameDocResolved && styled.rawHref === '#footnote-5937' &&
+      styled.originAnchorId === 'footnote-ref-5937' && styled.bodyText === 'A synthetic styled note.') {
+    pass('R5 same-document styled footnote preserves raw fragment despite WebView directory base');
+  } else {
+    fail('R5 styled footnote fragment/backend route mismatch', JSON.stringify(styled));
+  }
+  const styledReturn = sandbox.window.lexiClassifyLocalLink(styledBack, '#footnote-ref-5937', dirBase + '#footnote-ref-5937');
+  if (styledReturn.kind === 'noteBacklink' && styledReturn.rawHref === '#footnote-ref-5937') {
+    pass('R5 explicit fnback class returns to original same-document marker');
+  } else {
+    fail('R5 styled fnback return mismatch', JSON.stringify(styledReturn));
+  }
+  // The plain Wuxiaworld-style reciprocal anchors must still use direct jumps.
+  const plainTarget = new MiniEl('div', { id: 'footnote-fd28' });
+  const plainNoteP = plainTarget.appendChild(new MiniEl('p', {}, '1. Synthetic note. '));
+  const plainBack = plainNoteP.appendChild(new MiniEl('a', { href: '#footnote-ref-fd28' }, '☜'));
+  const plainOrigin = bodyP.appendChild(new MiniEl('span', { class: 'footnote-ref', id: 'footnote-ref-fd28' }, 'word'));
+  const plainRef = bodyP.appendChild(new MiniEl('a', { href: '#footnote-fd28' }, '[1]'));
+  const plainForward = sandbox.window.lexiClassifyLocalLink(plainRef, '#footnote-fd28', dirBase + '#footnote-fd28');
+  const plainReturn = sandbox.window.lexiClassifyLocalLink(plainBack, '#footnote-ref-fd28', dirBase + '#footnote-ref-fd28');
+  if (plainForward.kind === 'internal' && plainReturn.kind === 'internal') {
+    pass('R5 ordinary reciprocal links stay as direct internal anchors');
+  } else {
+    fail('R5 ordinary reciprocal links changed classification', JSON.stringify({ plainForward, plainReturn }));
+  }
+
   const aCross = sandbox.window.lexiClassifyLocalLink(crossRef, 'notes.xhtml#en9', 'https://appassets.androidplatform.net/epub/OEBPS/notes.xhtml#en9');
-  if (aCross.kind === 'note' && aCross.sameDocResolved === false && aCross.targetAnchor === 'en9') {
+  if (aCross.kind === 'note' && aCross.sameDocResolved === false && aCross.targetAnchor === 'en9' && aCross.rawHref === 'https://appassets.androidplatform.net/epub/OEBPS/notes.xhtml#en9') {
     pass('R5 JS classifier: cross-document endnote emits deferred lookup payload');
   } else {
     fail('R5 cross-doc endnote failed', JSON.stringify(aCross));
@@ -2163,11 +2197,19 @@ function checkFootnoteClassifier(injected) {
   } else {
     fail('R5 click guard leaked clone click');
   }
+  noterefA.href = dirBase + '#fn1';
   clickListener({ target: noterefA, preventDefault: () => {}, stopPropagation: () => {} });
-  if (lastFootnoteJson && lastFootnoteJson.kind === 'note') {
+  if (lastFootnoteJson && lastFootnoteJson.kind === 'note' && lastFootnoteJson.rawHref === '#fn1') {
     pass('R5 click dispatch: routes live footnote click through LexiBridge.onFootnoteLinkClicked');
   } else {
     fail('R5 click dispatch failed');
+  }
+  styledBack.href = dirBase + '#footnote-ref-5937';
+  clickListener({ target: styledBack, preventDefault: () => {}, stopPropagation: () => {} });
+  if (lastBacklinkHref === '#footnote-ref-5937') {
+    pass('R5 click dispatch: styled backlink sends local fragment to native return handler');
+  } else {
+    fail('R5 styled backlink click dispatch failed', String(lastBacklinkHref));
   }
 }
 

@@ -1607,7 +1607,7 @@ object EpubParser {
                           if (hasToken(toks, ['backlink', 'doc-backlink'])) return true;
                           var cls = getClassTokens(a);
                           for (var i = 0; i < cls.length; i++) {
-                            if (cls[i] === 'backlink' || cls[i] === 'footnote-back' || cls[i] === 'footnote-backref' || cls[i] === 'reversefootnote') return true;
+                            if (cls[i] === 'backlink' || cls[i] === 'footnote-back' || cls[i] === 'footnote-backref' || cls[i] === 'reversefootnote' || cls[i] === 'fnback') return true;
                           }
                           var t = (a.textContent || '').replace(/[\ufe0e\ufe0f]/g, '').trim();
                           if (/^(?:\u21a9|\u2191|\u2190|\^|\[?\u21a9\]?|back|return)$/i.test(t)) return true;
@@ -1700,6 +1700,9 @@ object EpubParser {
                           var raw = (href || '').trim();
                           if (!raw || raw.indexOf('javascript:') === 0) return { kind: 'none' };
                           var resolved = (resolvedHref || raw).trim();
+                          // loadDataWithBaseURL uses the EPUB directory, not the XHTML
+                          // filename. Keep a local fragment local for native footnote routing.
+                          var noteHref = raw.indexOf('#') === 0 ? raw : (resolved || raw);
                           var hashPos = raw.indexOf('#');
                           var rawPath = hashPos >= 0 ? raw.substring(0, hashPos) : raw;
                           var rawFrag = hashPos >= 0 ? decodeSafe(raw.substring(hashPos + 1).trim()) : '';
@@ -1715,7 +1718,7 @@ object EpubParser {
                           var hasExplicitBacklink = hasToken(linkToks, ['backlink', 'doc-backlink']) || hasToken(parentToks, ['backlink', 'doc-backlink']);
                           var enclosingNoteBlock = isInsideNoteBlock(link);
                           if (!hasStrongNoteref && hasExplicitBacklink) {
-                            return { kind: 'noteBacklink', rawHref: resolved || raw, targetAnchor: rawFrag };
+                            return { kind: 'noteBacklink', rawHref: noteHref, targetAnchor: rawFrag };
                           }
                           if (!hasStrongNoteref && enclosingNoteBlock) {
                             var targetOut = isSameDocHashOnly && rawFrag ? findTargetById(rawFrag) : null;
@@ -1724,7 +1727,7 @@ object EpubParser {
                             var credibleReturn = isUnambiguousBacklinkElement(link) || /\b(?:back|return)\b/.test(aria) ||
                               (/^\s*\[?\d{1,4}\]?\s*$/.test(link.textContent || '') && !targetOutInNote);
                             if (credibleReturn && !targetOutInNote) {
-                              return { kind: 'noteBacklink', rawHref: resolved || raw, targetAnchor: rawFrag };
+                              return { kind: 'noteBacklink', rawHref: noteHref, targetAnchor: rawFrag };
                             }
                             return { kind: 'internal', rawHref: resolved || raw, targetAnchor: rawFrag };
                           }
@@ -1750,7 +1753,7 @@ object EpubParser {
                                 bodyText: details.bodyText,
                                 isTruncated: details.isTruncated,
                                 isComplex: details.isComplex,
-                                rawHref: resolved || raw,
+                                rawHref: noteHref,
                                 targetAnchor: rawFrag,
                                 originAnchorId: getAttr(link, 'id') || (link.parentNode && getAttr(link.parentNode, 'id')) || '',
                                 originSentenceIndex: isNaN(originSent) ? -1 : originSent

@@ -187,7 +187,7 @@ class WholeBookCastService : Service() {
             }
         }
         val builder = NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_CHARACTER_SCAN)
-            .setSmallIcon(R.drawable.ic_speaker_wave)
+            .setSmallIcon(R.drawable.ic_notification_lexivoice)
             .setContentTitle("Finding the characters")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -210,7 +210,7 @@ class WholeBookCastService : Service() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.cancel(NOTIFICATION_ID)
         val notification = NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_CHARACTER_SCAN)
-            .setSmallIcon(R.drawable.ic_speaker_wave)
+            .setSmallIcon(R.drawable.ic_notification_lexivoice)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

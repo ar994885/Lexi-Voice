@@ -547,7 +547,7 @@ class AudioExportService : Service() {
         }
 
         return NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_AUDIO_EXPORT)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_notification_lexivoice)
             .setContentTitle("Exporting Audio: $chapterTitle")
             .setContentText("Chapter $currentChapterNum of $totalChapters ($chapterPercent%)")
             .setCustomContentView(remoteViews)
@@ -568,7 +568,7 @@ class AudioExportService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notif = NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_AUDIO_EXPORT)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_notification_lexivoice)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

@@ -138,7 +138,7 @@ class FloatingOverlayService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, LexiVoiceApplication.CHANNEL_OVERLAY)
-            .setSmallIcon(R.drawable.ic_speaker_wave)
+            .setSmallIcon(R.drawable.ic_notification_lexivoice)
             .setContentTitle("LexiVoice overlay active")
             .setContentText("Your floating reader is available over other apps")
             .setPriority(NotificationCompat.PRIORITY_MIN)
