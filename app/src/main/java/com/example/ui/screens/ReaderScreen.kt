@@ -261,21 +261,34 @@ fun ReaderScreen(
     // The Studio benchmark temporarily uses the live reader. Keep the original
     // saved position protected until a NEW, matching chapter presentation is verified.
     var restoreNavigationSeq by remember(bookId, readerSessionId) { mutableStateOf<Long?>(null) }
+    var restorePresentedNavigationSeq by remember(bookId, readerSessionId) { mutableStateOf<Long?>(null) }
     var restoreObservedPage by remember(bookId, readerSessionId) { mutableStateOf<Int?>(null) }
     var restoreObservedRatio by remember(bookId, readerSessionId) { mutableStateOf<Float?>(null) }
     var restoreObservedScroll by remember(bookId, readerSessionId) { mutableStateOf<Int?>(null) }
     var restoringChapterTrack by remember(bookId, readerSessionId) { mutableStateOf(false) }
     var benchmarkRestoreFailed by remember(bookId, readerSessionId) { mutableStateOf(false) }
-    val restoringBenchmark = pendingBenchmarkRestore != null || pendingChapterBenchmarkRestore != null
+    val restoreRequest = pendingBenchmarkRestore ?: pendingChapterBenchmarkRestore
+    val restoringBenchmark = restoreRequest != null
     fun benchmarkProtected(): Boolean =
         benchmarkController.isRunning || chapterBenchmarkController.isRunning ||
             pendingBenchmarkRestore != null || pendingChapterBenchmarkRestore != null || benchmarkRestoreFailed
-    fun observingRestore(): Boolean =
+    fun restoreTargetsCurrentNavigation(): Boolean =
         restoreNavigationSeq?.let { uiState.navigationSeq > it } == true &&
             pendingBenchmarkRestore?.let {
                 uiState.currentChapterIndex == it.chapterIndex &&
                     readerSettings.readingMode == it.settings.readingMode
             } == true
+    fun observingRestore(): Boolean =
+        restoreTargetsCurrentNavigation() && restorePresentedNavigationSeq == uiState.navigationSeq
+
+    fun noteRestoreDocumentPresented() {
+        if (!restoreTargetsCurrentNavigation()) return
+        restorePresentedNavigationSeq = uiState.navigationSeq
+        restoreObservedPage = null
+        restoreObservedRatio = null
+        restoreObservedScroll = null
+    }
+
     val lastChapterLoadMeta by viewModel.lastChapterLoadMeta.collectAsStateWithLifecycle()
     LaunchedEffect(lastChapterLoadMeta) {
         lastChapterLoadMeta?.let { chapterBenchmarkController.onChapterLoadMeta(it) }
@@ -706,27 +719,42 @@ fun ReaderScreen(
         val pending = pendingBenchmarkRestore ?: return@LaunchedEffect
         if (anyBenchmarkRunning || !readerForeground || restoreNavigationSeq != null) return@LaunchedEffect
         restoreNavigationSeq = uiState.navigationSeq
+        restorePresentedNavigationSeq = null
         restoreObservedPage = null
         restoreObservedRatio = null
         restoreObservedScroll = null
-        // Even when the chapter did not change, remount via a new navigation
-        // sequence. Old document callbacks cannot verify restoration.
+        // No queued slider, flip, anchor, or scroll trigger from the benchmark
+        // or previous renderer may override the new document's restore seed.
+        targetPageTrigger = null
+        pageFlipTrigger = null
+        scrollFractionTrigger = null
+        targetAnchorTrigger = null
+        targetScrollYTrigger = null
+        webActionTrigger = null
+        // Horizontal Paged restoration uses its captured page exactly; vertical
+        // and Flow keep their existing ratio/scroll restore. A new navigation
+        // sequence is part of both renderers' content keys.
+        val target = com.example.ui.components.benchmarkRestoreTarget(
+            pending.settings.readingMode, pending.originalLogicalScrollerX, pending.page, pending.ratio
+        )
         viewModel.selectChapter(
             chapterIndex = pending.chapterIndex,
             restoredScrollOffset = pending.scrollY,
-            restoredPagedRatio = pending.ratio,
+            restoredPagedRatio = target.pagedRatio,
             allowTtsChapterRestart = false,
-            suppressHistoryWrite = true
+            suppressHistoryWrite = true,
+            restoredPageIndex = target.pageIndex
         )
     }
-    LaunchedEffect(pendingBenchmarkRestore, restoreNavigationSeq, viewportPresented,
+    LaunchedEffect(pendingBenchmarkRestore, restoreNavigationSeq, restorePresentedNavigationSeq, viewportPresented,
         presentedReaderMode, restoreObservedPage, restoreObservedRatio, restoreObservedScroll,
         axisState, uiState.navigationSeq, readerForeground) {
         val pending = pendingBenchmarkRestore ?: return@LaunchedEffect
         if (!readerForeground || !observingRestore() || !viewportPresented ||
-            presentedReaderMode != pending.settings.readingMode) return@LaunchedEffect
+            presentedReaderMode != pending.settings.readingMode ||
+            axisState.isLogicalScrollerX != pending.originalLogicalScrollerX) return@LaunchedEffect
         val matches = com.example.ui.components.benchmarkRestorePositionMatches(
-            pending.settings.readingMode, axisState.isLogicalScrollerX,
+            pending.settings.readingMode, pending.originalLogicalScrollerX,
             pending.page, pending.ratio, pending.scrollY,
             restoreObservedPage, restoreObservedRatio, restoreObservedScroll
         )
@@ -739,20 +767,31 @@ fun ReaderScreen(
                 !com.example.audiobook.M4bPlayerStateHolder.state.value.isPlaying && !axisState.isLogicalScrollerX
             pendingBenchmarkRestore = null
             restoreNavigationSeq = null
+            restorePresentedNavigationSeq = null
             restoringChapterTrack = false
         }
     }
-    LaunchedEffect(pendingBenchmarkRestore, readerForeground, restoreNavigationSeq) {
-        val pending = pendingBenchmarkRestore ?: return@LaunchedEffect
-        if (!readerForeground || restoreNavigationSeq == null) return@LaunchedEffect
+    fun stopBenchmarkRestoration(reason: String) {
+        if (pendingBenchmarkRestore == null && pendingChapterBenchmarkRestore == null) return
+        if (pendingChapterBenchmarkRestore != null || restoringChapterTrack)
+            chapterBenchmarkController.recordRestoreFailure(reason)
+        else benchmarkController.recordRestoreFailure(reason)
+        // Show the partial report now; protect the durable pre-benchmark seed
+        // until the user leaves and reopens the book. No benchmark position save.
+        benchmarkRestoreFailed = true
+        pendingChapterBenchmarkRestore = null
+        pendingBenchmarkRestore = null
+        restoreNavigationSeq = null
+        restorePresentedNavigationSeq = null
+        restoringChapterTrack = false
+    }
+    // Start the deadline when any restore is requested, not only when the
+    // navigation callback arrives. Backgrounding must not silently restart it.
+    LaunchedEffect(restoreRequest) {
+        val request = restoreRequest ?: return@LaunchedEffect
         kotlinx.coroutines.delay(16_000L)
-        if (pendingBenchmarkRestore === pending) {
-            // Keep the saved pre-benchmark progress intact. Do not auto-save
-            // a failed restore; reopening the reader recovers that saved seed.
-            benchmarkRestoreFailed = true
-            pendingBenchmarkRestore = null
-            restoreNavigationSeq = null
-            Toast.makeText(context, "Original position could not be verified; reopen this book to recover saved progress.", Toast.LENGTH_LONG).show()
+        if (pendingBenchmarkRestore === request || pendingChapterBenchmarkRestore === request) {
+            stopBenchmarkRestoration("RESTORE_TIMEOUT")
         }
     }
     LaunchedEffect(modeHandoffPending, readerSettings.readingMode, readerForeground) {
@@ -909,6 +948,7 @@ fun ReaderScreen(
         when {
             benchmarkController.isRunning -> benchmarkController.cancel("Cancelled by user")
             chapterBenchmarkController.isRunning -> chapterBenchmarkController.cancel("Cancelled by user")
+            restoringBenchmark -> stopBenchmarkRestoration("RESTORE_CANCELLED")
             footnotePopup != null -> viewModel.dismissFootnotePopup()
             footnoteOrigin != null && uiState.book?.id == footnoteOrigin?.bookId -> {
                 viewModel.returnToFootnoteOrigin(restoreSameChapterFootnoteOrigin)
@@ -1367,6 +1407,7 @@ fun ReaderScreen(
                                 fileKey = book.fileKey,
                                 isDirectPath = book.isDirectPath,
                                 chapterPayload = payload,
+                                navigationSequence = uiState.navigationSeq,
                                 // During a fast handoff the previous cache emissions can
                                 // still belong to the chapter we just left. Never animate
                                 // a wrong chapter as the newly requested neighbour.
@@ -1492,6 +1533,7 @@ fun ReaderScreen(
                                 onDocumentPresented = {
                                     if (isTargetMode) {
                                         presentedReaderMode = renderMode
+                                        noteRestoreDocumentPresented()
                                         benchmarkController.onDocumentPresented(renderMode)
                                         chapterBenchmarkController.onDocumentPresented(uiState.currentChapterIndex, renderMode)
                                     }
@@ -1547,6 +1589,7 @@ fun ReaderScreen(
                                 fileKey = book.fileKey,
                                 isDirectPath = book.isDirectPath,
                                 chapterPayload = payload,
+                                navigationSequence = uiState.navigationSeq,
                                 readerSettings = readerSettings.copy(readingMode = renderMode).forReaderDocument(),
                                 activeSentenceIndex = activeGlobalIdx,
                                 hasPrevChapter = uiState.currentChapterIndex > 0,
@@ -1706,6 +1749,7 @@ fun ReaderScreen(
                                 onDocumentPresented = {
                                     if (isTargetMode) {
                                         presentedReaderMode = renderMode
+                                        noteRestoreDocumentPresented()
                                         benchmarkController.onDocumentPresented(renderMode)
                                         chapterBenchmarkController.onDocumentPresented(uiState.currentChapterIndex, renderMode)
                                     }
@@ -2141,7 +2185,7 @@ fun ReaderScreen(
             ReaderPerformanceHud(hostActivity?.window,Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=12.dp,top=74.dp),
                 onSample={lastFrameSample.set(readerSettings.readingMode.name to it)})
         }
-        if (anyBenchmarkRunning || restoringBenchmark) {
+        if (anyBenchmarkRunning || restoringBenchmark || benchmarkRestoreFailed) {
             Box(Modifier.matchParentSize().zIndex(100f).pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
@@ -2168,6 +2212,33 @@ fun ReaderScreen(
                     .statusBarsPadding()
                     .padding(top = 12.dp)
             )
+        } else if (restoringBenchmark) {
+            com.example.ui.components.ReaderBenchmarkOverlay(
+                state = com.example.ui.components.BenchmarkUiState(
+                    running = true,
+                    titlePrefix = "Restore",
+                    modeIndex = 1,
+                    totalModes = 1,
+                    modeLabel = "Original reading position",
+                    phaseLabel = "Returning to your original chapter and page…",
+                    actionCurrent = 0,
+                    actionTotal = 1,
+                    liveSummary = "You can cancel restoration and save the partial report."
+                ),
+                onCancel = { stopBenchmarkRestoration("RESTORE_CANCELLED") },
+                modifier = Modifier.align(Alignment.TopCenter).zIndex(101f).statusBarsPadding().padding(top = 12.dp)
+            )
+        } else if (benchmarkRestoreFailed) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).zIndex(101f).statusBarsPadding().padding(12.dp).fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("Original position could not be verified. Your saved reading progress is protected. Save the partial report, then reopen the book.")
+                    TextButton(onClick = { freezeViewport(); onBack() }) { Text("Return to library") }
+                }
+            }
         }
         // Overlay only: the existing reader retains the same viewport and WebView.
         ReaderNavigationDrawer(
@@ -2388,7 +2459,8 @@ fun ReaderScreen(
                                 autoScrollRequested = autoScrollRequested,
                                 viewportWidthPx = webViewContainerSize.width,
                                 viewportHeightPx = webViewContainerSize.height,
-                                density = context.resources.displayMetrics.density
+                                density = context.resources.displayMetrics.density,
+                                originalLogicalScrollerX = axisState.isLogicalScrollerX
                             )
                             showAppearanceSheet = false
                             benchmarkController.start(
@@ -2446,7 +2518,8 @@ fun ReaderScreen(
                                 autoScrollRequested = autoScrollRequested,
                                 viewportWidthPx = webViewContainerSize.width,
                                 viewportHeightPx = webViewContainerSize.height,
-                                density = context.resources.displayMetrics.density
+                                density = context.resources.displayMetrics.density,
+                                originalLogicalScrollerX = axisState.isLogicalScrollerX
                             )
                             showAppearanceSheet = false
                             chapterBenchmarkController.start(

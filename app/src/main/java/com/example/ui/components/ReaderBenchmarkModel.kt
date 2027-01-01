@@ -113,6 +113,12 @@ internal fun canStartBenchmark(
     else -> BenchmarkStartCheck.Allowed
 }
 
+/** Seed the exact page in fixed paged geometry, but the logical ratio for vertical reading. */
+internal data class BenchmarkRestoreTarget(val pageIndex: Int?, val pagedRatio: Float)
+internal fun benchmarkRestoreTarget(mode: ReaderMode, logicalScrollerX: Boolean, page: Int, ratio: Float): BenchmarkRestoreTarget =
+    if (mode == ReaderMode.PAGED && !logicalScrollerX) BenchmarkRestoreTarget(page.coerceAtLeast(0), 0f)
+    else BenchmarkRestoreTarget(null, ratio.coerceIn(0f, 1f))
+
 /** Compare only measurements emitted by the newly presented restore document.
  * Chapter/mode/navigation-generation fencing is owned by ReaderScreen. */
 internal fun benchmarkRestorePositionMatches(
@@ -450,12 +456,14 @@ internal data class BenchmarkRestoreEvidence(
     val originalRatio: Float,
     val originalScrollY: Int,
     val historyWritesSuppressed: Boolean,
-    val hapticsAndSoundSuppressed: Boolean
+    val hapticsAndSoundSuppressed: Boolean,
+    val failureReason: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("attempted", attempted)
         put("restored", restored)
         put("verification", if (restored) "NEW_PRESENTED_DOCUMENT_AND_POSITION_MATCH" else "NOT_VERIFIED")
+        put("failureReason", failureReason ?: JSONObject.NULL)
         put("positionTolerance", "Exact page index; logical ratio 0.001; Flow scroll 3 px")
         put("originalMode", originalMode)
         put("originalTurnStyle", originalTurnStyle)

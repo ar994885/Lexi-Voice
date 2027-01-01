@@ -204,6 +204,13 @@ internal fun ReaderBenchmarkReportDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                report.restoreEvidence.failureReason?.let {
+                    Text(
+                        text = "Restore failed: $it. Saved reading progress is protected; reopen the book.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 if (report.isPartial && !report.cancelReason.isNullOrBlank()) {
                     Text(
                         text = "Partial run: ${report.cancelReason}",

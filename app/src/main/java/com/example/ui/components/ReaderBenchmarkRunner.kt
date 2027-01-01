@@ -39,7 +39,8 @@ internal data class BenchmarkRestoreSnapshot(
     val autoScrollRequested: Boolean,
     val viewportWidthPx: Int,
     val viewportHeightPx: Int,
-    val density: Float
+    val density: Float,
+    val originalLogicalScrollerX: Boolean = false
 )
 
 /**
@@ -63,9 +64,18 @@ internal class ReaderBenchmarkController {
     fun confirmRestoration() {
         val report = activeReport ?: return
         activeReport = report.copy(
-            restoreEvidence = report.restoreEvidence.copy(restored = true),
+            restoreEvidence = report.restoreEvidence.copy(restored = true, failureReason = null),
             isPartial = report.cancelled || report.modes.size < BenchmarkModeSpec.entries.size ||
                 report.modes.any { it.status != BenchmarkModeStatus.COMPLETED }
+        )
+    }
+
+    /** Preserve measurements even when restoring the original viewport fails. */
+    fun recordRestoreFailure(reason: String) {
+        val report = activeReport ?: return
+        activeReport = report.copy(
+            restoreEvidence = report.restoreEvidence.copy(restored = false, failureReason = reason),
+            isPartial = true
         )
     }
 

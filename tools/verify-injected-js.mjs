@@ -1402,9 +1402,30 @@ function checkReaderViewportResume() {
   if (screen.includes('mutableFloatStateOf(uiState.initialPagedRatio)') &&
       open.includes('initialPagedRatio = seed.pagedRatio') &&
       navigate.includes('initialPagedRatio = 0f') &&
-      navigate.includes('initialPageOnLoad = if (jumpToEnd) -1 else 0'))
+      navigate.includes('restoredPageIndex: Int? = null') &&
+      navigate.includes('initialPageOnLoad = if (jumpToEnd) -1 else if (suppressHistoryWrite) restoredPageIndex?.coerceAtLeast(0) ?: 0 else 0'))
     pass('saved ratio only seeds reopen, not ordinary chapter navigation');
   else fail('saved ratio only seeds reopen, not ordinary chapter navigation');
+  // Paged or Flow can select identical chapter XHTML on benchmark restore.
+  // The navigation sequence must flow all the way to both native load keys.
+  const paged = read('app/src/main/java/com/example/ui/components/PagedReader.kt');
+  const flow = read('app/src/main/java/com/example/ui/components/EpubWebView.kt');
+  const documentKey = read('app/src/main/java/com/example/ui/components/ReaderDocumentLoadKey.kt');
+  if ((screen.match(/navigationSequence = uiState.navigationSeq/g) || []).length === 2 &&
+      [paged,flow].every(source => source.includes('anchoredTerms, navigationSequence)') &&
+        source.includes('anchoredTerms.hashCode(), navigationSequence)')) &&
+      documentKey.includes('$navigationSequence'))
+    pass('same chapter restore creates fresh document key in both reader modes');
+  else fail('same chapter restore creates fresh document key in both reader modes');
+  if (screen.includes('restorePresentedNavigationSeq == uiState.navigationSeq') &&
+      (screen.match(/noteRestoreDocumentPresented\(\)/g) || []).length === 3 &&
+      screen.includes('restoredPageIndex = target.pageIndex') &&
+      screen.includes('LaunchedEffect(restoreRequest)') &&
+      screen.includes('stopBenchmarkRestoration("RESTORE_TIMEOUT")') &&
+      screen.includes('restoringBenchmark -> stopBenchmarkRestoration("RESTORE_CANCELLED")') &&
+      screen.includes('onCancel = { stopBenchmarkRestoration("RESTORE_CANCELLED") }'))
+    pass('benchmark restoration waits for fresh presentation, has bounded timeout and cancellable report escape');
+  else fail('benchmark restoration waits for fresh presentation, has bounded timeout and cancellable report escape');
   if (screen.includes('if (!viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId)') &&
       !screen.includes('LaunchedEffect(uiState.currentChapterIndex) {\n        if (readerSettings.readingMode == ReaderMode.PAGED)'))
     pass('no placeholder page saved before actual presentation');

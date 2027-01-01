@@ -946,7 +946,8 @@ fun EpubWebView(
     initialHandoffSentence: Int? = null,
     initialHandoffRatio: Float? = null,
     initialPagedRatio: Float? = null,
-    onAxisStateChanged: (ReaderAxisState) -> Unit = {}
+    onAxisStateChanged: (ReaderAxisState) -> Unit = {},
+    navigationSequence: Long = 0L
 ) {
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
@@ -1066,8 +1067,10 @@ zipHolder?.close()
 zipHolder = null
 }
 }
-val contentKey = remember(fileKey, chapterPayload.chapterIndex, chapterPayload.htmlWithSentenceSpans, renderGeneration, anchoredTerms) {
-    "$fileKey#${chapterPayload.chapterIndex}#${chapterPayload.htmlWithSentenceSpans.length}#${chapterPayload.htmlWithSentenceSpans.hashCode()}#$renderGeneration#${anchoredTerms.hashCode()}"
+val contentKey = remember(fileKey, chapterPayload.chapterIndex, chapterPayload.htmlWithSentenceSpans,
+    renderGeneration, anchoredTerms, navigationSequence) {
+    readerDocumentLoadKey(fileKey, chapterPayload.chapterIndex, chapterPayload.htmlWithSentenceSpans,
+        renderGeneration, anchoredTerms.hashCode(), navigationSequence)
 }
 val latestContentKey by rememberUpdatedState(contentKey)
 fun isRequested(wv: LexiBookWebView): Boolean =
