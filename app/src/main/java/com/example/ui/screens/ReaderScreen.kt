@@ -1685,6 +1685,8 @@ fun ReaderScreen(
                             session = run, window = hostActivity?.window,
                             fileKey = benchmarkBook.fileKey, isDirectPath = benchmarkBook.isDirectPath,
                             chapterPayload = benchmarkPayload, chapterHighlights = chapterHighlights,
+                            allChapterHighlights = allBookmarksAndHighlights.filter { it.type == "HIGHLIGHT" },
+                            loadBenchmarkChapter = { index -> viewModel.loadBenchmarkChapter(bookId, readerSessionId, index) },
                             backgroundColor = effectiveBg,
                             beforeRun = { viewModel.awaitViewportSaves() },
                             onFinished = { report ->

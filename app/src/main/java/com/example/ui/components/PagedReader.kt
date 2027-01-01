@@ -537,6 +537,7 @@ fun PagedReader(
     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
     val latestBenchmarkPortCallback by rememberUpdatedState(onBenchmarkPort)
+    val latestBenchmarkChapterIndex by rememberUpdatedState(chapterPayload.chapterIndex)
     var benchmarkPort by remember { mutableStateOf<ReaderBenchmarkPort?>(null) }
     val latestOnProgressRatioChanged by rememberUpdatedState(onProgressRatioChanged)
     val latestOnVisibleSentenceChanged by rememberUpdatedState(onVisibleSentenceChanged)
@@ -1282,7 +1283,7 @@ fun PagedReader(
                                         pageLoadedKey = lastLoadedKey
                                         latestOnDocumentPresented()
                                         latestBenchmarkPortCallback?.let { callback ->
-                                            val port = ReaderBenchmarkPort(wv, token, { isDisplayed(wv) && wv.chapterLoadToken == token }, true)
+                                            val port = ReaderBenchmarkPort(wv, token, { isDisplayed(wv) && wv.chapterLoadToken == token }, true, latestBenchmarkChapterIndex, surface.benchmarkPresentation)
                                             benchmarkPort = port
                                             callback(port)
                                         }

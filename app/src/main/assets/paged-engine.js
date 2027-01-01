@@ -1645,6 +1645,20 @@
           releaseBoundaryHold(holdSequence);
       }, 1500);
       var dir = kind === 'next-chapter' ? 1 : -1;
+      // Benchmark records the real boundary request separately from destination
+      // presentation. This is never a same-document commit or a success.
+      var boundaryBench = S.benchmarkTurn;
+      if (boundaryBench && boundaryBench.boundary) {
+        S.benchmarkTurn = null;
+        var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+        callBridge('onBenchmarkTurnResult', JSON.stringify({
+          id: boundaryBench.id, token: marker ? marker.getAttribute('content') : '',
+          from: S.index, total: S.total, revision: S.layoutRevision,
+          boundaryRequested: true, direction: dir, holdSequence: holdSequence,
+          targetKind: kind, renderer: S.lastTurnRenderer,
+          clonePreparationMs: boundaryBench.preparationMs == null ? null : boundaryBench.preparationMs
+        }));
+      }
       var b = bridge();
       if (b && typeof b.onChapterBoundaryRequested === 'function') {
         callBridge('onChapterBoundaryRequested', dir, holdSequence);
@@ -2434,6 +2448,32 @@
       var target = S.index + delta;
       if (target < 0 || target >= S.total) return 'NO_INTERIOR_PAGE';
       S.benchmarkTurn = {id: id, from: S.index, target: target, revision: S.layoutRevision, preparationMs: null};
+      if (!flip(delta)) {
+        S.benchmarkTurn = null;
+        return 'DISPATCH_REJECTED';
+      }
+      return 'ACCEPTED';
+    },
+
+    /** Bounded diagnostic: whether the production neighbor preload reached JS. */
+    benchmarkNeighborState: function (delta) {
+      var n = S.neighbors[delta > 0 ? 'next' : 'prev'];
+      return {available:!!n, cloneSafe:n ? !!n.cloneSafe : null};
+    },
+
+    // The chapter benchmark dispatches exactly the production boundary flip,
+    // with strict interior/edge ownership, token, revision and style checks.
+    benchmarkBoundaryFlip: function (id, delta, expectedStyle, expectedToken, expectedRevision) {
+      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+      var token = marker ? marker.getAttribute('content') : '';
+      if (token !== expectedToken || S.layoutRevision !== expectedRevision) return 'STALE_DOCUMENT';
+      if (!S.enabled || S.holdingChapter || S.turn || S.benchmarkTurn) return 'NOT_READY';
+      if (CFG.pageAnimation !== expectedStyle) return 'STYLE_NOT_READY';
+      if (delta !== 1 && delta !== -1) return 'INVALID_DIRECTION';
+      if ((delta > 0 && S.index !== S.total - 1) || (delta < 0 && S.index !== 0)) return 'NOT_AT_BOUNDARY';
+      var target = canTurn(delta > 0 ? 'next' : 'prev');
+      if (!target.allowed || target.targetKind === 'same-chapter') return 'NO_NEIGHBOR';
+      S.benchmarkTurn = {id:id, boundary:true, from:S.index, revision:S.layoutRevision, preparationMs:null};
       if (!flip(delta)) {
         S.benchmarkTurn = null;
         return 'DISPATCH_REJECTED';

@@ -67,6 +67,8 @@ internal class ReaderBenchmarkSession(
 ) {
     var modeIndex by mutableIntStateOf(-1)
         internal set
+    var chapterTrack by mutableStateOf(false)
+        internal set
     var message by mutableStateOf("Preparing benchmark…")
         internal set
     var measured by mutableIntStateOf(0)
@@ -193,6 +195,8 @@ internal fun ReaderBenchmarkSurface(
     isDirectPath: Boolean,
     chapterPayload: EpubParser.WebChapterPayload,
     chapterHighlights: List<BookmarkEntity>,
+    allChapterHighlights: List<BookmarkEntity>,
+    loadBenchmarkChapter: suspend (Int) -> EpubParser.WebChapterPayload?,
     backgroundColor: Color,
     beforeRun: suspend () -> Unit,
     onFinished: (JSONObject) -> Unit,
@@ -201,9 +205,14 @@ internal fun ReaderBenchmarkSurface(
     var readyPort by remember(session) { mutableStateOf<Pair<Int, ReaderBenchmarkPort>?>(null) }
     val latestFinished by rememberUpdatedState(onFinished)
     val latestBeforeRun by rememberUpdatedState(beforeRun)
+    val latestLoadBenchmarkChapter by rememberUpdatedState(loadBenchmarkChapter)
+    val chapterController = remember(session) { ReaderChapterBenchmarkController() }
     Box(modifier.background(backgroundColor)) {
         val index = session.modeIndex
-        if (index in ReaderBenchmarkModes.indices) key(index) {
+        if (session.chapterTrack && index in ReaderBenchmarkModes.indices) key("chapter-transitions", index) {
+            ReaderChapterBenchmarkSurface(chapterController, session, fileKey, isDirectPath,
+                allChapterHighlights, backgroundColor)
+        } else if (index in ReaderBenchmarkModes.indices) key(index) {
             val mode = ReaderBenchmarkModes[index]
             val settings = session.settings.copy(readingMode = mode.mode,
                 pageTurnStyle = mode.style ?: session.settings.pageTurnStyle, pageTurnSound = false).forReaderDocument()
@@ -351,6 +360,12 @@ internal fun ReaderBenchmarkSurface(
                 }
                 active = null
             }
+            // Same all-in-one button, separate track. No change to the existing
+            // within-chapter actions, data or latency semantics.
+            session.chapterTrack = true
+            session.modeIndex = -1
+            session.message = "Preparing chapter transitions…"
+            chapterController.run(session, window, budget, chapterPayload) { latestLoadBenchmarkChapter(it) }
         } catch (e: CancellationException) {
             cancelled = true
             fatal = session.cancelReason ?: "LIFECYCLE_CANCELLED"
@@ -376,14 +391,16 @@ internal fun ReaderBenchmarkSurface(
                     .put("modeId", mode.id).put("label", mode.label).put("status", "NOT_RUN"))
             }
             val completed = reports.count { it.status == "COMPLETED" }
+            val chapterReport = chapterController.report()
             latestFinished(JSONObject()
-                .put("schemaVersion", 1).put("source", "Android Window.FrameMetrics")
+                .put("schemaVersion", 2).put("source", "Android Window.FrameMetrics")
                 .put("note", "Window UI frame metrics only, not WebView compositor FPS. Programmatic dispatch is not touch-to-glass latency. Flow uses the production smooth-scroll step, with a 150ms stable-position confirmation; actionCompletion includes visual readiness. Original surface retained beneath benchmark, INVISIBLE; frame and memory costs are for the Activity Window/process, not a standalone renderer.")
                 .put("startedAtEpochMs", startedWall).put("finishedAtEpochMs", finished)
                 .put("durationMs", SystemClock.elapsedRealtime() - started)
-                .put("cancelled", cancelled).put("isPartial", cancelled || fatal != null || completed != 7)
+                .put("cancelled", cancelled).put("isPartial", cancelled || fatal != null || completed != 7 || chapterReport.optBoolean("isPartial"))
                 .put("cancelReason", fatal ?: JSONObject.NULL).put("modesCompleted", completed)
-                .put("modesTotal", 7).put("environment", env).put("modes", jsonReports))
+                .put("modesTotal", 7).put("environment", env).put("modes", jsonReports)
+                .put("chapterTransitions", chapterReport))
         }
     }
 }
@@ -394,10 +411,11 @@ internal fun ReaderBenchmarkProgress(session: ReaderBenchmarkSession, modifier: 
         shape = MaterialTheme.shapes.medium) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(session.message, style = MaterialTheme.typography.labelMedium)
-            Text("${session.measured}/25 actions · ${session.frameSamples} UI frame samples",
+            Text("${session.measured}/${if (session.chapterTrack) 4 else 25} actions · ${session.frameSamples} UI frame samples",
                 style = MaterialTheme.typography.labelSmall)
             LinearProgressIndicator(progress = {
-                ((session.modeIndex.coerceAtLeast(0) * 25 + session.measured) / 175f).coerceIn(0f, 1f)
+                (if (session.chapterTrack) (175 + session.modeIndex.coerceAtLeast(0) * 4 + session.measured) / 203f
+                else (session.modeIndex.coerceAtLeast(0) * 25 + session.measured) / 203f).coerceIn(0f, 1f)
             }, modifier = Modifier.fillMaxWidth())
             TextButton(onClick = { session.cancel() }, modifier = Modifier.testTag("reader_benchmark_cancel")) { Text("Cancel") }
         }
@@ -411,7 +429,11 @@ internal fun ReaderBenchmarkReportDialog(report: String, onDismiss: () -> Unit) 
     val scope = rememberCoroutineScope()
     val summary = remember(report) {
         val json = JSONObject(report)
-        "${json.optInt("modesCompleted")}/7 modes completed · ${json.optLong("durationMs") / 1000}s" +
+        val chapters = json.optJSONObject("chapterTransitions")
+        "${json.optInt("modesCompleted")}/7 within-chapter modes completed · " +
+            "${chapters?.optInt("trialsCommitted") ?: 0}/28 chapter transitions · " +
+            "${chapters?.optInt("fallbackTransitions") ?: 0} chapter style fallbacks · " +
+            "${json.optLong("durationMs") / 1000}s" +
             if (json.optBoolean("isPartial")) " · partial/failed modes included" else ""
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -432,7 +454,7 @@ internal fun ReaderBenchmarkReportDialog(report: String, onDismiss: () -> Unit) 
                 Text("Programmatic navigation and Window UI frame metrics, not touch latency or WebView compositor FPS.")
                 OutlinedButton(onClick = { clipboard.setText(AnnotatedString(report)) }, modifier = Modifier.fillMaxWidth()
                     .testTag("reader_benchmark_copy")) { Text("Copy combined JSON") }
-                OutlinedButton(onClick = { save.launch("lexivoice-benchmark-v1.json") }, modifier = Modifier.fillMaxWidth()
+                OutlinedButton(onClick = { save.launch("lexivoice-benchmark-v2.json") }, modifier = Modifier.fillMaxWidth()
                     .testTag("reader_benchmark_save")) { Text("Save JSON") }
                 OutlinedButton(onClick = {
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report)

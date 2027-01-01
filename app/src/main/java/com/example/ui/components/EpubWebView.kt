@@ -816,6 +816,7 @@ fun EpubWebView(
     val latestOnScrollFraction by rememberUpdatedState(onScrollFractionChanged)
     val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
     val latestBenchmarkPortCallback by rememberUpdatedState(onBenchmarkPort)
+    val latestBenchmarkChapterIndex by rememberUpdatedState(chapterPayload.chapterIndex)
     val latestCaptureHandoffAnchor by rememberUpdatedState(captureHandoffAnchor)
     val latestOnHandoffAnchorCaptured by rememberUpdatedState(onHandoffAnchorCaptured)
     val latestInitialHandoffSentence by rememberUpdatedState(initialHandoffSentence)
@@ -1425,7 +1426,7 @@ surface.present(token, buildScrollChapterPositionScript(initPage, initAnchor, ac
     pageLoadedKey = lastLoadedKey
     initialFraction?.let { lastHandledFractionTs = it.second }
     latestOnDocumentPresented()
-    latestBenchmarkPortCallback?.invoke(ReaderBenchmarkPort(wv, token, { isDisplayed(wv) && wv.chapterLoadToken == token }, false))
+    latestBenchmarkPortCallback?.invoke(ReaderBenchmarkPort(wv, token, { isDisplayed(wv) && wv.chapterLoadToken == token }, false, latestBenchmarkChapterIndex, surface.benchmarkPresentation))
     // The real restored position becomes authoritative. Loading-time scroll events were suppressed.
     latestOnScroll(wv.scrollY)
     latestOnScrollFraction(wv.currentScrollFraction())

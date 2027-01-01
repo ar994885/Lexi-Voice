@@ -338,6 +338,36 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /**
+     * The benchmark owns disposable renderers and its own bounded neighbor cache.
+     * Parse the same book/chapter via the production parser without invoking the
+     * real chapter selection path (which writes history and changes the TTS session).
+     * Do not mutate the shared neighbor cache or cancel ordinary reader preloads.
+     */
+    internal suspend fun loadBenchmarkChapter(
+        bookId: Long, readerSessionId: Long, chapterIndex: Int
+    ): EpubParser.WebChapterPayload? {
+        val original = _uiState.value
+        val book = original.book?.takeIf { it.id == bookId } ?: return null
+        if (original.readerSessionId != readerSessionId) return null
+        val chapter = original.chapters.getOrNull(chapterIndex) ?: return null
+        val payload = withContext(Dispatchers.IO) {
+            val rules = app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
+            EpubParser.loadChapterForWebView(
+                context = app, fileKey = book.fileKey, isDirectPath = book.isDirectPath,
+                chapterIndex = chapterIndex, chapterHref = chapter.href, chapterTitle = chapter.title,
+                visualRules = rules, bookId = book.id, continuationHrefs = chapter.continuationHrefs,
+                enableParagraphEditing = true
+            )
+        }
+        val now = _uiState.value
+        if (now.book?.id != bookId || now.readerSessionId != readerSessionId ||
+            now.currentChapterIndex != original.currentChapterIndex || payload.chapterIndex != chapterIndex ||
+            payload.htmlWithSentenceSpans == "<html><body><p>Unable to render chapter.</p></body></html>")
+            return null
+        return payload
+    }
+
     private val _prevChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
     val prevChapterNeighbor: StateFlow<EpubParser.WebChapterPayload?> = _prevChapterNeighbor
     private val _nextChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)

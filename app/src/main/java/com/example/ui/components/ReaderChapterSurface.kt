@@ -31,6 +31,11 @@ internal class ReaderChapterSurface<T : WebView>(
     private val pending: T? get() = buffers.pending
     private var disposed = false
     private var paused = false
+    private var presentedRequest: Long? = null
+    // Small in-memory evidence for the optional benchmark. This records View
+    // ordering at the real swap, not a claim about compositor pixels or flashes.
+    internal var benchmarkPresentation: ReaderBenchmarkPresentation? = null
+        private set
     private var watchdog: Runnable? = null
     val isDisposed: Boolean get() = disposed
     private var retry: (() -> Unit)? = null
@@ -172,7 +177,17 @@ internal class ReaderChapterSurface<T : WebView>(
             finished = true
             watchdog?.let { removeCallbacks(it) }
             watchdog = null
+            val previous = active
+            val previousRequest = presentedRequest
+            val retainedUntilSwap = previous?.let {
+                it.parent === this && it.visibility == View.VISIBLE &&
+                    indexOfChild(it) > indexOfChild(incoming)
+            }
             val outgoing = buffers.commit()
+            presentedRequest = request
+            benchmarkPresentation = ReaderBenchmarkPresentation(
+                request, previousRequest, retainedUntilSwap, android.os.SystemClock.elapsedRealtimeNanos()
+            )
             incoming.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             // The next draw is guaranteed to include the requested DOM state.
             // Swap in the same frame, then release the old renderer.

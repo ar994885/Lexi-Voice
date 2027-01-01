@@ -361,6 +361,65 @@ function checkPagedTurnLifecycle(engine) {
     }};
   }
 
+  // Chapter-boundary benchmark is a real production route request, not a
+  // same-document commit; the destination is loaded and verified natively.
+  {
+    for (const style of ['NONE','CURL_SHADOW','COVER','FADE','SHIFT','SLIDE']) {
+      const f=fixture();
+      f.api.configure({pageAnimation:style,speedMs:300});
+      f.api.setChapters({hasPrev:false,hasNext:false});
+      f.api.goToPage(1,false);
+      let st=f.api.getState();
+      if(f.api.benchmarkBoundaryFlip('interior',1,style,'123',st.layoutRevision)!=='NOT_AT_BOUNDARY')
+        fail('chapter benchmark interior fence '+style);
+      else pass('chapter benchmark interior fence '+style);
+      f.api.goToPage(st.total-1,false); st=f.api.getState();
+      if(f.api.benchmarkBoundaryFlip('no-next',1,style,'123',st.layoutRevision)!=='NO_NEIGHBOR'||
+         f.api.benchmarkBoundaryFlip('stale',1,style,'999',st.layoutRevision)!=='STALE_DOCUMENT'||
+         f.api.benchmarkBoundaryFlip('stale-rev',1,style,'123',st.layoutRevision+1)!=='STALE_DOCUMENT')
+        fail('chapter benchmark edge/token fence '+style);
+      else pass('chapter benchmark edge/token fence '+style);
+      f.api.setChapters({hasPrev:true,hasNext:true}); st=f.api.getState();
+      const accepted=f.api.benchmarkBoundaryFlip('next-'+style,1,style,'123',st.layoutRevision);f.finish();
+      const result=f.benchmarkResults.at(-1);
+      if(accepted==='ACCEPTED'&&result?.boundaryRequested===true&&result.direction===1&&
+         result.id==='next-'+style&&result.token==='123'&&result.from===st.total-1&&
+         result.targetKind==='next-chapter'&&result.holdSequence===f.boundarySequences[0]&&
+         result.renderer.selected===style&&result.renderer.effective==='NONE'&&
+         result.committed===undefined&&f.boundaryTurns[0]===1&&f.api.getState().page===st.total-1)
+        pass('chapter benchmark real next request with truthful cold style '+style);
+      else fail('chapter benchmark misreported next request '+style);
+      // Fresh source fixture: acknowledge/hold is stateful and cannot be
+      // replaced by a benchmark's direct page-positioning setup.
+      const b=fixture(); b.api.configure({pageAnimation:style,speedMs:300});
+      b.api.setChapters({hasPrev:true,hasNext:true});
+      const start=b.api.getState();
+      b.api.benchmarkBoundaryFlip('prev-'+style,-1,style,'123',start.layoutRevision);b.finish();
+      const prev=b.benchmarkResults.at(-1);
+      if(prev?.boundaryRequested&&prev.direction===-1&&prev.from===0&&
+         prev.targetKind==='prev-chapter'&&prev.holdSequence===b.boundarySequences[0]&&
+         b.boundaryTurns[0]===-1&&b.api.getState().page===0)
+        pass('chapter benchmark real prev boundary request '+style);
+      else fail('chapter benchmark prev boundary request '+style);
+    }
+  }
+  {
+    const f=fixture();
+    f.api.configure({pageAnimation:'CURL_SHADOW',speedMs:300});
+    f.api.setChapters({hasPrev:true,hasNext:true});
+    f.api.setNeighbor('prev','<html><body><p>Plain previous</p></body></html>','https://example.invalid/');
+    const neighbor=f.api.benchmarkNeighborState(-1), st=f.api.getState();
+    const accepted=f.api.benchmarkBoundaryFlip('prepared',-1,'CURL_SHADOW','123',st.layoutRevision);
+    if(!neighbor.available || !neighbor.cloneSafe || accepted!=='ACCEPTED'|| f.benchmarkResults.length)
+      fail('chapter benchmark prepared request must wait for real Curl completion');
+    else pass('chapter benchmark prepared request waits for real Curl completion');
+    f.finish();
+    const result=f.benchmarkResults.at(-1);
+    if(result?.id==='prepared'&&result.boundaryRequested&&result.renderer.effective==='CURL_SHADOW'&&
+       result.renderer.backend==='JS_PAGE_CLONES'&&result.committed===undefined)
+      pass('chapter benchmark prepared neighbor preserves actual selected animation');
+    else fail('chapter benchmark prepared animation mislabeled');
+  }
   // Exercise the real production flip and commit path through the benchmark
   // entry point. Do not treat accept as completion or a fallback as a match.
   {

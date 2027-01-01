@@ -966,7 +966,7 @@ fun ReaderTypographySheet(
                             Text("Copy frame report (JSON)")
                         }
                         OutlinedButton(onClick = onRunBenchmark, modifier = Modifier.fillMaxWidth()
-                            .testTag("reader_run_benchmark")) { Text("Run all-in-one benchmark (7 modes)") }
+                            .testTag("reader_run_benchmark")) { Text("Run all-in-one benchmark (page + chapter)") }
                     }
                 }
             }
