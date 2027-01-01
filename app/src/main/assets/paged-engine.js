@@ -3323,7 +3323,10 @@
           offset += len;
         }
         if (nodes.length === 0) continue;
-        var parts = global.lexiPartitionRange(spanLen, state.start, state.end);
+        var speechRange = global.lexiSpeechOffsetsForNodes
+          ? global.lexiSpeechOffsetsForNodes(nodes, state.start, state.end)
+          : state;
+        var parts = global.lexiPartitionRange(spanLen, speechRange.start, speechRange.end);
         for (var p = 0; p < parts.length; p++) {
           var from = spanStart[parts[p].index] + parts[p].from;
           var to = spanStart[parts[p].index] + parts[p].to;

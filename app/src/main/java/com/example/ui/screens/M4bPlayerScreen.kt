@@ -52,6 +52,7 @@ import com.example.audiobook.SubtitleSentence
 import com.example.audiobook.WordTiming
 import com.example.audiobook.SubtitleWindowCache
 import com.example.audiobook.WordTimingEstimator
+import com.example.audiobook.remapLegacyDecorativeInitialTimings
 import com.example.ui.components.KaraokeLine
 import com.example.ui.components.rememberReducedMotion
 import com.example.ui.components.rememberWordAccentColor
@@ -458,7 +459,11 @@ fun M4bPlayerScreen(
             paragraphIndex = sentence.paragraphIndex,
             sentenceStartInParagraph = sentence.startInParagraph,
             sentenceText = sentence.text,
-            timings = karaokeTimings
+            timings = remapLegacyDecorativeInitialTimings(
+                active.text, sentence.text,
+                payload.speechInitialGapOffsets[sentence.globalIndex],
+                karaokeTimings
+            )
         )
     }
 

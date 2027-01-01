@@ -19,6 +19,32 @@ data class WordTiming(
 }
 
 /**
+ * A linked legacy export may contain the decorative space that the current
+ * parser removes. Only remap when the parser explicitly identified that
+ * exact gap AND deleting precisely one hair/ordinary space produces the
+ * entire current sentence. The media, sync map and absolute times are
+ * untouched. Map-only playback keeps its original text and timings.
+ */
+internal fun remapLegacyDecorativeInitialTimings(
+    rawText: String,
+    correctedText: String,
+    gapOffset: Int?,
+    timings: List<WordTiming>
+): List<WordTiming> {
+    if (gapOffset == null || rawText == correctedText) return timings
+    if (gapOffset !in rawText.indices || rawText[gapOffset] !in setOf('\u200A', ' ') ||
+        rawText.removeRange(gapOffset, gapOffset + 1) != correctedText) return emptyList()
+    fun correctedOffset(offset: Int) = if (offset > gapOffset) offset - 1 else offset
+    return timings.mapNotNull { timing ->
+        if (timing.charStart < 0 || timing.charEnd > rawText.length ||
+            timing.charEnd <= timing.charStart) return@mapNotNull null
+        val start = correctedOffset(timing.charStart)
+        val end = correctedOffset(timing.charEnd)
+        if (end <= start) null else timing.copy(charStart = start, charEnd = end)
+    }
+}
+
+/**
  * Word timings for the audiobook player.
  *
  * `sync_map.json` only ever carried sentence times, which is why the M4B player could

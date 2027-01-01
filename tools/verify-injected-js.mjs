@@ -929,6 +929,27 @@ function checkPartition(win) {
   }
 }
 
+function checkDecorativeSpeechOffsets(win) {
+  if (typeof win.lexiSpeechOffsetsForNodes !== 'function') {
+    fail('decorative initial speech offsets exist'); return;
+  }
+  const marker = { closest: selector => selector === '[data-lexi-speech-initial-gap="true"]' ? marker : null };
+  const makeNode = (textContent, marked = false) => ({ textContent, parentElement: marked ? marker : null });
+  const nodes = [makeNode('T\u200a', true), makeNode('he next word.')];
+  const cases = [
+    { name: 'raised initial entire first word', nodes, start: 0, end: 3, want: { start: 0, end: 4 } },
+    { name: 'following word offsets stay correct', nodes, start: 4, end: 8, want: { start: 5, end: 9 } },
+    { name: 'unmarked Unicode spacing is untouched', nodes: [makeNode('A\u200a'), makeNode(' space')], start: 2, end: 5, want: { start: 2, end: 5 } },
+    { name: 'ordinary whitespace never removed', nodes: [makeNode('A ', true), makeNode('man')], start: 2, end: 5, want: { start: 2, end: 5 } },
+    { name: 'no decorations preserves legacy coordinates', nodes: [makeNode('Hello world')], start: 6, end: 11, want: { start: 6, end: 11 } }
+  ];
+  for (const c of cases) {
+    const got = win.lexiSpeechOffsetsForNodes(c.nodes, c.start, c.end);
+    if (JSON.stringify(got) === JSON.stringify(c.want)) pass('speech offsets: ' + c.name);
+    else fail('speech offsets: ' + c.name, JSON.stringify(got));
+  }
+}
+
 function checkRangeAcrossNodes(win) {
   if (typeof win.lexiRangeAcrossNodes !== 'function') {
     fail('lexiRangeAcrossNodes exists');
@@ -2170,6 +2191,7 @@ try {
     fail('lexiRepaintWordHighlight is installed');
   }
   checkPartition(win);
+  checkDecorativeSpeechOffsets(win);
   checkRangeAcrossNodes(win);
   checkThemeCss();
   checkChapterEntryAnimation();

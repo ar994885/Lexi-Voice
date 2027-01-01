@@ -59,7 +59,10 @@ object EpubParser {
         val sentences: List<ReaderSentence>,
         val paragraphs: List<ReaderParagraph>,
         val plainText: String,
-        val visualSearchText: Map<Int,String> = emptyMap()
+        val visualSearchText: Map<Int,String> = emptyMap(),
+        /** Removed decorative gap's index in each corrected spoken sentence.
+         * Only used to map old linked-audiobook timings back to the new text. */
+        val speechInitialGapOffsets: Map<Int, Int> = emptyMap()
     )
 
     data class ZipResourceData(
@@ -655,6 +658,7 @@ object EpubParser {
         val sentences = mutableListOf<ReaderSentence>()
         val paragraphs = mutableListOf<ReaderParagraph>()
         val plainBlocks = mutableListOf<String>()
+        val speechInitialGapOffsets = mutableMapOf<Int, Int>()
 
         var globalSentenceIdx = 0
         var paraIdx = 0
@@ -670,6 +674,11 @@ object EpubParser {
         data class ParagraphPatch(val element: Element, val sentences: List<ReaderSentence>, val replacement: String,val anchor:ReaderParagraphEditAnchor)
         val paragraphPatches = mutableListOf<ParagraphPatch>()
         val skipTags = setOf("script", "style", "svg", "title", "noscript", "rt", "rp")
+        // The original visual spelling and source-selection coordinates stay
+        // untouched. Only these explicitly recognized decorative gaps are
+        // removed from narration, paragraph text and newly written sync maps.
+        body.select("[${DecorativeInitialSpacing.SPEECH_GAP}]").removeAttr(DecorativeInitialSpacing.SPEECH_GAP)
+        val decorativeInitialNodes = DecorativeInitialSpacing.nodes(body)
         val textNodes = mutableListOf<TextNode>()
 
         fun collectTextNodes(node: Node) {
@@ -708,15 +717,19 @@ object EpubParser {
 
         for ((blockEl, nodes) in groupedByBlock) {
             val editAnchor = if (paragraphEditAnchors) ReaderParagraphEdits.anchor(blockEl) else null
-            val blockText = blockEl.text().replace(Regex("\\s+"), " ").trim()
+            val hasDecorativeGap = nodes.any { it in decorativeInitialNodes }
+            val textBlock = if (hasDecorativeGap) DecorativeInitialSpacing.stripInCopy(blockEl) else blockEl
+            val blockText = textBlock.text().replace(Regex("\\s+"), " ").trim()
             if (blockText.isNotBlank()) plainBlocks.add(blockText)
 
             val concatBuilder = StringBuilder()
             val nodeRanges = mutableListOf<NodeSpanRange>()
+            val gapOffsets = mutableListOf<Int>()
             for (tn in nodes) {
                 val raw = tn.wholeText
                 val start = concatBuilder.length
                 concatBuilder.append(raw)
+                if (tn in decorativeInitialNodes) gapOffsets.add(concatBuilder.length - 1)
                 nodeRanges.add(NodeSpanRange(tn, raw, start, concatBuilder.length))
             }
 
@@ -737,7 +750,8 @@ object EpubParser {
                 cursor = chunkEnd
 
                 if (isSentence) {
-                    val cleanText = chunk.replace(Regex("\\s+"), " ").trim()
+                    val cleanText = DecorativeInitialSpacing.cleanChunk(chunk, chunkStart, gapOffsets)
+                        .replace(Regex("\\s+"), " ").trim()
                     val previousRange = sentenceRanges.lastOrNull()
                     val previousSentence = blockSentences.lastOrNull()
 
@@ -762,6 +776,11 @@ object EpubParser {
                         offsetInPara = merged.endInParagraph + 1
                     } else {
                         val sIdx = globalSentenceIdx++
+                        gapOffsets.singleOrNull { it in chunkStart until chunkEnd }?.let { gap ->
+                            val prefix = chunk.substring(0, gap - chunkStart)
+                                .replace(Regex("\\s+"), " ").trimStart()
+                            speechInitialGapOffsets[sIdx] = prefix.length
+                        }
                         val startPos = offsetInPara
                         offsetInPara += cleanText.length + 1
                         val sentenceObj = ReaderSentence(
@@ -801,6 +820,10 @@ object EpubParser {
                             .addClass("lexi-s")
                             .attr("data-idx", sr.sentIdx.toString())
                             .text(piece)
+                        if (nr.node in decorativeInitialNodes && overlapEndLocal == nr.rawText.length &&
+                            piece.endsWith(DecorativeInitialSpacing.HAIR_SPACE)) {
+                            span.attr(DecorativeInitialSpacing.SPEECH_GAP, "true")
+                        }
                         replacementNodes.add(span)
                     }
                     localCursor = overlapEndLocal
@@ -877,7 +900,11 @@ object EpubParser {
         val visibleSearch = if (captureVisualSearchText) {
             val spansById=body.select(".lexi-s[data-idx]").groupBy{it.attr("data-idx").toIntOrNull() ?: -1}
             spansById.mapValues { (_,spans) ->
-                spans.joinToString(""){it.wholeText()}.replace(Regex("\\s+")," ").trim()
+                spans.joinToString("") {
+                    val raw = it.wholeText()
+                    if (it.hasAttr(DecorativeInitialSpacing.SPEECH_GAP) &&
+                        raw.endsWith(DecorativeInitialSpacing.HAIR_SPACE)) raw.dropLast(1) else raw
+                }.replace(Regex("\\s+")," ").trim()
             }
         } else emptyMap()
 
@@ -1070,6 +1097,31 @@ object EpubParser {
                         return nodes;
                       };
 
+                      // Speech and new sync maps omit only the publisher's decorative
+                      // initial hair space. Keep it in the actual DOM so old highlights,
+                      // selections, edit coordinates and the typography remain intact.
+                      window.lexiSpeechOffsetsForNodes = function(nodes, start, end) {
+                        var gapOffsets = [];
+                        var offset = 0;
+                        for (var i = 0; i < nodes.length; i++) {
+                          var node = nodes[i];
+                          var text = node.textContent || '';
+                          var parent = node.parentElement;
+                          if (text.endsWith('\u200a') && parent && parent.closest &&
+                              parent.closest('[data-lexi-speech-initial-gap="true"]')) {
+                            gapOffsets.push(offset + text.length - 1);
+                          }
+                          offset += text.length;
+                        }
+                        function rawOffset(value) {
+                          for (var j = 0; j < gapOffsets.length; j++) {
+                            if (gapOffsets[j] <= value) value++;
+                          }
+                          return value;
+                        }
+                        return { start: rawOffset(start), end: rawOffset(end) };
+                      };
+
                       // One range across an ordered node list, so a word that starts in one
                       // fragment and ends in the next is a single highlight.
                       window.lexiRangeAcrossNodes = function(nodes, from, to) {
@@ -1141,7 +1193,8 @@ object EpubParser {
                             offset += len;
                           }
                           if (nodes.length === 0) continue;
-                          var parts = window.lexiPartitionRange(spanLen, state.start, state.end);
+                          var speechRange = window.lexiSpeechOffsetsForNodes(nodes, state.start, state.end);
+                          var parts = window.lexiPartitionRange(spanLen, speechRange.start, speechRange.end);
                           for (var p = 0; p < parts.length; p++) {
                             var from = spanStart[parts[p].index] + parts[p].from;
                             var to = spanStart[parts[p].index] + parts[p].to;
@@ -2016,7 +2069,8 @@ document.addEventListener('selectionchange', function() {
             sentences = sentences,
             paragraphs = paragraphs,
             plainText = plainBlocks.joinToString("\n\n"),
-            visualSearchText = visibleSearch
+            visualSearchText = visibleSearch,
+            speechInitialGapOffsets = speechInitialGapOffsets
         )
     }
 
@@ -2204,7 +2258,8 @@ document.addEventListener('selectionchange', function() {
                         )
                     }
                 } else {
-                    val bodyText = Jsoup.parse(html).body()?.text().orEmpty().trim()
+                    val bodyText = Jsoup.parse(html).body()
+                        .also(DecorativeInitialSpacing::stripFromPrivateParsedCopy).text().trim()
                     val hasSpeakable = bodyText.any { it.isLetterOrDigit() }
                     if (!hasSpeakable) {
                         ExportChapterLoadResult.BlankNoSpeakableText(
