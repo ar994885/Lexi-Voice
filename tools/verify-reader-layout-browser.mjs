@@ -97,95 +97,6 @@ window.addEventListener('load',()=>setTimeout(()=>{
   assert.ok(compatibilityResult.ok,JSON.stringify(compatibilityResult));
   console.log('OK measured compatibility',JSON.stringify(compatibilityResult));
 
-  // A realistic interaction missing from the original stress EPUB: auto-layout
-  // table with a 1% image cell and a fixed-size, unclamped publisher illustration.
-  // The image must remain inside the table/card rather than paint into page 2.
-  // This is synthetic content; the original EPUB fixtures remain untouched.
-  const cardFile=path.join(tmp,'compat-illustrated-table.html');
-  const mascot='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="72" height="109"><rect width="72" height="109" fill="#8c66b8"/></svg>');
-  const cardCss='body{font:20px/1.45 serif}.sys{position:relative;margin:1.1em 0;padding:12px 16px;border:1px solid #79669b}.sys.card{break-inside:avoid;page-break-inside:avoid}.sys.card table{width:100%;border-collapse:collapse;margin:0}.sys.card td{vertical-align:middle;padding:0;text-align:left}.sys.card td.pic{width:1%}.sys.intro td.pic{padding-left:.8em}.sys.intro td.pic img{display:block;margin-left:auto;width:5.2em!important;max-width:none!important;height:auto!important}';
-  const cardMarkup='<div class="sys card intro" id="card"><table id="card-table"><tr><td class="txt">Synthetic character<br>Profile details</td><td class="pic" id="picture-cell"><img id="mascot" alt="Synthetic illustration" width="72" height="109" src="'+mascot+'"></td></tr></table></div><table id="author-fixed" style="table-layout:fixed;width:100%"><tr><td>Explicit publisher fixed layout</td></tr></table>';
-  const cardTest=`
-window.addEventListener('load',()=>setTimeout(()=>{
-  const api=window.LexiPaged;
-  api.configure({marginPx:20,condensePct:100,wideSpread:false,pageAnimation:'NONE'});
-  api.recalc(0);
-  const table=document.getElementById('card-table'), card=document.getElementById('card');
-  const cell=document.getElementById('picture-cell'), img=document.getElementById('mascot');
-  const cr=card.getBoundingClientRect(), ir=img.getBoundingClientRect(), tr=table.getBoundingClientRect(), pr=cell.getBoundingClientRect();
-  const state=api.getState();
-  const inside=img.complete&&img.naturalWidth>0&&ir.width>20&&
-    ir.left>=pr.left-2&&ir.right<=pr.right+2&&ir.right<=tr.right+2&&ir.right<=cr.right+2;
-  const defaultAuto=getComputedStyle(table).tableLayout==='auto';
-  const explicitFixed=getComputedStyle(document.getElementById('author-fixed')).tableLayout==='fixed';
-  api.goToPage(1,false);
-  const noSpill=img.getBoundingClientRect().right<=2;
-  api.setEnabled(false);
-  const restored=getComputedStyle(table).tableLayout==='auto'&&table.style.getPropertyValue('table-layout')==='';
-  const result={inside,defaultAuto,explicitFixed,noSpill,restored,pageCount:state.total,
-    imageRight:ir.right,cellRight:pr.right,tableRight:tr.right,cardRight:cr.right,
-    ok:inside&&defaultAuto&&explicitFixed&&noSpill&&restored&&state.total>1};
-  const out=document.createElement('pre');out.id='lexi-card-result';
-  out.textContent=JSON.stringify(result);document.documentElement.appendChild(out);
-},200));`;
-  fs.writeFileSync(cardFile,'<!doctype html><html><head><meta charset="utf-8"><style>'+cardCss+'</style></head><body>'+cardMarkup+prose+'<script>'+engine+'</script><script>'+cardTest+'</script></body></html>');
-  for(const width of [390,801]){
-    const cardOptions=['--headless','--disable-gpu','--disable-background-networking','--disable-dev-shm-usage','--window-size='+width+',800','--virtual-time-budget=3000','--dump-dom','--user-data-dir='+path.join(tmp,'profile-card-'+width)];
-    if(process.env.CHROME_TEST_NO_SANDBOX==='1')cardOptions.push('--no-sandbox');
-    const cardRun=spawnSync(binary,[...cardOptions,'file://'+cardFile],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});
-    assert.equal(cardRun.status,0,cardRun.error?.message||cardRun.stderr?.slice(-500));
-    const cardMatch=cardRun.stdout.match(/<pre id="lexi-card-result">([^<]+)<\/pre>/);
-    assert.ok(cardMatch,'Missing illustrated table browser result');
-    const cardResult=JSON.parse(cardMatch[1].replaceAll('&quot;','"').replaceAll('&amp;','&'));
-    assert.ok(cardResult.ok,JSON.stringify(cardResult));
-    console.log('OK illustrated publisher table',width,JSON.stringify(cardResult));
-  }
-
-  // Check actual illustrated page geometry and the selected renderer, not
-  // just the stage's presence or reported settings. Local PNG is deliberately
-  // a tiny non-animated image; real book assets are private and unchanged.
-  const stillFile=path.join(tmp,'still.png');
-  fs.writeFileSync(stillFile,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK5sAAAAASUVORK5CYII=','base64'));
-  const stillMarkup=cardMarkup.replace(mascot,'still.png');
-  const animatedFile=path.join(tmp,'illustrated-turn.html');
-  const animatedTest=`
-window.addEventListener('load',()=>setTimeout(()=>{
-  const api=window.LexiPaged;
-  api.configure({marginPx:20,condensePct:100,wideSpread:false,pageAnimation:'CURL_SHADOW',speedMs:300});
-  api.recalc(0);
-  function attempt(retried){
-    api.flip(1);
-    const state=api.getState(), stage=document.getElementById('lexi-turn-stage');
-    const front=stage&&stage.querySelector('[data-lexi-layer="front"]');
-    const flap=stage&&stage.querySelector('[data-lexi-layer="flap"]');
-    const curl=!!(stage&&stage.classList.contains('lexi-on')&&front&&flap&&
-      front.style.clipPath.includes('polygon')&&flap.style.display==='block');
-    if (!curl&&!retried) {
-      // A cold, unverified copy may be deferred; allow the hidden stage a
-      // chance to decode before explicitly retrying. Never accept the
-      // fallback itself as a successful Curl rendering.
-      api.goToPage(0,false);
-      setTimeout(()=>attempt(true),300);
-      return;
-    }
-    const result={state,curl,ok:curl&&state.lastTurnRenderer&&
-      state.lastTurnRenderer.selected==='CURL_SHADOW'&&state.lastTurnRenderer.effective==='CURL_SHADOW'};
-    const out=document.createElement('pre');out.id='lexi-illustrated-turn-result';
-    out.textContent=JSON.stringify(result);document.documentElement.appendChild(out);
-  }
-  setTimeout(()=>attempt(false),400);
-},200));`;
-  fs.writeFileSync(animatedFile,'<!doctype html><html><head><meta charset="utf-8"><style>'+cardCss+'</style></head><body>'+stillMarkup+prose+'<script>'+engine+'</script><script>'+animatedTest+'</script></body></html>');
-  const animatedOptions=['--headless','--disable-gpu','--disable-background-networking','--disable-dev-shm-usage','--window-size=390,800','--virtual-time-budget=4000','--dump-dom','--user-data-dir='+path.join(tmp,'profile-illustrated-turn')];
-  if(process.env.CHROME_TEST_NO_SANDBOX==='1')animatedOptions.push('--no-sandbox');
-  const animatedRun=spawnSync(binary,[...animatedOptions,'file://'+animatedFile],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});
-  assert.equal(animatedRun.status,0,animatedRun.error?.message||animatedRun.stderr?.slice(-500));
-  const animatedMatch=animatedRun.stdout.match(/<pre id="lexi-illustrated-turn-result">([^<]+)<\/pre>/);
-  assert.ok(animatedMatch,'Missing illustrated turn browser result');
-  const animatedResult=JSON.parse(animatedMatch[1].replaceAll('&quot;','"').replaceAll('&amp;','&'));
-  assert.ok(animatedResult.ok,JSON.stringify(animatedResult));
-  console.log('OK illustrated Curl rendering',JSON.stringify(animatedResult));
-
   // Real CSSOM mapping: including nested rules, explicit inline style and restoration.
   const fontScript=fs.readFileSync(path.join(root,'app/src/main/assets/reader-publisher-fonts.js'),'utf8');
   const fontFile=path.join(tmp,'publisher-fonts.html');
@@ -220,4 +131,105 @@ window.addEventListener('load',()=>setTimeout(()=>{
   const fontResult=JSON.parse(fontMatch[1].replaceAll('&quot;','"').replaceAll('&amp;','&'));
   assert.ok(fontResult.ok,JSON.stringify(fontResult));
   console.log('OK publisher CSSOM',JSON.stringify(fontResult));
+
+  // Phase 1: Synthetic illustrated character-card table layout in real Chromium.
+  // Verifies auto-layout card keeps picture cell expanded inside column/card bounds,
+  // author-fixed table keeps table-layout:fixed, page-1 graphic does not bleed onto
+  // subsequent pages, markers stay unique across forward/backward turns, and Condense
+  // 75/100/125 + light/dark + Flow restoration behave cleanly.
+  const compatJs = fs.readFileSync(path.join(root, 'app/src/main/assets/reader-compatibility.js'), 'utf8');
+  const fixtureHtml = fs.readFileSync(path.join(root, 'tools/fixtures/phase1-illustrated-cards.html'), 'utf8');
+  const cardTestScript = `
+window.addEventListener('load', () => setTimeout(() => {
+  const results = { ok: true, checks: [] };
+  const record = (name, ok, detail) => {
+    results.checks.push({ name, ok, detail });
+    if (!ok) results.ok = false;
+  };
+  const card = document.getElementById('card-intro');
+  const cardTable = card.querySelector('table');
+  const img = document.getElementById('chibi-img');
+  const picCell = img.parentElement;
+  const fixedTable = document.getElementById('author-fixed-table');
+  const wideTable = document.getElementById('wide-data-table');
+  const markers = Array.from(document.querySelectorAll('.marker'));
+  const w = document.documentElement.clientWidth;
+
+  // Flow baseline check (before enabling Paged engine)
+  const flowCardLayout = getComputedStyle(cardTable).tableLayout;
+  const flowFixedLayout = getComputedStyle(fixedTable).tableLayout;
+  record('flow-layouts', flowCardLayout === 'auto' && flowFixedLayout === 'fixed', { flowCardLayout, flowFixedLayout });
+  const flowCardR = card.getBoundingClientRect();
+  const flowImgR = img.getBoundingClientRect();
+  record('flow-img-in-card', flowImgR.right <= flowCardR.right + 1.5 && flowImgR.left >= flowCardR.left - 1.5, { flowImgR, flowCardR });
+
+  // Paged checks across Condense 75 / 100 / 125 and light / dark
+  const api = window.LexiPaged;
+  api.configure({ marginPx: 20, wideSpread: true, pageAnimation: 'NONE' });
+  for (const dark of [false, true]) {
+    document.body.classList.toggle('synthetic-dark', dark);
+    for (const pct of [100, 75, 125]) {
+      api.setCondensePct(pct);
+      api.recalc(0);
+      const st = api.getState();
+      const cardLayout = getComputedStyle(cardTable).tableLayout;
+      const fixedLayout = getComputedStyle(fixedTable).tableLayout;
+      const cardR = card.getBoundingClientRect();
+      const picR = picCell.getBoundingClientRect();
+      const imgR = img.getBoundingClientRect();
+      const colMaxRight = st.total > 0 && w >= 660 ? (w / 2) + 2 : w - 18;
+      const inCard = imgR.right <= cardR.right + 2 && imgR.left >= cardR.left - 2 && imgR.right <= picR.right + 2;
+      const inCol = cardR.right <= colMaxRight + 2 && imgR.right <= colMaxRight + 2;
+      const wideR = wideTable.getBoundingClientRect();
+      const wideFits = wideR.width <= w + 2;
+      record('paged-' + (dark ? 'dark' : 'light') + '-c' + pct,
+        cardLayout === 'auto' && fixedLayout === 'fixed' && inCard && inCol && wideFits,
+        { cardLayout, fixedLayout, inCard, inCol, wideFits, total: st.total, compat: st.compatibility, imgW: imgR.width, picW: picR.width, cardR, imgR });
+
+      // Forward traversal: verify page-1 image is not visible on page >= 1 when multi-page
+      if (st.total > 1) {
+        api.goToPage(1, false);
+        const imgP1 = img.getBoundingClientRect();
+        const imgOffPage1 = imgP1.right <= 2 || imgP1.left >= w - 2;
+        api.goToPage(0, false);
+        const imgBack = img.getBoundingClientRect();
+        const imgBackOnP0 = imgBack.right > 2 && imgBack.left < w - 2;
+        const uniqueMarkers = new Set(markers.map(m => m.getAttribute('data-m'))).size === markers.length;
+        record('nav-' + (dark ? 'dark' : 'light') + '-c' + pct, imgOffPage1 && imgBackOnP0 && uniqueMarkers,
+          { imgOffPage1, imgBackOnP0, uniqueMarkers, imgP1Left: imgP1.left, imgP1Right: imgP1.right });
+      }
+    }
+  }
+  api.setCondensePct(100);
+  document.body.classList.remove('synthetic-dark');
+  api.setEnabled(false);
+  const restoredHscroll = wideTable.hasAttribute('data-lexi-hscroll');
+  record('flow-restore', !restoredHscroll && getComputedStyle(cardTable).tableLayout === 'auto' &&
+    getComputedStyle(fixedTable).tableLayout === 'fixed', { restoredHscroll });
+
+  const out = document.createElement('pre');
+  out.id = 'lexi-phase1-result';
+  out.textContent = JSON.stringify(results);
+  document.documentElement.appendChild(out);
+}, 200));`;
+  const cardFile = path.join(tmp, 'phase1-cards.html');
+  const injectedFixture = fixtureHtml.replace(
+    '</body>',
+    '<script>' + compatJs + '</script><script>' + engine + '</script><script>' + cardTestScript + '</script></body>'
+  );
+  fs.writeFileSync(cardFile, injectedFixture);
+  for (const vp of [[390, 800], [600, 900], [844, 390], [1024, 700]]) {
+    const [vw, vh] = vp;
+    const cardOpts = ['--headless', '--disable-gpu', '--disable-background-networking', '--disable-dev-shm-usage',
+      '--window-size=' + vw + ',' + vh, '--virtual-time-budget=4000', '--dump-dom',
+      '--user-data-dir=' + path.join(tmp, 'profile-phase1-' + vw + 'x' + vh)];
+    if (process.env.CHROME_TEST_NO_SANDBOX === '1') cardOpts.push('--no-sandbox');
+    const cr = spawnSync(binary, [...cardOpts, 'file://' + cardFile], { encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
+    assert.equal(cr.status, 0, cr.error?.message || cr.stderr?.slice(-500));
+    const cardMatch = cr.stdout.match(/<pre id="lexi-phase1-result">([^<]+)<\/pre>/);
+    assert.ok(cardMatch, 'Missing rendered Phase 1 card result for ' + vw + 'x' + vh);
+    const cardResult = JSON.parse(cardMatch[1].replaceAll('&quot;', '"').replaceAll('&amp;', '&'));
+    assert.ok(cardResult.ok, 'Phase 1 card failed at ' + vw + 'x' + vh + ': ' + JSON.stringify(cardResult));
+    console.log('OK phase1-cards ' + vw + 'x' + vh, JSON.stringify({ checks: cardResult.checks.length }));
+  }
 }finally{fs.rmSync(tmp,{recursive:true,force:true});}

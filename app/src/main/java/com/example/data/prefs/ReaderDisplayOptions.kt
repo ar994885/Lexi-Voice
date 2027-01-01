@@ -243,7 +243,11 @@ data class ReaderTypographySettings(
                 "body[dir=\"rtl\"] p, body[dir=\"rtl\"] li, body[dir=\"rtl\"] blockquote, " +
                     "body[dir=\"rtl\"] dd, body[dir=\"rtl\"] dt, body[dir=\"rtl\"] h1, " +
                     "body[dir=\"rtl\"] h2, body[dir=\"rtl\"] h3, body[dir=\"rtl\"] h4, " +
-                    "body[dir=\"rtl\"] h5, body[dir=\"rtl\"] h6 {transform-origin:right top !important;}"
+                    "body[dir=\"rtl\"] h5, body[dir=\"rtl\"] h6, " +
+                    "body[data-lexi-dir=\"rtl\"] p, body[data-lexi-dir=\"rtl\"] li, body[data-lexi-dir=\"rtl\"] blockquote, " +
+                    "body[data-lexi-dir=\"rtl\"] dd, body[data-lexi-dir=\"rtl\"] dt, body[data-lexi-dir=\"rtl\"] h1, " +
+                    "body[data-lexi-dir=\"rtl\"] h2, body[data-lexi-dir=\"rtl\"] h3, body[data-lexi-dir=\"rtl\"] h4, " +
+                    "body[data-lexi-dir=\"rtl\"] h5, body[data-lexi-dir=\"rtl\"] h6 {transform-origin:right top !important;}"
             )
             append(
                 "body blockquote p, body li p, body blockquote blockquote, body li li, " +

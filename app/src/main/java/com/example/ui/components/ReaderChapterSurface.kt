@@ -31,11 +31,6 @@ internal class ReaderChapterSurface<T : WebView>(
     private val pending: T? get() = buffers.pending
     private var disposed = false
     private var paused = false
-    private var presentedRequest: Long? = null
-    // Small in-memory evidence for the optional benchmark. This records View
-    // ordering at the real swap, not a claim about compositor pixels or flashes.
-    internal var benchmarkPresentation: ReaderBenchmarkPresentation? = null
-        private set
     private var watchdog: Runnable? = null
     val isDisposed: Boolean get() = disposed
     private var retry: (() -> Unit)? = null
@@ -49,11 +44,16 @@ internal class ReaderChapterSurface<T : WebView>(
         val pad = (16 * resources.displayMetrics.density).toInt()
         setPadding(pad, pad, pad, pad)
     }
+    val compositorView = PageTurnCompositorView(context)
+    var onChapterPresented: ((T, Long) -> Unit)? = null
+    var onChapterLoadFailed: ((Long, EffectiveTurnReason) -> Unit)? = null
+    var onSurfaceEvent: ((ChapterSurfaceEvent) -> Unit)? = null
     private val fullSize: LayoutParams
         get() = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
     init {
         clipChildren = true
+        addView(compositorView, fullSize)
         blocker.addView(status, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         addView(blocker, fullSize)
     }
@@ -100,7 +100,19 @@ internal class ReaderChapterSurface<T : WebView>(
             incoming.resumeTimers()
         }
         blocker.bringToFront()
+        if (compositorView.visibility == View.VISIBLE) {
+            compositorView.bringToFront()
+        }
         Log.d("LexiReaderRender", "preparing incoming chapter token=$request retainingPrevious=${active != null}")
+        onSurfaceEvent?.invoke(
+            ChapterSurfaceEvent.BeginLoad(
+                token = request,
+                uptimeMs = android.os.SystemClock.uptimeMillis(),
+                retainedPreviousView = active != null,
+                compositorHeldVisible = compositorView.visibility == View.VISIBLE,
+                blockerMessageVisible = status.visibility == View.VISIBLE
+            )
+        )
         armWatchdog(request)
         // An existing page is the loading surface. Do not paint a transient
         // message over it. The watchdog still shows an actionable retry if
@@ -119,6 +131,14 @@ internal class ReaderChapterSurface<T : WebView>(
             if (isCurrent(request) && !paused) {
                 Log.w("LexiReaderRender", "chapter handoff timed out; keeping previous page token=$request")
                 releasePending()
+                onSurfaceEvent?.invoke(
+                    ChapterSurfaceEvent.LoadFailed(
+                        token = request,
+                        uptimeMs = android.os.SystemClock.uptimeMillis(),
+                        reason = EffectiveTurnReason.SURFACE_TIMEOUT
+                    )
+                )
+                onChapterLoadFailed?.invoke(request, EffectiveTurnReason.SURFACE_TIMEOUT)
                 showRetry()
             }
         }.also { postDelayed(it, 8_000L) }
@@ -131,6 +151,8 @@ internal class ReaderChapterSurface<T : WebView>(
                 outgoing.evaluateJavascript("window.LexiPaged && window.LexiPaged.cancelBoundarySurface();", null)
             }
         }
+        compositorView.clearAndHide()
+        blocker.bringToFront()
         status.text = "Chapter couldn't load. Tap to retry."
         status.visibility = View.VISIBLE
         blocker.setOnClickListener {
@@ -153,8 +175,15 @@ internal class ReaderChapterSurface<T : WebView>(
             }
             incoming.evaluateJavascript(buildChapterReadyProbe()) { result ->
                 if (!isCurrent(request) || epoch.isAccepted(request)) return@evaluateJavascript
-                if (epoch.accept(request, result)) onReady(request)
-                else postDelayed({ probe() }, 40L)
+                if (epoch.accept(request, result)) {
+                    onSurfaceEvent?.invoke(
+                        ChapterSurfaceEvent.DocumentAccepted(
+                            token = request,
+                            uptimeMs = android.os.SystemClock.uptimeMillis()
+                        )
+                    )
+                    onReady(request)
+                } else postDelayed({ probe() }, 40L)
             }
         }
         probe()
@@ -177,21 +206,14 @@ internal class ReaderChapterSurface<T : WebView>(
             finished = true
             watchdog?.let { removeCallbacks(it) }
             watchdog = null
-            val previous = active
-            val previousRequest = presentedRequest
-            val retainedUntilSwap = previous?.let {
-                it.parent === this && it.visibility == View.VISIBLE &&
-                    indexOfChild(it) > indexOfChild(incoming)
-            }
             val outgoing = buffers.commit()
-            presentedRequest = request
-            benchmarkPresentation = ReaderBenchmarkPresentation(
-                request, previousRequest, retainedUntilSwap, android.os.SystemClock.elapsedRealtimeNanos()
-            )
             incoming.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             // The next draw is guaranteed to include the requested DOM state.
             // Swap in the same frame, then release the old renderer.
             incoming.bringToFront()
+            if (compositorView.visibility == View.VISIBLE) {
+                compositorView.bringToFront()
+            }
             blocker.visibility = View.GONE
             retry = null
             if (outgoing != null) destroyContent(outgoing)
@@ -201,7 +223,15 @@ internal class ReaderChapterSurface<T : WebView>(
                 if (!disposed && active === incoming) incoming.settings.offscreenPreRaster = false
             }
             Log.d("LexiReaderRender", "chapter visually presented token=$request")
+            onSurfaceEvent?.invoke(
+                ChapterSurfaceEvent.Presented(
+                    token = request,
+                    uptimeMs = android.os.SystemClock.uptimeMillis(),
+                    compositorHeldVisible = compositorView.visibility == View.VISIBLE
+                )
+            )
             onPresented()
+            onChapterPresented?.invoke(incoming, request)
         }
         // Readiness is not a timer. A late font or image can change the
         // last-page geometry after a position command and before a compositor
@@ -288,6 +318,10 @@ internal class ReaderChapterSurface<T : WebView>(
         watchdog = null
         retry = null
         blocker.setOnClickListener(null)
+        onChapterPresented = null
+        onChapterLoadFailed = null
+        onSurfaceEvent = null
+        compositorView.clearAndHide()
         releasePending()
         buffers.releaseActive()?.let(destroyContent)
     }

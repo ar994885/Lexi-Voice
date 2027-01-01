@@ -183,17 +183,13 @@ function checkPagedTurnLifecycle(engine) {
     const created = [];
     function enhance(el) {
       const props = {}, priorities = {};
-      const classes = new Set();
-      el.classList = {add:n=>classes.add(n), remove:n=>classes.delete(n), contains:n=>classes.has(n)};
       el.style = {
         setProperty(n,v,priority='') { props[n]=v; priorities[n]=priority; },
         getPropertyValue(n) { return props[n] || ''; },
         getPropertyPriority(n) { return priorities[n] || ''; },
         removeProperty(n) { delete props[n]; delete priorities[n]; }
       };
-      el.appendChild = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child);
-        if (el.fixtureImages && child.tagName==='IMG') el.fixtureImages.push(child);
-      };
+      el.appendChild = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child); };
       el.insertBefore = child => { child.parentNode = el; if (child && child.id) byId.set(child.id, child); };
       el.removeChild = child => { child.parentNode = null; if (child && child.id) byId.delete(child.id); };
       el.contains = child => child.live === true;
@@ -201,14 +197,7 @@ function checkPagedTurnLifecycle(engine) {
     }
     doc.getElementById = id => byId.get(id) || null;
     const create = doc.createElement;
-    doc.createElement = tag => {
-      const el = enhance(create()); el.tagName = tag.toUpperCase();
-      if (el.tagName==='BODY') {
-        el.fixtureImages=[]; el.scrollWidth=doc.body.scrollWidth;
-        el.querySelectorAll=selector=>selector==='img'?el.fixtureImages:[];
-      }
-      created.push(el); return el;
-    };
+    doc.createElement = tag => { const el = enhance(create()); el.tagName = tag.toUpperCase(); created.push(el); return el; };
     enhance(doc.body);
     doc.body.className = initialBody.className || '';
     for(const [prop,value,priority] of initialBody.inline || []) doc.body.style.setProperty(prop,value,priority);
@@ -233,7 +222,7 @@ function checkPagedTurnLifecycle(engine) {
     const positions = [];
     let manualEvents = 0;
     let committedTurns = 0;
-    const boundaryTurns = [], boundarySequences = [], unavailable = [];
+    const boundaryTurns = [], boundarySequences = [];
     const liveLinks = [], liveMedia = [], wideBlocks = [];
     let mediaQueries = 0;
     const liveSentences = [];
@@ -269,7 +258,6 @@ function checkPagedTurnLifecycle(engine) {
       minWidth:node.compatMinWidth || '0px', writingMode:node.writingMode || 'horizontal-tb', direction:node.direction || 'ltr'});
     doc.body.querySelectorAll = selectSentences;
     doc.querySelectorAll = selectSentences;
-    const benchmarkResults = [];
     doc.head.querySelector = selector => selector === 'meta[name="lexi-chapter-load"]'
       ? {getAttribute: () => '123'} : null;
     sandbox.LexiBridge = {
@@ -278,14 +266,12 @@ function checkPagedTurnLifecycle(engine) {
       onPageBoundaryReached(direction) { boundaryTurns.push(direction); },
       onChapterBoundaryRequested(direction,sequence) { boundaryTurns.push(direction); boundarySequences.push(sequence); },
       onUserPageNavigation() { manualEvents++; },
-      onPageTurnCommitted() { committedTurns++; },
-      onBenchmarkTurnResult(payload) { benchmarkResults.push(JSON.parse(payload)); },
-      onPageAnimationUnavailable(style,reason,token) { unavailable.push({style,reason,token}); }
+      onPageTurnCommitted() { committedTurns++; }
     };
     vm.runInContext(engine,vm.createContext(sandbox));
     // Let the engine's initial deferred measure finish.
     while (timers.length) timers.shift()();
-    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns, boundarySequences, unavailable, benchmarkResults,
+    return {api:sandbox.LexiPaged, doc, positions, created, boundaryTurns, boundarySequences,
       addLink(text) {
         const attrs = new Map([['href','chapter.xhtml']]);
         const link = {textContent:text, getAttribute:k=>attrs.get(k) ?? null,
@@ -299,21 +285,6 @@ function checkPagedTurnLifecycle(engine) {
           const x=page*400 - sandbox.LexiPaged.getState().page*400 + 20;
           return {left:x,right:x+200,top:100,bottom:140};
         }});
-      },
-      addStillImage({src='img/profile.png', loaded=true, differentClone=false, page=0}={}) {
-        function createImage(cloned=false) {
-          const el=enhance(create());
-          el.tagName='IMG';el.live=!cloned;el.complete=loaded;el.naturalWidth=72;el.naturalHeight=109;
-          el.src=el.currentSrc=src;el.getAttribute=k=>k==='src'?src:null;
-          el.getAnimations=()=>[];
-          el.getBoundingClientRect=()=>{
-            const x=(page-sandbox.LexiPaged.getState().page)*400+20+(cloned&&differentClone?15:0);
-            return {left:x,right:x+100,top:100,bottom:210};
-          };
-          el.cloneNode=()=>createImage(true);
-          return el;
-        }
-        const img=createImage();liveMedia.push(img);doc.body.childNodes.push(img);
       },
       addWideBlock(repairable = true) {
         const el=enhance(create());
@@ -359,105 +330,6 @@ function checkPagedTurnLifecycle(engine) {
         const delayed=timers.splice(0);for (const fn of delayed) fn();
       }
     }};
-  }
-
-  // Chapter-boundary benchmark is a real production route request, not a
-  // same-document commit; the destination is loaded and verified natively.
-  {
-    for (const style of ['NONE','CURL_SHADOW','COVER','FADE','SHIFT','SLIDE']) {
-      const f=fixture();
-      f.api.configure({pageAnimation:style,speedMs:300});
-      f.api.setChapters({hasPrev:false,hasNext:false});
-      f.api.goToPage(1,false);
-      let st=f.api.getState();
-      if(f.api.benchmarkBoundaryFlip('interior',1,style,'123',st.layoutRevision)!=='NOT_AT_BOUNDARY')
-        fail('chapter benchmark interior fence '+style);
-      else pass('chapter benchmark interior fence '+style);
-      f.api.goToPage(st.total-1,false); st=f.api.getState();
-      if(f.api.benchmarkBoundaryFlip('no-next',1,style,'123',st.layoutRevision)!=='NO_NEIGHBOR'||
-         f.api.benchmarkBoundaryFlip('stale',1,style,'999',st.layoutRevision)!=='STALE_DOCUMENT'||
-         f.api.benchmarkBoundaryFlip('stale-rev',1,style,'123',st.layoutRevision+1)!=='STALE_DOCUMENT')
-        fail('chapter benchmark edge/token fence '+style);
-      else pass('chapter benchmark edge/token fence '+style);
-      f.api.setChapters({hasPrev:true,hasNext:true}); st=f.api.getState();
-      const accepted=f.api.benchmarkBoundaryFlip('next-'+style,1,style,'123',st.layoutRevision);f.finish();
-      const result=f.benchmarkResults.at(-1);
-      if(accepted==='ACCEPTED'&&result?.boundaryRequested===true&&result.direction===1&&
-         result.id==='next-'+style&&result.token==='123'&&result.from===st.total-1&&
-         result.targetKind==='next-chapter'&&result.holdSequence===f.boundarySequences[0]&&
-         result.renderer.selected===style&&result.renderer.effective==='NONE'&&
-         result.committed===undefined&&f.boundaryTurns[0]===1&&f.api.getState().page===st.total-1)
-        pass('chapter benchmark real next request with truthful cold style '+style);
-      else fail('chapter benchmark misreported next request '+style);
-      // Fresh source fixture: acknowledge/hold is stateful and cannot be
-      // replaced by a benchmark's direct page-positioning setup.
-      const b=fixture(); b.api.configure({pageAnimation:style,speedMs:300});
-      b.api.setChapters({hasPrev:true,hasNext:true});
-      const start=b.api.getState();
-      b.api.benchmarkBoundaryFlip('prev-'+style,-1,style,'123',start.layoutRevision);b.finish();
-      const prev=b.benchmarkResults.at(-1);
-      if(prev?.boundaryRequested&&prev.direction===-1&&prev.from===0&&
-         prev.targetKind==='prev-chapter'&&prev.holdSequence===b.boundarySequences[0]&&
-         b.boundaryTurns[0]===-1&&b.api.getState().page===0)
-        pass('chapter benchmark real prev boundary request '+style);
-      else fail('chapter benchmark prev boundary request '+style);
-    }
-  }
-  {
-    const f=fixture();
-    f.api.configure({pageAnimation:'CURL_SHADOW',speedMs:300});
-    f.api.setChapters({hasPrev:true,hasNext:true});
-    f.api.setNeighbor('prev','<html><body><p>Plain previous</p></body></html>','https://example.invalid/');
-    const neighbor=f.api.benchmarkNeighborState(-1), st=f.api.getState();
-    const accepted=f.api.benchmarkBoundaryFlip('prepared',-1,'CURL_SHADOW','123',st.layoutRevision);
-    if(!neighbor.available || !neighbor.cloneSafe || accepted!=='ACCEPTED'|| f.benchmarkResults.length)
-      fail('chapter benchmark prepared request must wait for real Curl completion');
-    else pass('chapter benchmark prepared request waits for real Curl completion');
-    f.finish();
-    const result=f.benchmarkResults.at(-1);
-    if(result?.id==='prepared'&&result.boundaryRequested&&result.renderer.effective==='CURL_SHADOW'&&
-       result.renderer.backend==='JS_PAGE_CLONES'&&result.committed===undefined)
-      pass('chapter benchmark prepared neighbor preserves actual selected animation');
-    else fail('chapter benchmark prepared animation mislabeled');
-  }
-  // Exercise the real production flip and commit path through the benchmark
-  // entry point. Do not treat accept as completion or a fallback as a match.
-  {
-    const f = fixture();
-    for (const style of ['NONE', 'CURL_SHADOW', 'COVER', 'FADE', 'SHIFT', 'SLIDE']) {
-      f.api.configure({pageAnimation:style, speedMs:300});
-      let st=f.api.getState(), count=f.benchmarkResults.length;
-      if(f.api.benchmarkFlip('stale',1,style,'999',st.layoutRevision)!=='STALE_DOCUMENT'||
-         f.api.benchmarkFlip('bad-rev',1,style,'123',st.layoutRevision+1)!=='STALE_DOCUMENT'||
-         f.api.benchmarkFlip('edge',-1,style,'123',st.layoutRevision)!=='NO_INTERIOR_PAGE')
-        fail('benchmark token/revision/boundary fences '+style);
-      else pass('benchmark token/revision/boundary fences '+style);
-      let accept=f.api.benchmarkFlip(style+'-forward',1,style,'123',st.layoutRevision);
-      if(accept!=='ACCEPTED') fail('benchmark dispatch '+style);
-      if(style!=='NONE'&&f.benchmarkResults.length!==count)fail('benchmark early animated completion '+style);
-      f.finish();
-      let result=f.benchmarkResults.at(-1);
-      if(f.benchmarkResults.length===count+1&&result?.committed&&result.id===style+'-forward'&&
-         result.page===1&&result.from===0&&result.token==='123'&&result.renderer.effective===style&&
-         result.renderer.backend===(style==='NONE'?'JS_INSTANT':'JS_PAGE_CLONES'))
-        pass('benchmark actual forward commit/style/backend '+style);
-      else fail('benchmark forward result '+style);
-      st=f.api.getState();
-      f.api.benchmarkFlip(style+'-back',-1,style,'123',st.layoutRevision);f.finish();
-      result=f.benchmarkResults.at(-1);
-      if(result?.committed&&result.id===style+'-back'&&result.page===0&&result.from===1)
-        pass('benchmark actual backward commit '+style);
-      else fail('benchmark reverse result '+style);
-    }
-  }
-  {
-    const f=fixture(); f.addMarquee(1); f.api.recalc(0);f.api.configure({pageAnimation:'CURL_SHADOW'});
-    f.api.benchmarkFlip('fallback',1,'CURL_SHADOW','123',f.api.getState().layoutRevision); f.finish();
-    const result=f.benchmarkResults.at(-1);
-    if(result?.committed&&result.renderer.selected==='CURL_SHADOW'&&result.renderer.effective==='NONE'&&
-       result.renderer.backend==='JS_INSTANT'&&result.renderer.reason)
-      pass('benchmark reports real moved page but explicit unsupported Curl fallback');
-    else fail('benchmark hides fallback');
   }
 
   {
@@ -583,12 +455,6 @@ function checkPagedTurnLifecycle(engine) {
     numeric.textContent='A chapter'; f.api.recalc(0);
     if(!numeric.hasAttribute('data-lexi-number-link'))pass('numeric link marker clears when text changes');
     else fail('stale numeric link marker');
-    // Publisher table layout owns the intrinsic allocation of image cells.
-    // A global fixed-layout override makes a tiny declared picture column
-    // paint its full-sized image outside the visible page.
-    if (!/table[^{}]*\{[^{}]*table-layout\s*:\s*fixed\s*!important/i.test(css))
-      pass('paged CSS preserves author table layout and intrinsic image-cell sizing');
-    else fail('paged CSS globally forces a fixed table layout');
     // One shared descendant selector covers actual body + non-live cloned
     // bodies under html and the previously omitted div/heading max-width.
     const widthRule=css.split('}').find(r=>r.includes('max-width:100%!important;box-sizing:border-box!important;') && r.includes('html body div'));
@@ -602,59 +468,22 @@ function checkPagedTurnLifecycle(engine) {
     f.api.recalc(0);
     const queries = f.mediaQueries;
     f.api.configure({pageAnimation:'CURL_SHADOW',speedMs:300});
-    f.api.flip(1); f.finish();
-    if (!f.doc.getElementById('lexi-turn-stage') && f.api.getState().page===1 &&
-        f.committedTurns===1 && f.api.getState().lastTurnRenderer?.effective==='NONE' &&
-        f.unavailable.length===1 && f.unavailable[0].style==='CURL_SHADOW' &&
-        f.unavailable[0].token==='123')
-      pass('unsafe native marquee never silently substitutes Slide for selected Curl');
-    else fail('unsafe marquee fallback is still misleading');
-    f.api.flip(-1); f.finish();
-    if (f.unavailable.length===1 && f.api.getState().page===0 && f.committedTurns===2)
-      pass('unavailable animation notice is once per chapter/style; reverse commits once');
-    else fail('unavailable animation notice spam or wrong commit');
-    f.api.configure({pageAnimation:'SLIDE'});
     f.api.flip(1);
-    const intermediate=f.doc.body.style.getPropertyValue('transform');
-    if(!f.doc.getElementById('lexi-turn-stage') && intermediate!=='translate3d(-400px, 0, 0)' &&
-        f.api.getState().lastTurnRenderer?.effective==='SLIDE') pass('explicit Slide uses live strip without cloning marquee');
-    else fail('selected Slide did not use live strip');
+    const intermediate = f.doc.body.style.getPropertyValue('transform');
+    if (!f.doc.getElementById('lexi-turn-stage') && intermediate.startsWith('translate3d(-') && intermediate!=='translate3d(-400px, 0, 0)')
+      pass('adjacent native marquee turn moves live strip instead of restarting cloned banner');
+    else fail('native marquee still cloned or not translated');
     f.finish();
-    if (f.mediaQueries === queries && f.api.getState().page===1 && f.committedTurns===3 &&
-        f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
-      pass('live-strip Slide commits exact page once without a new scan');
-    else fail('live-strip Slide commit or scan regression');
+    if (f.mediaQueries === queries && f.api.getState().page===1 && f.committedTurns===1 && f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
+      pass('live-strip marquee turn commits exact page once');
+    else fail('live marquee turn failed to commit');
     f.pointer('pointerdown',300,400,0);
     f.pointer('pointermove',280,400,200);
     f.pointer('pointercancel',280,400,10);
-    if(f.api.getState().page===1&&f.committedTurns===3&&
-       f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
+    if (f.api.getState().page===1 && f.committedTurns===1 && f.doc.body.style.getPropertyValue('transform')==='translate3d(-400px, 0, 0)')
       pass('cancelled live-strip drag restores exact page without commit');
     else fail('cancelled live marquee drag lost position');
   }
-  {
-    for(const selected of ['CURL_SHADOW','SLIDE','COVER','SHIFT','FADE']) {
-      const f=fixture();f.addStillImage();f.api.recalc(0);f.api.configure({pageAnimation:selected});
-      f.api.flip(1);
-      if(f.api.getState().stillImageCandidate&&f.api.getState().lastTurnRenderer?.effective===selected&&
-         f.doc.getElementById('lexi-turn-stage')?.classList.contains('lexi-on')&&f.unavailable.length===0)
-        pass('decoded image with matching clone geometry honors '+selected);
-      else fail('matching illustrated stage failed '+selected);
-      f.finish();
-      if(f.api.getState().page!==1||f.committedTurns!==1)fail('illustrated turn commit '+selected);
-      f.api.flip(-1);f.finish();
-      if(f.api.getState().page!==0||f.committedTurns!==2)fail('illustrated reverse commit '+selected);
-    }
-    for(const options of [{differentClone:true},{loaded:false},{src:'img/animated.gif'}]) {
-      const f=fixture();f.addStillImage(options);f.api.recalc(0);f.api.configure({pageAnimation:'CURL_SHADOW'});
-      f.api.flip(1);f.finish();
-      if(f.api.getState().lastTurnRenderer?.effective==='NONE'&&f.unavailable.length===1&&
-         !f.doc.getElementById('lexi-turn-stage')?.classList.contains('lexi-on')&&f.api.getState().page===1&&f.committedTurns===1)
-        pass('unverified or unsuitable image holds real page with an explicit fallback');
-      else fail('unverified illustration was animated or committed incorrectly');
-    }
-  }
-
   {
     const f=fixture();
     f.api.configure({pageAnimation:'CURL_SHADOW'});
@@ -1173,6 +1002,7 @@ function checkChapterEntryAnimation() {
   const start = src.indexOf('return """', src.indexOf('internal fun buildThemeInjectionScript(')) + 'return """'.length;
   const end = src.indexOf('""".trimIndent()', start);
   const theme = src.slice(start, end)
+    .replace('$compatConfigJson', '{}')
     .replace('$fullCss', 'body { color: black; }')
     .replace('${if (settings.pageTurnSound) "true" else "false"}', 'false')
     .replace('${if (isPaged) "true" else "false"}', 'false');
@@ -1335,6 +1165,7 @@ function checkChapterLoadProtocol() {
     const code = template.replace(/\$initialPage/g, c.page)
       .replace(/\$anchorJson/g, JSON.stringify(c.anchor))
       .replace(/\$activeSentence/g, c.active).replace(/\$restoreY/g, c.restore)
+      .replace(/\$ratioLiteral/g, c.ratio == null ? 'null' : String(c.ratio))
       .replace(/\$paged/g, 'false');
     const actual = [];
     const context = {
@@ -1360,11 +1191,55 @@ function checkChapterLoadProtocol() {
       else fail('initial position: ' + JSON.stringify(c.want), JSON.stringify(actual));
     } catch (e) { fail('initial position script', e.message); }
   }
+  // Phase 3C: LOGICAL_SCROLLER_X anchor-first restoration never passes restoreY to scrollLeft.
+  const vCases = [
+    { name: 'end', page: -1, anchor: null, active: -1, restore: 600, ratio: 0.4, want: ['ratio:1:instant'] },
+    { name: 'anchor', page: 0, anchor: 'footnote', active: 12, restore: 600, ratio: 0.4, want: ['el:footnote:start:instant'] },
+    { name: 'sentence', page: 0, anchor: null, active: 12, restore: 600, ratio: 0.4, want: ['highlight:12:false', 'sent:12:instant'] },
+    { name: 'ratio', page: 0, anchor: null, active: -1, restore: 600, ratio: 0.42, want: ['ratio:0.42:instant'] },
+    { name: 'start ignores restoreY', page: 0, anchor: null, active: -1, restore: 600, ratio: null, want: ['pos:0:instant'] }
+  ];
+  for (const vcCase of vCases) {
+    const code = template.replace(/\$initialPage/g, vcCase.page)
+      .replace(/\$anchorJson/g, JSON.stringify(vcCase.anchor))
+      .replace(/\$activeSentence/g, vcCase.active).replace(/\$restoreY/g, vcCase.restore)
+      .replace(/\$ratioLiteral/g, vcCase.ratio == null ? 'null' : String(vcCase.ratio))
+      .replace(/\$paged/g, 'false');
+    const actual = [];
+    const context = {
+      window: {
+        devicePixelRatio: 3,
+        scrollTo: o => actual.push('BAD_SCROLL_TO:' + JSON.stringify(o)),
+        lexiHighlightSentence: (i, smooth) => actual.push('highlight:' + i + ':' + smooth),
+        LexiCompat: {
+          vertical: {
+            isActive: () => true,
+            goToRatio: (r, b) => actual.push(`ratio:${r}:${b}`),
+            scrollToElement: (el, a, b) => actual.push(`el:${el.id}:${a}:${b}`),
+            revealSentence: (i, b) => { actual.push(`sent:${i}:${b}`); return true; },
+            goToLogicalPos: (p, b) => actual.push(`pos:${p}:${b}`)
+          }
+        }
+      },
+      document: {
+        documentElement: {scrollHeight: 4200},
+        getElementById: id => id === 'footnote' ? { id } : null,
+        getElementsByName: () => [],
+        querySelector: () => null
+      }
+    };
+    try {
+      vm.runInNewContext(code, context);
+      if (JSON.stringify(actual) === JSON.stringify(vcCase.want))
+        pass('Phase 3C vertical restore: ' + vcCase.name);
+      else fail('Phase 3C vertical restore: ' + vcCase.name, JSON.stringify(actual));
+    } catch (e) { fail('Phase 3C vertical restore: ' + vcCase.name, e.message); }
+  }
 
   const screen = read('app/src/main/java/com/example/ui/screens/ReaderScreen.kt');
   const ring = read('app/src/main/java/com/example/ui/components/ReaderPullRing.kt');
   if (screen.includes('translationY = pullPaperOffsetDp.dp.toPx()') &&
-      screen.includes('paperOffsetDp = if (readerSettings.readingMode == ReaderMode.SCROLL) pullPaperOffsetDp') &&
+      screen.includes('paperOffsetDp = if (readerSettings.readingMode == ReaderMode.SCROLL && !axisState.isLogicalScrollerX) pullPaperOffsetDp') &&
       ring.includes('height(gap.dp).clipToBounds()') &&
       src.includes('pullStartRawY - event.rawY') && src.includes('event.rawY - pullStartRawY'))
     pass('pull gap follows translated paper; raw coordinates remain stable');
@@ -1457,7 +1332,7 @@ function checkReaderExitViewport() {
   else fail('restore freezes and awaits previous viewport writes before merging');
   if (/onProgressRatioChanged = \{ ratio ->\s+if \(isTargetMode && !viewportFrozen\)/.test(reader) &&
       /onScrollChanged = \{ y ->\s+if \(isTargetMode && !viewportFrozen\)/.test(reader) &&
-      reader.includes('if (isTargetMode && !viewportFrozen) chapterProgressRatio = fraction') &&
+      /onScrollFractionChanged = \{ fraction ->\s+if \(isTargetMode && !viewportFrozen\) \{\s+chapterProgressRatio = fraction/.test(reader) &&
       (reader.match(/onPageStateChanged = \{ cur, tot ->\s+if \(isTargetMode && !viewportFrozen\)/g) || []).length === 2)
     pass('late exit-time page and scroll reports cannot update the saved viewport');
   else fail('late exit-time page and scroll reports cannot update the saved viewport');
@@ -1530,7 +1405,7 @@ function checkReaderViewportResume() {
       navigate.includes('initialPageOnLoad = if (jumpToEnd) -1 else 0'))
     pass('saved ratio only seeds reopen, not ordinary chapter navigation');
   else fail('saved ratio only seeds reopen, not ordinary chapter navigation');
-  if (screen.includes('if (benchmarkRun == null && !viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId)') &&
+  if (screen.includes('if (!viewportFrozen && viewportPresented && !uiState.isLoading && uiState.book?.id == bookId)') &&
       !screen.includes('LaunchedEffect(uiState.currentChapterIndex) {\n        if (readerSettings.readingMode == ReaderMode.PAGED)'))
     pass('no placeholder page saved before actual presentation');
   else fail('no placeholder page saved before actual presentation');
@@ -2297,8 +2172,1591 @@ try {
   } else {
     fail('paged engine uses the shared fragment partition');
   }
+  checkReaderCompatibility();
 } catch (e) {
   fail('verification script', e.stack || e.message);
+}
+
+function checkReaderCompatibility() {
+  const code = read('app/src/main/assets/reader-compatibility.js');
+  if (!checkParses('reader-compatibility.js', code)) return;
+
+  function makeStyle(initial) {
+    const props = new Map();
+    for (const [k, v, p] of initial || []) props.set(k, { v, p: p || '' });
+    return {
+      getPropertyValue: k => props.get(k)?.v ?? '',
+      getPropertyPriority: k => props.get(k)?.p ?? '',
+      setProperty: (k, v, p) => props.set(k, { v: String(v), p: p || '' }),
+      removeProperty: k => props.delete(k),
+      _map: props
+    };
+  }
+
+  function makeNode(tag, opts = {}) {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const classes = new Set(opts.classes || []);
+    const node = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      style: makeStyle(opts.inline || []),
+      _cs: opts.cs || {},
+      _rect: opts.rect || { left: 0, top: 0, right: 350, bottom: 20, width: 350, height: 20 },
+      _rects: opts.rects || null,
+      scrollWidth: opts.scrollWidth ?? 0,
+      clientWidth: opts.clientWidth ?? 0,
+      textContent: opts.text ?? '',
+      childNodes: opts.text ? [{ nodeType: 3, nodeValue: opts.text }] : [],
+      children: [],
+      parentNode: null,
+      parentElement: null,
+      ownerDocument: null,
+      classList: {
+        contains: c => classes.has(c),
+        add: c => classes.add(c),
+        remove: c => classes.delete(c)
+      },
+      getAttribute: k => attrs.has(k) ? attrs.get(k) : null,
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      hasAttribute: k => attrs.has(k),
+      removeAttribute: k => attrs.delete(k),
+      appendChild(child) {
+        child.parentNode = this;
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      },
+      getBoundingClientRect() {
+        if (typeof opts.dynamicRect === 'function') return opts.dynamicRect(this);
+        return this._rect;
+      },
+      getClientRects() {
+        if (typeof opts.dynamicRects === 'function') return opts.dynamicRects(this);
+        return this._rects || [this.getBoundingClientRect()];
+      },
+      get previousElementSibling() {
+        if (!this.parentElement) return null;
+        const sibs = this.parentElement.children;
+        const idx = sibs.indexOf(this);
+        return idx > 0 ? sibs[idx - 1] : null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const match = n => {
+          if (sel === 'a[href]') return n.tagName === 'A' && n.hasAttribute('href');
+          if (sel === 'a[data-lexi-number-link]') return n.tagName === 'A' && n.hasAttribute('data-lexi-number-link');
+          if (sel === 'table') return n.tagName === 'TABLE';
+          if (sel === 'tr') return n.tagName === 'TR';
+          if (sel === 'th, td') return n.tagName === 'TH' || n.tagName === 'TD';
+          if (sel === 'pre') return n.tagName === 'PRE';
+          if (sel === 'code') return n.tagName === 'CODE';
+          if (sel === '[style*="min-width"]') return n.style.getPropertyValue('min-width') !== '';
+          if (sel.includes(',')) {
+            const tags = sel.split(',').map(s => s.trim().toUpperCase());
+            return tags.includes(n.tagName);
+          }
+          return false;
+        };
+        const walk = n => {
+          for (const ch of n.children) {
+            if (match(ch)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur && cur.nodeType === 1) {
+          if (sel === 'pre' && cur.tagName === 'PRE') return cur;
+          if (sel === '[data-lexi-hscroll]' && cur.hasAttribute('data-lexi-hscroll')) return cur;
+          if (sel === '[data-lexi-fragmentable]' && cur.hasAttribute('data-lexi-fragmentable')) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+    };
+    return node;
+  }
+
+  function makeEnv(vpW = 390) {
+    const head = makeNode('HEAD');
+    const body = makeNode('BODY', {
+      clientWidth: vpW,
+      cs: { paddingLeft: '20px', paddingRight: '20px', backgroundColor: '#121212', color: '#e6e6e6' }
+    });
+    const byId = new Map();
+    const listeners = new Map();
+    const doc = {
+      head,
+      body,
+      documentElement: { clientWidth: vpW, clientHeight: 800, style: makeStyle([]), _cs: {}, getAttribute: () => null },
+      createElement(tag) {
+        const el = makeNode(tag);
+        el.ownerDocument = doc;
+        const origSetId = Object.getOwnPropertyDescriptor(el, 'id');
+        void origSetId;
+        return el;
+      },
+      getElementById(id) {
+        if (byId.has(id)) return byId.get(id);
+        return head.children.find(c => c.id === id) || null;
+      },
+      createRange() {
+        let target = null;
+        return {
+          selectNodeContents(n) { target = n; },
+          getClientRects() { return target ? target.getClientRects() : []; }
+        };
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      elementFromPoint() { return null; }
+    };
+    body.ownerDocument = doc;
+    head.ownerDocument = doc;
+    const origAppend = head.appendChild.bind(head);
+    head.appendChild = c => {
+      origAppend(c);
+      if (c.id) byId.set(c.id, c);
+      return c;
+    };
+    const win = {
+      document: doc,
+      innerWidth: vpW,
+      innerHeight: 800,
+      __lexiPagedMode: false,
+      getComputedStyle(el) {
+        const base = typeof el._cs === 'function' ? el._cs(el) : el._cs;
+        const merged = { ...base };
+        if (el.style.getPropertyValue('background-color')) merged.backgroundColor = el.style.getPropertyValue('background-color');
+        if (el.style.getPropertyValue('color')) merged.color = el.style.getPropertyValue('color');
+        if (el.style.getPropertyValue('min-width')) merged.minWidth = el.style.getPropertyValue('min-width');
+        if (el.style.getPropertyValue('width')) merged.width = el.style.getPropertyValue('width');
+        return merged;
+      }
+    };
+    win.window = win;
+    vm.runInNewContext(code, win, { filename: 'reader-compatibility.js' });
+    return { win, doc, body, head, listeners, attach(parent, child) { child.ownerDocument = doc; return parent.appendChild(child); } };
+  }
+
+  // Pure color & numeric helpers
+  {
+    const { win } = makeEnv();
+    const p = win.LexiCompat._pure;
+    const panelBg = p.parseColor('#d4ebe7');
+    const panelFg = p.parseColor('#213330');
+    const darkText = p.parseColor('#e6e6e6');
+    const comp = p.compositeColor(p.parseColor('rgba(255,255,255,0.5)'), p.parseColor('#000000'));
+    const safeLinkOnLight = p.pickReadableLinkColor(panelBg);
+    const safeLinkOnDark = p.pickReadableLinkColor(p.parseColor('#223344'));
+    if (p.contrastRatio(panelFg, panelBg) > 9 &&
+        p.contrastRatio(darkText, panelBg) < 1.3 &&
+        comp.r === 128 && comp.g === 128 && comp.b === 128 &&
+        p.contrastRatio(safeLinkOnLight, panelBg) >= 4.5 &&
+        p.contrastRatio(safeLinkOnDark, p.parseColor('#223344')) >= 4.5 &&
+        p.isNumericChipText('100') && !p.isNumericChipText('Chapter 100') && !p.isNumericChipText('1234567')) {
+      pass('reader-compatibility: pure color compositing, WCAG contrast, link rescue, and numeric chip rules');
+    } else {
+      fail('reader-compatibility: pure helper mismatch');
+    }
+  }
+
+  // S1: Numeric link wrapping, minimal expansion when constrained, and full restoration
+  {
+    const env = makeEnv();
+    const chip = makeNode('A', {
+      attrs: { href: '#n100' },
+      text: '100',
+      inline: [['width', '1.58em', '']],
+      cs: { paddingLeft: '16px', paddingRight: '0px', borderLeftWidth: '1px', borderRightWidth: '1px' },
+      dynamicRect: el => ({ left: 0, top: 0, right: 25, bottom: 20, width: el.style.getPropertyValue('width') === 'auto' ? 44 : 25, height: 20 }),
+      dynamicRects: el => el.style.getPropertyValue('width') === 'auto'
+        ? [{ left: 0, top: 0, right: 26, bottom: 20, width: 26, height: 20 }]
+        : [{ left: 0, top: 0, right: 16, bottom: 10, width: 16, height: 10 }, { left: 0, top: 10, right: 8, bottom: 20, width: 8, height: 10 }]
+    });
+    const prose = makeNode('A', { attrs: { href: '#ch1' }, text: 'Chapter 100' });
+    env.attach(env.body, chip);
+    env.attach(env.body, prose);
+    const st = env.win.LexiCompat.apply({ bgHex: '#ffffff', textHex: '#111111', linkHex: '#1d60a6', isDark: false, usePublisherStyling: true, overridePublisherColors: false, isPaged: false });
+    const styleSheet = env.doc.getElementById('lexi-compat-style')?.textContent || '';
+    const appliedOk = chip.hasAttribute('data-lexi-number-link') &&
+      !prose.hasAttribute('data-lexi-number-link') &&
+      styleSheet.includes('white-space:nowrap!important') &&
+      chip.style.getPropertyValue('width') === 'auto' &&
+      chip.style.getPropertyPriority('width') === 'important' &&
+      chip.style.getPropertyValue('min-width') === '25px' &&
+      st.numericMarked === 1 && st.numericFixed === 1;
+    env.win.LexiCompat.restore();
+    const restoredOk = chip.style.getPropertyValue('width') === '1.58em' && chip.style.getPropertyValue('min-width') === '';
+    if (appliedOk && restoredOk) pass('S1: numeric chip nowrap + measured expansion + exact restore');
+    else fail('S1: numeric chip check failed', JSON.stringify({ st, appliedOk, restoredOk }));
+  }
+
+  // S2: Publisher panel contrast pair preservation (dark mode), override mode, and .lexi-active protection
+  {
+    const env = makeEnv();
+    const panel = makeNode('DIV', { id: 'panel', cs: { backgroundColor: '#d4ebe7', color: '#213330' } });
+    const pInside = makeNode('P', { text: 'Inside panel', cs: { backgroundColor: 'transparent', color: '#e6e6e6' } });
+    const ticker = makeNode('P', { text: 'CSS-ANIMATED TICKER', classes: ['ticker'], cs: { backgroundColor: 'transparent', color: '#e6e6e6' } });
+    const linkInside = makeNode('A', { attrs: { href: '#x' }, text: 'Link', cs: { backgroundColor: 'transparent', color: '#8cc4ff' } });
+    const activeSent = makeNode('SPAN', { text: 'Active', classes: ['lexi-s', 'lexi-active'], cs: { backgroundColor: '#333', color: '#e6e6e6' } });
+    const plainDarkP = makeNode('P', { text: 'Author dark text on dark root', cs: { backgroundColor: 'transparent', color: '#111111' } });
+    env.attach(env.body, panel);
+    env.attach(panel, pInside);
+    env.attach(panel, ticker);
+    env.attach(panel, linkInside);
+    env.attach(panel, activeSent);
+    env.attach(env.body, plainDarkP);
+
+    const cfgDark = { bgHex: '#121212', textHex: '#e6e6e6', linkHex: '#8cc4ff', isDark: true, usePublisherStyling: true, overridePublisherColors: false, isPaged: false };
+    const st = env.win.LexiCompat.apply(cfgDark);
+    const preserveOk = panel.hasAttribute('data-lexi-local-surface') &&
+      panel.style.getPropertyValue('background-color') === '' &&
+      pInside.style.getPropertyValue('color') === '#213330' &&
+      ticker.style.getPropertyValue('color') === '#213330' &&
+      linkInside.style.getPropertyValue('color') === '#0b4f9c' &&
+      activeSent.style.getPropertyValue('color') === '' &&
+      plainDarkP.style.getPropertyValue('color') === '#e6e6e6' &&
+      st.localSurfaces === 1;
+
+    // Now toggle Override Book Colors ON -> solid panel bg cleared to transparent so #e6e6e6 reads cleanly on #121212.
+    env.win.LexiCompat.apply({ ...cfgDark, overridePublisherColors: true });
+    const overrideOk = panel.style.getPropertyValue('background-color') === 'transparent' &&
+      panel.style.getPropertyPriority('background-color') === 'important' &&
+      !panel.hasAttribute('data-lexi-local-surface');
+
+    // Toggle back to Override OFF -> exact original #d4ebe7/#213330 pair restored cleanly.
+    env.win.LexiCompat.apply(cfgDark);
+    const backOk = panel.style.getPropertyValue('background-color') === '' &&
+      pInside.style.getPropertyValue('color') === '#213330' &&
+      panel.hasAttribute('data-lexi-local-surface');
+
+    if (preserveOk && overrideOk && backOk) pass('S2: local panel pair preserved, override clears solid bg, .lexi-active untouched, reversible');
+    else fail('S2: contrast preservation failed', JSON.stringify({ preserveOk, overrideOk, backOk, st }));
+  }
+
+  // S2b: Dark linear-gradient card & <section> footnotes after 450+ inline .lexi-s spans (Sepia/Light + Override + HSL)
+  {
+    const env = makeEnv();
+    const { parseColor, parseGradientColor, relativeLuminance } = env.win.LexiCompat._pure;
+    const hslDark = parseColor('hsl(252, 42%, 12%)');
+    const gradDark = parseGradientColor('linear-gradient(135deg, rgba(22, 16, 44, 0.96), #0d0a1a)', { r: 244, g: 234, b: 213, a: 1 });
+    const pureUrl = parseGradientColor('url("https://example.com/bg.png")', { r: 244, g: 234, b: 213, a: 1 });
+    const pureOk = !!hslDark && relativeLuminance(hslDark) < 0.05 &&
+      !!gradDark && relativeLuminance(gradDark) < 0.05 &&
+      pureUrl === null;
+
+    // 460 plain prose paragraphs with inline .lexi-s spans before the footnotes section.
+    for (let i = 0; i < 460; i++) {
+      const sp = makeNode('SPAN', { text: 's' + i, classes: ['lexi-s'], cs: { backgroundColor: 'transparent', color: '#2e241b' } });
+      env.attach(env.body, sp);
+    }
+    const card = makeNode('DIV', {
+      id: 'char-card',
+      cs: { backgroundColor: 'transparent', backgroundImage: 'linear-gradient(135deg, #1b1535, #0f0a22)', color: '#2e241b' }
+    });
+    const cardHeading = makeNode('P', { text: '[Hero Name]', cs: { backgroundColor: 'transparent', color: '#2e241b' } });
+    const cardSpan = makeNode('SPAN', { text: '17 - 27 years old', classes: ['lexi-s'], cs: { backgroundColor: 'transparent', color: '#2e241b' } });
+    env.attach(card, cardHeading);
+    env.attach(card, cardSpan);
+    env.attach(env.body, card);
+
+    const footnotes = makeNode('SECTION', {
+      id: 'footnotes-box',
+      cs: { backgroundColor: 'transparent', backgroundImage: 'linear-gradient(180deg, rgba(18, 14, 10, 0.96), rgba(10, 8, 6, 0.98))', color: '#2e241b' }
+    });
+    const fnText = makeNode('SPAN', { text: 'Footnote text', classes: ['lexi-s'], cs: { backgroundColor: 'transparent', color: '#2e241b' } });
+    const fnBackLink = makeNode('A', { attrs: { href: '#ref1' }, text: 'back', cs: { backgroundColor: 'transparent', color: '#1d60a6' } });
+    env.attach(footnotes, fnText);
+    env.attach(footnotes, fnBackLink);
+    env.attach(env.body, footnotes);
+
+    const cfgSepia = { bgHex: '#f4ead5', textHex: '#2e241b', linkHex: '#1d60a6', isDark: false, usePublisherStyling: true, overridePublisherColors: false, isPaged: false };
+    env.win.LexiCompat.apply(cfgSepia);
+    const sepiaOk = card.hasAttribute('data-lexi-local-surface') &&
+      cardHeading.style.getPropertyValue('color') === '#f2f2f2' &&
+      cardSpan.style.getPropertyValue('color') === '#f2f2f2' &&
+      footnotes.hasAttribute('data-lexi-local-surface') &&
+      fnText.style.getPropertyValue('color') === '#f2f2f2' &&
+      fnBackLink.style.getPropertyValue('color') === '#8cc4ff';
+
+    // Override Book Colors ON in Sepia keeps the gradient image and still flips text light.
+    env.win.LexiCompat.apply({ ...cfgSepia, overridePublisherColors: true });
+    const overrideGradOk = card.style.getPropertyValue('background-color') === '' &&
+      card.hasAttribute('data-lexi-local-surface') &&
+      card.style.getPropertyValue('color') === '#f2f2f2' &&
+      fnText.style.getPropertyValue('color') === '#f2f2f2' &&
+      footnotes.hasAttribute('data-lexi-local-surface');
+
+    // Switching to Dark theme restores prior inline edits cleanly.
+    const cfgDark = { bgHex: '#121212', textHex: '#e6e6e6', linkHex: '#8cc4ff', isDark: true, usePublisherStyling: true, overridePublisherColors: false, isPaged: false };
+    env.win.LexiCompat.apply(cfgDark);
+    const backDarkOk = card.style.getPropertyValue('color') === '' &&
+      !card.hasAttribute('data-lexi-local-surface') &&
+      !footnotes.hasAttribute('data-lexi-local-surface');
+
+    if (pureOk && sepiaOk && overrideGradOk && backDarkOk) {
+      pass('S2b: dark gradient cards & <section> footnotes readable in Sepia/override past 450+ .lexi-s spans, hsl() parsed, reversible');
+    } else {
+      fail('S2b: dark gradient contrast regression failed', JSON.stringify({
+        pureOk, hslDark, gradDark, sepiaOk, overrideGradOk, backDarkOk,
+        cardAttr: card.hasAttribute('data-lexi-local-surface'),
+        cardColor: card.style.getPropertyValue('color'),
+        cardSpanColor: cardSpan.style.getPropertyValue('color'),
+        fnAttr: footnotes.hasAttribute('data-lexi-local-surface'),
+        fnTextColor: fnText.style.getPropertyValue('color'),
+        fnLinkColor: fnBackLink.style.getPropertyValue('color')
+      }));
+    }
+  }
+
+  // S3: Flow min-width repair + revert on failure, table wrap-first vs local hscroll fallback, pre hscroll, and drag tap suppression
+  {
+    const env = makeEnv(390);
+    const wide = makeNode('DIV', {
+      inline: [['min-width', '760px', 'important'], ['max-width', '100%', 'important']],
+      cs: { minWidth: '760px' },
+      dynamicRect: el => ({ left: 0, top: 0, right: el.style.getPropertyValue('min-width') === '0px' ? 350 : 760, bottom: 40, width: el.style.getPropertyValue('min-width') === '0px' ? 350 : 760, height: 40 })
+    });
+    const stuckWide = makeNode('DIV', {
+      inline: [['min-width', '760px', 'important']],
+      cs: { minWidth: '760px' },
+      rect: { left: 0, top: 0, right: 760, bottom: 40, width: 760, height: 40 }
+    });
+    const squeezeTable = makeNode('TABLE', {
+      dynamicRect: el => ({ left: 0, top: 0, right: el.style.getPropertyValue('width') === '100%' ? 350 : 520, bottom: 100, width: el.style.getPropertyValue('width') === '100%' ? 350 : 520, height: 100 }),
+      scrollWidth: 350
+    });
+    const squeezedCell = makeNode('TD', { text: 'Column A', rect: { left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 } });
+    squeezeTable.appendChild(squeezedCell);
+    const wrappableTable = makeNode('TABLE', {
+      dynamicRect: el => ({ left: 0, top: 0, right: el.style.getPropertyValue('width') === '100%' ? 350 : 520, bottom: 100, width: el.style.getPropertyValue('width') === '100%' ? 350 : 520, height: 100 }),
+      scrollWidth: 350
+    });
+    wrappableTable.appendChild(makeNode('TD', { text: 'Column A', rect: { left: 0, top: 0, right: 80, bottom: 20, width: 80, height: 20 } }));
+    const pre = makeNode('PRE', { clientWidth: 350, scrollWidth: 980, rect: { left: 0, top: 0, right: 350, bottom: 40, width: 350, height: 40 } });
+
+    env.attach(env.body, wide);
+    env.attach(env.body, stuckWide);
+    env.attach(env.body, squeezeTable);
+    env.attach(env.body, wrappableTable);
+    env.attach(env.body, pre);
+
+    const st = env.win.LexiCompat.apply({ bgHex: '#ffffff', textHex: '#111111', linkHex: '#1d60a6', isDark: false, usePublisherStyling: true, overridePublisherColors: false, isPaged: false });
+    const flowOk = wide.style.getPropertyValue('min-width') === '0px' &&
+      stuckWide.style.getPropertyValue('min-width') === '760px' &&
+      stuckWide.style.getPropertyPriority('min-width') === 'important' &&
+      wrappableTable.style.getPropertyValue('width') === '100%' &&
+      !wrappableTable.hasAttribute('data-lexi-hscroll') &&
+      squeezeTable.style.getPropertyValue('display') === 'block' &&
+      squeezeTable.style.getPropertyValue('overflow-x') === 'auto' &&
+      squeezeTable.hasAttribute('data-lexi-hscroll') &&
+      pre.style.getPropertyValue('overflow-x') === 'auto' &&
+      pre.hasAttribute('data-lexi-hscroll') &&
+      st.minWidthFixed === 1 && st.tablesWrapped === 1 && st.tablesScrolled === 1 && st.preScrolled === 1 && st.unresolved === 1;
+
+    // Switching to Paged removes Flow-only hscroll edits and restores original inline styles.
+    env.win.LexiCompat.apply({ bgHex: '#ffffff', textHex: '#111111', linkHex: '#1d60a6', isDark: false, usePublisherStyling: true, overridePublisherColors: false, isPaged: true });
+    const pagedRestoreOk = wide.style.getPropertyValue('min-width') === '760px' &&
+      squeezeTable.style.getPropertyValue('display') === '' &&
+      !squeezeTable.hasAttribute('data-lexi-hscroll') &&
+      pre.style.getPropertyValue('overflow-x') === '' &&
+      !pre.hasAttribute('data-lexi-hscroll');
+
+    if (flowOk && pagedRestoreOk) pass('S3: Flow min-width fix/revert, table wrap-first vs hscroll fallback, pre hscroll, and clean Paged restore');
+    else fail('S3: Flow overflow check failed', JSON.stringify({ flowOk, pagedRestoreOk, st }));
+  }
+
+  // Horizontal scroller drag suppresses subsequent tap-zone/link click
+  {
+    const env = makeEnv(390);
+    const pre = makeNode('PRE', { clientWidth: 350, scrollWidth: 980, rect: { left: 0, top: 0, right: 350, bottom: 40, width: 350, height: 40 } });
+    env.attach(env.body, pre);
+    env.win.LexiCompat.apply({ bgHex: '#ffffff', textHex: '#111111', linkHex: '#1d60a6', isDark: false, usePublisherStyling: true, overridePublisherColors: false, isPaged: false });
+    const fire = (type, ev) => { for (const fn of env.listeners.get(type) || []) fn(ev); };
+    fire('touchstart', { target: pre, touches: [{ clientX: 200, clientY: 20 }] });
+    fire('touchmove', { touches: [{ clientX: 160, clientY: 22 }] });
+    let stopped = false, prevented = false;
+    fire('click', { stopPropagation() { stopped = true; }, preventDefault() { prevented = true; } });
+    if (stopped && prevented) pass('S3: horizontal drag inside scrollable child suppresses accidental tap click');
+    else fail('S3: drag click suppression failed');
+  }
+
+  // S4: Pure fragmentation decision rules
+  {
+    const { win } = makeEnv();
+    const fn = win.LexiCompat._pure.shouldFragmentBlock;
+    const ok =
+      fn({ tag: 'TABLE', blockHeight: 960, availH: 740, hasAuthorBreakBefore: false, afterHeading: true, headingInEarlierCol: true, remainingInHeadingCol: 660 }).fragment === true &&
+      fn({ tag: 'TABLE', blockHeight: 420, availH: 740, hasAuthorBreakBefore: false, afterHeading: true, headingInEarlierCol: true, remainingInHeadingCol: 640 }).reason === 'orphan-heading' &&
+      fn({ tag: 'TABLE', blockHeight: 200, availH: 740, hasAuthorBreakBefore: false, afterHeading: true, headingInEarlierCol: false, remainingInHeadingCol: 0 }).fragment === false &&
+      fn({ tag: 'TABLE', blockHeight: 200, availH: 740, hasAuthorBreakBefore: false, afterHeading: true, headingInEarlierCol: true, remainingInHeadingCol: 40 }).fragment === false &&
+      fn({ tag: 'TABLE', blockHeight: 960, availH: 740, hasAuthorBreakBefore: true, afterHeading: true, headingInEarlierCol: true, remainingInHeadingCol: 660 }).reason === 'author-break' &&
+      fn({ tag: 'FIGURE', blockHeight: 960, availH: 740, hasAuthorBreakBefore: false, afterHeading: true, headingInEarlierCol: true, remainingInHeadingCol: 660 }).fragment === false &&
+      fn({ tag: 'IMG', blockHeight: 960, availH: 740, hasAuthorBreakBefore: false, afterHeading: false, headingInEarlierCol: false, remainingInHeadingCol: 0 }).fragment === false &&
+      fn({ tag: 'PRE', blockHeight: 820, availH: 740, hasAuthorBreakBefore: false, afterHeading: false, headingInEarlierCol: false, remainingInHeadingCol: 0 }).fragment === true &&
+      fn({ tag: 'BLOCKQUOTE', blockHeight: 300, availH: 280, hasAuthorBreakBefore: false, afterHeading: false, headingInEarlierCol: false, remainingInHeadingCol: 0 }).fragment === true;
+    if (ok) pass('S4: pure fragmentation policy handles tall blocks, orphan heads, small tables, author breaks, and images');
+    else fail('S4: pure fragmentation decision mismatch');
+  }
+
+  // S4: c07-style heading + tall table, oversized row, small fitting table, author break, figure protection, landscape, and Flow restore
+  {
+    const env = makeEnv(390);
+    env.body._rect = { left: 0, top: 0, right: 390, bottom: 740, width: 390, height: 740 };
+    const h1 = makeNode('H1', { text: '07. Tables', rect: { left: 20, top: 0, right: 370, bottom: 60, width: 350, height: 60 } });
+    const tallTable = makeNode('TABLE', { rect: { left: 410, top: 0, right: 760, bottom: 960, width: 350, height: 960 } });
+    const normalRow = makeNode('TR', { rect: { left: 410, top: 0, right: 760, bottom: 48, width: 350, height: 48 } });
+    const oversizedRow = makeNode('TR', { rect: { left: 410, top: 48, right: 760, bottom: 848, width: 350, height: 800 } });
+    tallTable.appendChild(normalRow);
+    tallTable.appendChild(oversizedRow);
+
+    const h2 = makeNode('H2', { text: 'Small table', rect: { left: 800, top: 0, right: 1150, bottom: 40, width: 350, height: 40 } });
+    const smallTable = makeNode('TABLE', { rect: { left: 800, top: 44, right: 1150, bottom: 224, width: 350, height: 180 } });
+
+    const authorBreakTable = makeNode('TABLE', {
+      cs: { breakBefore: 'page' },
+      rect: { left: 1190, top: 0, right: 1540, bottom: 960, width: 350, height: 960 }
+    });
+    const tallFigure = makeNode('FIGURE', { rect: { left: 1580, top: 0, right: 1930, bottom: 900, width: 350, height: 900 } });
+    const tallPre = makeNode('PRE', { rect: { left: 1970, top: 0, right: 2320, bottom: 820, width: 350, height: 820 } });
+
+    const orphanH3 = makeNode('H3', { text: 'Medium table', rect: { left: 2360, top: 0, right: 2710, bottom: 50, width: 350, height: 50 } });
+    const orphanTable = makeNode('TABLE', { rect: { left: 2750, top: 0, right: 3100, bottom: 420, width: 350, height: 420 } });
+
+    env.attach(env.body, h1);
+    env.attach(env.body, tallTable);
+    env.attach(env.body, h2);
+    env.attach(env.body, smallTable);
+    env.attach(env.body, authorBreakTable);
+    env.attach(env.body, tallFigure);
+    env.attach(env.body, tallPre);
+    env.attach(env.body, orphanH3);
+    env.attach(env.body, orphanTable);
+
+    const res = env.win.LexiCompat.repairPagedFragmentation(env.body, { availH: 740, pageW: 390, colStep: 390, currentPage: 0 });
+    const marksOk =
+      tallTable.hasAttribute('data-lexi-fragmentable') &&
+      !normalRow.hasAttribute('data-lexi-oversized-row') &&
+      oversizedRow.hasAttribute('data-lexi-oversized-row') &&
+      !smallTable.hasAttribute('data-lexi-fragmentable') &&
+      !authorBreakTable.hasAttribute('data-lexi-fragmentable') &&
+      !tallFigure.hasAttribute('data-lexi-fragmentable') &&
+      tallPre.hasAttribute('data-lexi-fragmentable') &&
+      orphanTable.hasAttribute('data-lexi-fragmentable') &&
+      res.fragmented === 3 &&
+      res.oversizedRows === 1;
+
+    // Landscape height (280px) evaluates the 180px table cleanly as still fitting on its heading's column (40+180 < 280).
+    const landRes = env.win.LexiCompat.repairPagedFragmentation(env.body, { availH: 280, pageW: 640, colStep: 640, currentPage: 0 });
+    const landOk = !smallTable.hasAttribute('data-lexi-fragmentable') && landRes.fragmented >= 3;
+
+    // Switching to Flow restores/removes all Paged fragmentation markers cleanly.
+    env.win.LexiCompat.apply({ bgHex: '#ffffff', textHex: '#111111', linkHex: '#1d60a6', isDark: false, usePublisherStyling: true, overridePublisherColors: false, isPaged: false });
+    const clearedOk =
+      !tallTable.hasAttribute('data-lexi-fragmentable') &&
+      !oversizedRow.hasAttribute('data-lexi-oversized-row') &&
+      !tallPre.hasAttribute('data-lexi-fragmentable') &&
+      !orphanTable.hasAttribute('data-lexi-fragmentable');
+
+    if (marksOk && landOk && clearedOk) pass('S4: measured fragmentation marks tall/orphan blocks and oversized rows, protects small/author-break/figure, and clears in Flow');
+    else fail('S4: fragmentation DOM check failed', JSON.stringify({ res, marksOk, landRes, landOk, clearedOk }));
+  }
+
+  // S4: Both CSS sources (paged-engine.js & EpubWebView.kt) carry matching [data-lexi-fragmentable] rules
+  {
+    const pe = read('app/src/main/assets/paged-engine.js');
+    const ew = read('app/src/main/java/com/example/ui/components/EpubWebView.kt');
+    const parityOk =
+      pe.includes('data-lexi-fragmentable="1"') &&
+      pe.includes('data-lexi-oversized-row="1"') &&
+      pe.includes('display:table-header-group') &&
+      pe.includes('html body table th,.lexi-clone table th{overflow-wrap:break-word!important;word-break:normal!important;}') &&
+      pe.includes('repairPagedFragmentation') &&
+      ew.includes('data-lexi-fragmentable="1"') &&
+      ew.includes('data-lexi-oversized-row="1"') &&
+      ew.includes('display: table-header-group');
+    if (parityOk) pass('S4: paged-engine.js and EpubWebView.kt share matching fragmentation override rules and header wrap policy');
+    else fail('S4: CSS parity mismatch between paged-engine.js and EpubWebView.kt');
+  }
+
+  // Phase 3A: Worked RTL example + exhaustive round-trip across axes, Condense scales, rotation, and zero-width carets
+  {
+    const { win } = makeEnv();
+    const ax = win.LexiAxis;
+
+    // Review worked example: pageW=100, s=1, RTL, page 0 at [100,200], page 1 at [0,100], glyph at [120,180]
+    const wStrip = ax.computeHorizontalStripMetrics({ pageW: 100, condenseScale: 1, bodyScrollWidth: 200, boxLeft: 0, isRtl: true });
+    const wT0 = ax.pageTranslateX(wStrip, 0);
+    const wScreenRect = { left: 120 - wT0, right: 180 - wT0, top: 0, bottom: 20 };
+    const workedOk =
+      wStrip.total === 2 &&
+      wStrip.originX === 100 &&
+      wT0 === 100 &&
+      wScreenRect.left === 20 &&
+      wScreenRect.right === 80 &&
+      ax.logicalPageForRect(wScreenRect, wT0, wStrip) === 0;
+
+    // Exhaustive round-trip across LTR, RTL positive overflow, RTL negative overflow, Condense 0.75/1/1.25, and rotation 390 -> 844 -> 390
+    let roundTripOk = true;
+    const failuresDetail = [];
+    for (const pageW of [390, 844, 390]) {
+      for (const s of [0.75, 1.0, 1.25]) {
+        const stride = pageW / s;
+        const pages = 5;
+        for (const mode of ['ltr', 'rtl-pos', 'rtl-neg']) {
+          const isRtl = mode !== 'ltr';
+          const contentMinLeft = mode === 'rtl-neg' ? -(pages - 1) * stride : 0;
+          const strip = ax.computeHorizontalStripMetrics({
+            pageW, condenseScale: s, bodyScrollWidth: pages * stride, boxLeft: 0, contentMinLeft, isRtl
+          });
+          if (strip.total !== pages) {
+            roundTripOk = false;
+            failuresDetail.push({ mode, pageW, s, gotTotal: strip.total, want: pages });
+          }
+          for (let k = 0; k < pages; k++) {
+            const pOrigin = ax.pageContentOrigin(strip, k);
+            const T = ax.pageTranslateX(strip, k);
+            // Content probe glyph inside page k (20%..80% of column width)
+            const cLeft = pOrigin + stride * 0.2;
+            const cRight = pOrigin + stride * 0.8;
+            const screenRect = { left: s * cLeft - T, right: s * cRight - T, top: 0, bottom: 20 };
+            const mapped = ax.logicalPageForRect(screenRect, T, strip);
+            if (mapped !== k) {
+              roundTripOk = false;
+              failuresDetail.push({ mode, pageW, s, k, mapped, T, originX: strip.originX });
+            }
+            // Zero-width collapsed caret rect at midpoint of page k
+            const midContent = pOrigin + stride * 0.5;
+            const caretScreen = { left: s * midContent - T, right: s * midContent - T, top: 0, bottom: 20 };
+            if (ax.logicalPageForRect(caretScreen, T, strip) !== k) {
+              roundTripOk = false;
+              failuresDetail.push({ mode, pageW, s, k, caretFail: true });
+            }
+            // Compatibility band aligns with [k * pageW, (k + 1) * pageW]
+            const band = ax.logicalBandForRect(screenRect, T, strip);
+            if (!band || band.left < k * pageW - 2 || band.right > (k + 1) * pageW + 2 || band.left >= band.right) {
+              roundTripOk = false;
+              failuresDetail.push({ mode, pageW, s, k, band });
+            }
+          }
+        }
+        // Empty trailing subpixel overflow (<=2px screen) must not add a phantom page
+        const noPhantom = ax.computeHorizontalStripMetrics({
+          pageW, condenseScale: s, bodyScrollWidth: 4 * stride + 1 / s, boxLeft: 0, isRtl: true
+        });
+        const realExtra = ax.computeHorizontalStripMetrics({
+          pageW, condenseScale: s, bodyScrollWidth: 4 * stride + 3 / s, boxLeft: 0, isRtl: true
+        });
+        if (noPhantom.total !== 4 || realExtra.total !== 5) {
+          roundTripOk = false;
+          failuresDetail.push({ pageW, s, noPhantom: noPhantom.total, realExtra: realExtra.total });
+        }
+      }
+    }
+
+    if (workedOk && roundTripOk) {
+      pass('Phase 3A: RTL/LTR coordinate round-trip passed (worked example, 0..4 pages, Condense 0.75/1/1.25, rotation, pos/neg RTL, zero-width caret, bands, no phantom page)');
+    } else {
+      fail('Phase 3A: coordinate round-trip failed', JSON.stringify({ workedOk, roundTripOk, sample: failuresDetail.slice(0, 3) }));
+    }
+  }
+
+  // Phase 3A: Axis classifier (c08 mixed stays LTR, c09 attr RTL & CSS-only RTL stamp data-lexi-dir, c10 vertical-rl, synthetic vertical-lr)
+  {
+    const env = makeEnv(390);
+    // c08-style mixed chapter (LTR body with RTL & vertical child divs)
+    env.body._cs = { writingMode: 'horizontal-tb', direction: 'ltr' };
+    env.attach(env.body, makeNode('DIV', { attrs: { dir: 'rtl' }, cs: { direction: 'rtl' } }));
+    env.attach(env.body, makeNode('DIV', { cs: { writingMode: 'vertical-rl' } }));
+    const c08 = env.win.LexiAxis.detectDocumentAxis(env.doc);
+
+    // CSS-only RTL (no dir attribute on body) stamps data-lexi-dir="rtl" and restores cleanly
+    const envCssRtl = makeEnv(390);
+    envCssRtl.body._cs = { writingMode: 'horizontal-tb', direction: 'rtl' };
+    envCssRtl.win.LexiCompat.apply({ bgHex: '#121212', textHex: '#e6e6e6', linkHex: '#8cc4ff', isDark: true, usePublisherStyling: true, overridePublisherColors: false, isPaged: false });
+    const cssRtlAxis = envCssRtl.win.LexiAxis.detectDocumentAxis(envCssRtl.doc);
+    const stamped = envCssRtl.body.getAttribute('data-lexi-dir') === 'rtl';
+    envCssRtl.win.LexiCompat.restore();
+    const restored = !envCssRtl.body.hasAttribute('data-lexi-dir');
+
+    // c10 inline vertical-rl on body only & synthetic vertical-lr
+    const envVrl = makeEnv(390);
+    envVrl.body._cs = { writingMode: 'vertical-rl', direction: 'ltr' };
+    const vrl = envVrl.win.LexiAxis.detectDocumentAxis(envVrl.doc);
+    const envVlr = makeEnv(390);
+    envVlr.body._cs = { writingMode: 'vertical-lr', direction: 'ltr' };
+    const vlr = envVlr.win.LexiAxis.detectDocumentAxis(envVlr.doc);
+
+    if (c08.axis === 'horizontal-ltr' && !c08.isRtl && !c08.isVertical &&
+        cssRtlAxis.axis === 'horizontal-rtl' && stamped && restored &&
+        vrl.axis === 'vertical-rl' && vrl.isVertical &&
+        vlr.axis === 'vertical-lr' && vlr.isVertical) {
+      pass('Phase 3A: axis classifier keeps mixed chapters LTR, stamps/restores data-lexi-dir for CSS-only RTL, and detects vertical-rl/vertical-lr');
+    } else {
+      fail('Phase 3A: axis classifier mismatch', JSON.stringify({ c08, cssRtlAxis, stamped, restored, vrl, vlr }));
+    }
+  }
+
+  // Phase 3A: Directional swipe commit + paged-engine RTL wiring (anchor edge, bands, swipe dir, sentence order)
+  {
+    const { win } = makeEnv();
+    const commit = win.LexiAxis.shouldCommitDirectionalTurn;
+    const swipeOk =
+      commit(0.1, -0.5, 'next', false) === true &&
+      commit(0.1, 0.5, 'next', false) === false &&
+      commit(0.1, 0.5, 'prev', false) === true &&
+      commit(0.1, 0.5, 'next', true) === true &&
+      commit(0.1, -0.5, 'next', true) === false &&
+      commit(0.1, -0.5, 'prev', true) === true &&
+      commit(0.1, 0.5, 'prev', true) === false &&
+      commit(0.35, 0, 'next', true) === true &&
+      commit(0.15, 0, 'next', true) === false;
+
+    const pe = read('app/src/main/assets/paged-engine.js');
+    const wireOk =
+      pe.includes('var probeX = rtl ? rect.right - 2 : rect.left + 2;') &&
+      pe.includes('logicalBandFromScreenRect(r, tX, strip)') &&
+      pe.includes("var dir = isRtlRoot() ? (dx > 0 ? 'next' : 'prev') : (dx < 0 ? 'next' : 'prev');") &&
+      pe.includes('var isBefore = rtl ? rect.left >= viewportW() : rect.right <= 0;') &&
+      pe.includes('shouldCommitPageTurn(S.turn.progress, G.vx, S.turn.direction, isRtlRoot())');
+
+    if (swipeOk && wireOk) {
+      pass('Phase 3A: RTL swipe commit flips cleanly and paged-engine wires anchor edge, bands, sentence order, and drag direction');
+    } else {
+      fail('Phase 3A: swipe/wiring check failed', JSON.stringify({ swipeOk, wireOk }));
+    }
+  }
+
+  // Phase 3B: Pure logical horizontal scroll metrics across vertical-rl (negative, positive-rtl), vertical-lr (positive-ltr), and no-overflow
+  {
+    const { win } = makeEnv();
+    const ax = win.LexiAxis;
+
+    // 1. vertical-rl negative (Chromium/Blink default: scrollLeft in [-1170, 0])
+    const vrlNeg0 = ax.computeLogicalScrollMetrics({ axis: 'vertical-rl', clientWidth: 390, scrollWidth: 1560, scrollLeft: 0, originMode: 'negative' });
+    const vrlNegMid = ax.computeLogicalScrollMetrics({ axis: 'vertical-rl', clientWidth: 390, scrollWidth: 1560, scrollLeft: -585, originMode: 'negative' });
+    const vrlNegEnd = ax.computeLogicalScrollMetrics({ axis: 'vertical-rl', clientWidth: 390, scrollWidth: 1560, scrollLeft: -1170, originMode: 'negative' });
+    const negOk =
+      vrlNeg0.logicalMax === 1170 && vrlNeg0.logicalPos === 0 && vrlNeg0.ratio === 0 && vrlNeg0.page === 0 && vrlNeg0.total === 4 &&
+      vrlNegMid.logicalPos === 585 && Math.abs(vrlNegMid.ratio - 0.5) < 1e-9 && vrlNegMid.page === 1 &&
+      vrlNegEnd.logicalPos === 1170 && vrlNegEnd.ratio === 1 && vrlNegEnd.page === 3 &&
+      ax.logicalToPhysicalScrollLeft(vrlNeg0, 0) === 0 &&
+      ax.logicalToPhysicalScrollLeft(vrlNeg0, 585) === -585 &&
+      ax.logicalToPhysicalScrollLeft(vrlNeg0, 1170) === -1170 &&
+      ax.remainingLogicalDistance(vrlNeg0, 'prev') === 0 &&
+      ax.remainingLogicalDistance(vrlNeg0, 'next') === 1170 &&
+      ax.remainingLogicalDistance(vrlNegEnd, 'next') === 0 &&
+      ax.logicalStepTarget(vrlNeg0, -1).atBoundary === true &&
+      ax.logicalStepTarget(vrlNegEnd, 1).atBoundary === true &&
+      ax.logicalStepTarget(vrlNeg0, 1, 40).targetScrollLeft === -350;
+
+    // 2. vertical-rl positive-rtl (legacy WebKit/scrollLeft in [1170, 0])
+    const vrlPos0 = ax.computeLogicalScrollMetrics({ axis: 'vertical-rl', clientWidth: 390, scrollWidth: 1560, scrollLeft: 1170, originMode: 'positive-rtl' });
+    const vrlPosEnd = ax.computeLogicalScrollMetrics({ axis: 'vertical-rl', clientWidth: 390, scrollWidth: 1560, scrollLeft: 0, originMode: 'positive-rtl' });
+    const posRtlOk =
+      vrlPos0.logicalPos === 0 && vrlPos0.ratio === 0 && vrlPos0.page === 0 &&
+      vrlPosEnd.logicalPos === 1170 && vrlPosEnd.ratio === 1 && vrlPosEnd.page === 3 &&
+      ax.logicalToPhysicalScrollLeft(vrlPos0, 0) === 1170 &&
+      ax.logicalToPhysicalScrollLeft(vrlPos0, 390) === 780 &&
+      ax.logicalToPhysicalScrollLeft(vrlPos0, 1170) === 0 &&
+      ax.logicalStepTarget(vrlPos0, 1, 40).targetScrollLeft === 820 &&
+      ax.logicalStepTarget(vrlPosEnd, 1).atBoundary === true;
+
+    // 3. Synthetic vertical-lr (positive-ltr: scrollLeft in [0, +1170])
+    const vlr0 = ax.computeLogicalScrollMetrics({ axis: 'vertical-lr', clientWidth: 390, scrollWidth: 1560, scrollLeft: 0 });
+    const vlrMid = ax.computeLogicalScrollMetrics({ axis: 'vertical-lr', clientWidth: 390, scrollWidth: 1560, scrollLeft: 780 });
+    const vlrEnd = ax.computeLogicalScrollMetrics({ axis: 'vertical-lr', clientWidth: 390, scrollWidth: 1560, scrollLeft: 1170 });
+    const vlrOk =
+      vlr0.originMode === 'positive-ltr' && !vlr0.isRtlBlockProgression &&
+      vlr0.logicalPos === 0 && vlr0.page === 0 && vlr0.total === 4 &&
+      vlrMid.logicalPos === 780 && vlrMid.page === 2 &&
+      vlrEnd.logicalPos === 1170 && vlrEnd.ratio === 1 && vlrEnd.page === 3 &&
+      ax.logicalToPhysicalScrollLeft(vlr0, 350) === 350 &&
+      ax.logicalStepTarget(vlr0, 1, 40).targetScrollLeft === 350 &&
+      ax.logicalStepTarget(vlrEnd, 1).atBoundary === true;
+
+    // 4. Short / no-overflow chapter (maxScroll = 0)
+    const shortDoc = ax.computeLogicalScrollMetrics({ axis: 'vertical-rl', clientWidth: 390, scrollWidth: 300, scrollLeft: 0, originMode: 'negative' });
+    const shortOk =
+      shortDoc.logicalMax === 0 && shortDoc.logicalPos === 0 &&
+      shortDoc.ratio === 0 && shortDoc.page === 0 && shortDoc.total === 1 &&
+      ax.logicalStepTarget(shortDoc, 1).atBoundary === true &&
+      ax.logicalStepTarget(shortDoc, -1).atBoundary === true;
+
+    if (negOk && posRtlOk && vlrOk && shortOk) {
+      pass('Phase 3B: pure logical X scroll math covers vertical-rl (negative & positive-rtl), synthetic vertical-lr, and short/no-overflow docs');
+    } else {
+      fail('Phase 3B: pure logical X scroll math mismatch', JSON.stringify({ negOk, posRtlOk, vlrOk, shortOk }));
+    }
+  }
+
+  // Phase 3B: LexiVerticalScroller DOM activation, negative scrollLeft probe, reversible stamping, token-fenced callbacks, and navigation
+  {
+    function makeVerticalEnv(axis, scrollW = 1560, originKind = 'negative') {
+      const env = makeEnv(390);
+      const tokenMeta = { getAttribute: k => k === 'content' ? '77' : null };
+      env.doc.head.querySelector = sel => sel.includes('lexi-chapter-load') ? tokenMeta : null;
+      env.doc.documentElement.hasAttribute = function (k) { return this._attrs ? this._attrs.has(k) : false; };
+      env.doc.documentElement.getAttribute = function (k) { return this._attrs && this._attrs.has(k) ? this._attrs.get(k) : null; };
+      env.doc.documentElement.setAttribute = function (k, v) { if (!this._attrs) this._attrs = new Map(); this._attrs.set(k, String(v)); };
+      env.doc.documentElement.removeAttribute = function (k) { if (this._attrs) this._attrs.delete(k); };
+      env.head.removeChild = child => {
+        const i = env.head.children.indexOf(child);
+        if (i >= 0) env.head.children.splice(i, 1);
+        child.parentNode = null;
+      };
+      const origGetById = env.doc.getElementById.bind(env.doc);
+      env.doc.getElementById = id => env.head.children.find(c => c.id === id) || (env.head.children.some(c => c.id === id) ? origGetById(id) : null);
+
+      const maxScroll = Math.max(0, scrollW - 390);
+      let rawScrollLeft = originKind === 'positive-rtl' ? maxScroll : 0;
+      const scroller = {
+        clientWidth: 390,
+        scrollWidth: scrollW,
+        scrollTop: 0,
+        get scrollLeft() { return rawScrollLeft; },
+        set scrollLeft(v) {
+          if (originKind === 'negative') rawScrollLeft = Math.max(-maxScroll, Math.min(0, v));
+          else rawScrollLeft = Math.max(0, Math.min(maxScroll, v));
+        },
+        scrollTo(opts) {
+          this.scrollLeft = opts.left;
+          this.scrollTop = opts.top || 0;
+        }
+      };
+      env.doc.scrollingElement = scroller;
+      env.body.scrollWidth = scrollW;
+      env.body._cs = { writingMode: axis, direction: 'ltr', backgroundColor: '#121212', color: '#e6e6e6' };
+
+      const sent1 = makeNode('SPAN', { attrs: { 'data-idx': '1' }, classes: ['lexi-s'], rect: { left: 260, top: 20, right: 350, bottom: 200, width: 90, height: 180 } });
+      const sent2 = makeNode('SPAN', { attrs: { 'data-idx': '2' }, classes: ['lexi-s'], rect: { left: 40, top: 20, right: 120, bottom: 200, width: 80, height: 180 } });
+      env.attach(env.body, sent1);
+      env.attach(env.body, sent2);
+      const origQsa = env.body.querySelectorAll.bind(env.body);
+      env.body.querySelectorAll = sel => sel === '.lexi-s[data-idx]' ? [sent1, sent2] : origQsa(sel);
+      env.doc.querySelector = sel => {
+        if (sel.includes('data-idx="2"')) {
+          sent2.scrollIntoView = opts => {
+            sent2._lastScrollIntoView = opts;
+            scroller.scrollLeft = originKind === 'negative' ? -500 : (originKind === 'positive-rtl' ? maxScroll - 500 : 500);
+          };
+          return sent2;
+        }
+        return null;
+      };
+
+      const winListeners = new Map();
+      env.win.addEventListener = (t, fn) => {
+        if (!winListeners.has(t)) winListeners.set(t, []);
+        winListeners.get(t).push(fn);
+      };
+      env.win.removeEventListener = (t, fn) => {
+        const arr = winListeners.get(t);
+        if (!arr) return;
+        const i = arr.indexOf(fn);
+        if (i >= 0) arr.splice(i, 1);
+      };
+
+      const axisEvents = [];
+      const scrollEvents = [];
+      const pagedEvents = [];
+      env.win.LexiBridge = {
+        onRendererAxisChanged: (ax, rend, tok) => axisEvents.push({ ax, rend, tok }),
+        onLogicalScrollChanged: (pos, max, ratio, page, total, ax, mode, tok) => scrollEvents.push({ pos, max, ratio, page, total, ax, mode, tok }),
+        onPagedPositionChanged: (page, total, ratio, sent, tok) => pagedEvents.push({ page, total, ratio, sent, tok })
+      };
+      return { env, scroller, axisEvents, scrollEvents, pagedEvents, winListeners, sent1, sent2 };
+    }
+
+    const vrl = makeVerticalEnv('vertical-rl', 1560, 'negative');
+    const st = vrl.env.win.LexiCompat.apply({ bgHex: '#121212', textHex: '#e6e6e6', linkHex: '#8cc4ff', isDark: true, usePublisherStyling: true, overridePublisherColors: false, isPaged: true, marginTopPx: 16, marginBottomPx: 16, marginLeftPx: 20, marginRightPx: 20 });
+    const styleEl = vrl.env.doc.getElementById('lexi-vertical-style');
+    const activeOk =
+      st.verticalActive === true &&
+      st.axis === 'vertical-rl' &&
+      vrl.env.doc.documentElement.getAttribute('data-lexi-axis') === 'vertical-rl' &&
+      vrl.env.body.getAttribute('data-lexi-axis') === 'vertical-rl' &&
+      !!styleEl && styleEl.textContent.includes('overflow-x:auto!important') && styleEl.textContent.includes('overflow-y:hidden!important') &&
+      styleEl.textContent.includes('touch-action:pan-x pinch-zoom!important') &&
+      vrl.axisEvents.length === 1 && vrl.axisEvents[0].rend === 'LOGICAL_SCROLLER_X' && vrl.axisEvents[0].tok === '77' &&
+      vrl.env.win.LexiVerticalScroller.getState().originMode === 'negative' &&
+      vrl.env.win.LexiVerticalScroller.getVisibleSentenceIndex() === 1; // rightmost edge first for vertical-rl
+
+    vrl.env.win.LexiVerticalScroller.goToRatio(0.5, 'instant');
+    const ratioOk = vrl.scroller.scrollLeft === -585 && vrl.scroller.scrollTop === 0 &&
+      vrl.env.win.LexiVerticalScroller.getSavedRatio() === 0.5 &&
+      vrl.pagedEvents.at(-1).tok === '77';
+    vrl.env.win.LexiVerticalScroller.goToPage(3, 'instant');
+    const pageOk = vrl.scroller.scrollLeft === -1170 && vrl.env.win.LexiVerticalScroller.getState().page === 3;
+    const endStep = vrl.env.win.LexiVerticalScroller.step(1, 40, 'instant');
+    const sentOk = vrl.env.win.LexiVerticalScroller.revealSentence(2, 'instant') === true &&
+      vrl.sent2._lastScrollIntoView.inline === 'start' && vrl.sent2._lastScrollIntoView.block === 'nearest' &&
+      vrl.scroller.scrollLeft === -500;
+
+    // Deactivate on switching back to horizontal LTR
+    vrl.env.body._cs = { writingMode: 'horizontal-tb', direction: 'ltr', backgroundColor: '#121212', color: '#e6e6e6' };
+    vrl.env.win.LexiCompat.apply({ bgHex: '#121212', textHex: '#e6e6e6', linkHex: '#8cc4ff', isDark: true, usePublisherStyling: true, overridePublisherColors: false, isPaged: true });
+    const restoreOk =
+      vrl.env.win.LexiVerticalScroller.isActive() === false &&
+      !vrl.env.doc.getElementById('lexi-vertical-style') &&
+      !vrl.env.doc.documentElement.hasAttribute('data-lexi-axis') &&
+      !vrl.env.body.hasAttribute('data-lexi-axis') &&
+      vrl.axisEvents.at(-1).rend === 'HORIZONTAL_PAGED';
+
+    // Synthetic vertical-lr picks leftmost visible sentence first & scrolls positively
+    const vlr = makeVerticalEnv('vertical-lr', 1560, 'positive-ltr');
+    vlr.env.win.LexiCompat.apply({ bgHex: '#121212', textHex: '#e6e6e6', linkHex: '#8cc4ff', isDark: true, usePublisherStyling: true, overridePublisherColors: false, isPaged: false });
+    vlr.env.win.LexiVerticalScroller.goToRatio(0.5, 'instant');
+    const vlrDomOk =
+      vlr.env.win.LexiVerticalScroller.isActive() === true &&
+      vlr.env.win.LexiVerticalScroller.getState().axis === 'vertical-lr' &&
+      vlr.env.win.LexiVerticalScroller.getState().originMode === 'positive-ltr' &&
+      vlr.scroller.scrollLeft === 585 &&
+      vlr.env.win.LexiVerticalScroller.getVisibleSentenceIndex() === 2 && // leftmost edge first for vertical-lr
+      vlr.pagedEvents.length === 0; // Flow host does not emit paged callbacks
+
+    // Regression: boundary decisions use the root's actual range and current
+    // scrollLeft, not the previous bridge sample or unreachable body overflow.
+    for (const [axis, origin, start, end] of [
+      ['vertical-rl', 'negative', 0, -1170],
+      ['vertical-rl', 'positive-rtl', 1170, 0],
+      ['vertical-lr', 'positive-ltr', 0, 1170]
+    ]) {
+      const v = makeVerticalEnv(axis, 1560, origin);
+      v.env.win.LexiVerticalScroller.activate({ axis, isVertical: true }, { isPaged: false });
+      const api = v.env.win.LexiVerticalScroller;
+      // Simulate a body reporting a larger, unreachable width than the root.
+      v.env.body.scrollWidth = 2300;
+      v.scroller.scrollLeft = start;
+      const startOk = api.canCrossBoundary(-1, '77') && !api.canCrossBoundary(1, '77');
+      v.scroller.scrollLeft = (start + end) / 2;
+      const middleOk = !api.canCrossBoundary(-1, '77') && !api.canCrossBoundary(1, '77');
+      v.scroller.scrollLeft = end;
+      const endOk = api.canCrossBoundary(1, '77') && !api.canCrossBoundary(-1, '77');
+      const fenceOk = !api.canCrossBoundary(1, '76') && !api.canCrossBoundary(0, '77');
+      api.deactivate();
+      if (startOk && middleOk && endOk && fenceOk && !api.canCrossBoundary(1, '77')) {
+        pass('Vertical live boundary checks: ' + axis + '/' + origin);
+      } else {
+        fail('Vertical live boundary check failed', JSON.stringify({ axis, origin, startOk, middleOk, endOk, fenceOk }));
+      }
+    }
+
+    // The native arm and live release must agree on the *same rounded bridge
+    // coordinates*. A rejected pull must immediately refresh the stale sample.
+    for (const [axis, origin, start, end] of [
+      ['vertical-rl', 'negative', 0, -1170],
+      ['vertical-rl', 'positive-rtl', 1170, 0],
+      ['vertical-lr', 'positive-ltr', 0, 1170]
+    ]) {
+      const v = makeVerticalEnv(axis, 1560, origin);
+      const api = v.env.win.LexiVerticalScroller;
+      api.activate({ axis, isVertical: true }, { isPaged: false });
+      const physicalAt = pos => start + (end - start) * pos / 1170;
+      let ok = true;
+      for (const delta of [-1, 1]) {
+        const logicalAt = distance => delta < 0 ? distance : 1170 - distance;
+        // The gesture armed at a previous edge, but the live root moved 10px.
+        // No scroll event is sent here: release itself must republish the truth.
+        v.scroller.scrollLeft = physicalAt(logicalAt(10));
+        const previousCount = v.scrollEvents.length;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          ok = !api.canCrossBoundary(delta, '77') && ok;
+          ok = v.scrollEvents.length === previousCount + attempt &&
+            v.scrollEvents.at(-1)?.pos === logicalAt(10) && ok;
+        }
+        for (const distance of [7, 8, 12]) {
+          v.scroller.scrollLeft = physicalAt(logicalAt(distance));
+          ok = !api.canCrossBoundary(delta, '77') && ok;
+        }
+        // Test the rounded bridge coordinates rather than assuming both edges
+        // round their remaining fractional distances in the same direction.
+        for (const distance of [6, 6.49, 6.51, 0]) {
+          v.scroller.scrollLeft = physicalAt(logicalAt(distance));
+          const m = api.getMetrics();
+          const pos = Math.round(m.logicalPos);
+          const max = Math.round(m.logicalMax);
+          const expected = (delta < 0 ? pos : max - pos) <= 6;
+          ok = api.canCrossBoundary(delta, '77') === expected && ok;
+        }
+        const beforeStale = v.scrollEvents.length;
+        ok = !api.canCrossBoundary(delta, '76') && v.scrollEvents.length === beforeStale && ok;
+      }
+      api.deactivate();
+      if (ok) pass('Vertical pull arm/release tolerance and stale-edge refresh: ' + axis + '/' + origin);
+      else fail('Vertical pull arm/release mismatch', axis + '/' + origin);
+    }
+
+    // Both window and document capture can report one root scroll. No duplicate
+    // bridge traffic or expensive Flow sentence scans; nested scrolling ignored.
+    for (const isPaged of [false, true]) {
+      const v = makeVerticalEnv('vertical-rl', 1560, 'negative');
+      const w = v.env.win;
+      let scans = 0;
+      const qsa = v.env.body.querySelectorAll;
+      v.env.body.querySelectorAll = sel => {
+        if (sel === '.lexi-s[data-idx]') scans++;
+        return qsa(sel);
+      };
+      const frames = new Map(), timers = new Map();
+      let id = 0;
+      w.requestAnimationFrame = cb => { frames.set(++id, cb); return id; };
+      w.cancelAnimationFrame = key => frames.delete(key);
+      w.setTimeout = cb => { timers.set(++id, cb); return id; };
+      w.clearTimeout = key => timers.delete(key);
+      const flush = map => { const pending = [...map.values()]; map.clear(); pending.forEach(cb => cb()); };
+      const api = w.LexiVerticalScroller;
+      api.activate({ axis: 'vertical-rl', isVertical: true }, { isPaged });
+      v.scrollEvents.length = 0; v.pagedEvents.length = 0; scans = 0;
+      const rootScroll = () => {
+        (v.winListeners.get('scroll') || []).forEach(fn => fn({ target: v.env.doc }));
+        (v.env.listeners.get('scroll') || []).forEach(fn => fn({ target: v.env.doc }));
+      };
+      (v.env.listeners.get('scroll') || []).forEach(fn => fn({ target: v.sent1 }));
+      const nestedOk = frames.size === 0;
+      v.scroller.scrollLeft = -300; rootScroll();
+      v.scroller.scrollLeft = -500; rootScroll();
+      const queuedOk = frames.size === 1 && v.scrollEvents.length === 0;
+      flush(frames);
+      const coalescedOk = v.scrollEvents.length === 1 && v.scrollEvents[0].pos === 500;
+      rootScroll(); flush(frames);
+      const dedupOk = v.scrollEvents.length === 1;
+      if (isPaged) flush(timers);
+      const sampleOk = isPaged
+        ? v.pagedEvents.at(-1)?.sent === 1 && v.pagedEvents.at(-1)?.ratio === 500 / 1170 && scans <= 2
+        : scans === 0 && v.pagedEvents.length === 0;
+      v.scroller.scrollLeft = -800; rootScroll();
+      api.deactivate();
+      const cleanupOk = frames.size === 0 && timers.size === 0;
+      if (nestedOk && queuedOk && coalescedOk && dedupOk && sampleOk && cleanupOk) {
+        pass('Vertical scroll report coalescing and sentence sampling: ' + (isPaged ? 'Paged' : 'Flow'));
+      } else {
+        fail('Vertical scroll report regression', JSON.stringify({ isPaged, nestedOk, queuedOk, coalescedOk, dedupOk, sampleOk, cleanupOk, scans }));
+      }
+    }
+
+    if (activeOk && ratioOk && pageOk && endStep.atBoundary && sentOk && restoreOk && vlrDomOk) {
+      pass('Phase 3B: LexiVerticalScroller DOM lifecycle, negative probe, reversible CSS/attrs, token-fenced callbacks, and vertical-lr left-edge ordering passed');
+    } else {
+      fail('Phase 3B: LexiVerticalScroller DOM check failed', JSON.stringify({ activeOk, ratioOk, pageOk, endStep, sentOk, restoreOk, vlrDomOk, axisEvents: vrl.axisEvents }));
+    }
+  }
+
+  // Phase 3B/3C: paged-engine.js vertical root integration (vertical-rl, synthetic vertical-lr, revert to horizontal-ltr)
+  {
+    const compatCode = read('app/src/main/assets/reader-compatibility.js');
+    const pagedCode = read('app/src/main/assets/paged-engine.js');
+    function makePagedVerticalSandbox(axis) {
+      const styleMap = new Map();
+      const makeEl = tag => ({
+        tagName: tag.toUpperCase(),
+        id: '',
+        textContent: '',
+        style: makeStyle([]),
+        classList: { contains: () => false, add() {}, remove() {} },
+        children: [],
+        parentNode: null,
+        hasAttribute(k) { return this._attrs ? this._attrs.has(k) : false; },
+        getAttribute(k) { return this._attrs && this._attrs.has(k) ? this._attrs.get(k) : null; },
+        setAttribute(k, v) { if (!this._attrs) this._attrs = new Map(); this._attrs.set(k, String(v)); },
+        removeAttribute(k) { if (this._attrs) this._attrs.delete(k); },
+        appendChild(c) { c.parentNode = this; this.children.push(c); if (c.id) styleMap.set(c.id, c); return c; },
+        removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); if (c.id) styleMap.delete(c.id); c.parentNode = null; },
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700 }),
+        getClientRects: () => [{ left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700 }]
+      });
+      const head = makeEl('HEAD');
+      const body = makeEl('BODY');
+      body.scrollWidth = 1560;
+      body.clientWidth = 390;
+      body._cs = { writingMode: axis, direction: 'ltr', backgroundColor: '#ffffff', color: '#111111' };
+      const html = makeEl('HTML');
+      html.clientWidth = 390;
+      html.clientHeight = 700;
+      html._cs = {};
+      const maxScroll = 1170;
+      let rawLeft = 0;
+      const scroller = {
+        clientWidth: 390,
+        scrollWidth: 1560,
+        scrollTop: 0,
+        get scrollLeft() { return rawLeft; },
+        set scrollLeft(v) {
+          rawLeft = axis === 'vertical-rl' ? Math.max(-maxScroll, Math.min(0, v)) : Math.max(0, Math.min(maxScroll, v));
+        },
+        scrollTo(o) { this.scrollLeft = o.left; this.scrollTop = o.top || 0; }
+      };
+      const boundaryEvents = [];
+      const chapterBoundaryEvents = [];
+      const sent5 = { getAttribute: () => '5', classList: { add() {}, remove() {}, contains: () => false }, scrollIntoView(o) { this._si = o; scroller.scrollLeft = axis === 'vertical-rl' ? -400 : 400; } };
+      const doc = {
+        head,
+        body,
+        documentElement: html,
+        scrollingElement: scroller,
+        readyState: 'complete',
+        createElement: makeEl,
+        getElementById: id => styleMap.get(id) || head.children.find(c => c.id === id) || null,
+        getElementsByName: () => [],
+        querySelector: sel => sel.includes('data-idx="5"') ? sent5 : null,
+        querySelectorAll: sel => sel.includes('data-idx="5"') ? [sent5] : [],
+        addEventListener() {},
+        removeEventListener() {},
+        elementFromPoint: () => null,
+        createRange: () => ({ selectNodeContents() {}, getClientRects: () => [] })
+      };
+      head.querySelector = sel => sel.includes('lexi-chapter-load') ? { getAttribute: () => '99' } : null;
+      const win = {
+        document: doc,
+        innerWidth: 390,
+        innerHeight: 700,
+        scrollX: 0,
+        scrollY: 0,
+        location: { href: 'http://localhost/chapter.xhtml' },
+        __lexiPagedMode: true,
+        addEventListener() {},
+        removeEventListener() {},
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame() {},
+        setTimeout: () => 1,
+        clearTimeout() {},
+        getComputedStyle: el => el._cs || {},
+        scrollTo(x, y) { if (typeof x === 'object') { scroller.scrollLeft = x.left || 0; scroller.scrollTop = x.top || 0; } else { scroller.scrollLeft = x || 0; scroller.scrollTop = y || 0; } },
+        LexiBridge: {
+          onPageBoundaryReached: d => boundaryEvents.push(d),
+          onChapterBoundaryRequested: (d, seq) => chapterBoundaryEvents.push({ d, seq }),
+          onPagedPositionChanged() {},
+          onRendererAxisChanged() {},
+          onLogicalScrollChanged() {}
+        }
+      };
+      win.window = win;
+      vm.runInNewContext(compatCode, win, { filename: 'reader-compatibility.js' });
+      vm.runInNewContext(pagedCode, win, { filename: 'paged-engine.js' });
+      return { win, doc, body, scroller, boundaryEvents, chapterBoundaryEvents, styleMap };
+    }
+
+    const pVrl = makePagedVerticalSandbox('vertical-rl');
+    pVrl.win.LexiPaged.recalc(-1);
+    const stEnd = pVrl.win.LexiPaged.getState();
+    const peStyleText = (pVrl.doc.getElementById('paged-engine-style')?.textContent || '');
+    const vrlStartEndOk =
+      stEnd.effectiveRenderer === 'LOGICAL_SCROLLER_X' &&
+      stEnd.isVertical === true &&
+      peStyleText === '' &&
+      pVrl.scroller.scrollLeft === -1170 &&
+      Math.abs(pVrl.win.LexiPaged.getSavedRatio() - 1) < 1e-6;
+    pVrl.win.LexiPaged.setChapters({ hasPrev: true, hasNext: true });
+    pVrl.win.LexiPaged.flip(1);
+    const nextChapterReq = pVrl.chapterBoundaryEvents.at(-1);
+    pVrl.win.LexiPaged.acknowledgeBoundary(nextChapterReq.seq, false);
+    pVrl.win.LexiPaged.setChapters({ hasNext: false });
+    pVrl.win.LexiPaged.flip(1);
+    const boundaryFired = pVrl.boundaryEvents.at(-1) === 1;
+    pVrl.win.LexiPaged.recalc(0);
+    const resetStartOk = pVrl.scroller.scrollLeft === 0;
+    pVrl.win.LexiPaged.flip(-1);
+    const prevChapterReq = pVrl.chapterBoundaryEvents.at(-1);
+    pVrl.win.LexiPaged.acknowledgeBoundary(prevChapterReq.seq, false);
+    const countBeforeNoPrev = pVrl.chapterBoundaryEvents.length;
+    pVrl.win.LexiPaged.setChapters({ hasPrev: false });
+    pVrl.win.LexiPaged.flip(-1);
+    const chapterBoundaryOk = nextChapterReq?.d === 1 && prevChapterReq?.d === -1 && pVrl.chapterBoundaryEvents.length === countBeforeNoPrev;
+    pVrl.win.LexiPaged.goToRatio(0.5, false);
+    const ratioOk = pVrl.scroller.scrollLeft === -585;
+    pVrl.win.lexiHighlightSentence(5, true);
+    const hlOk = pVrl.scroller.scrollLeft === -400;
+
+    // Flip chapter axis back to horizontal-ltr -> engine returns to HORIZONTAL_PAGED
+    pVrl.body._cs = { writingMode: 'horizontal-tb', direction: 'ltr', backgroundColor: '#ffffff', color: '#111111' };
+    pVrl.win.LexiPaged.recalc(0);
+    const stBack = pVrl.win.LexiPaged.getState();
+    const backOk = stBack.effectiveRenderer === 'HORIZONTAL_PAGED' && stBack.isVertical === false &&
+      pVrl.win.LexiVerticalScroller.isActive() === false;
+
+    const pVlr = makePagedVerticalSandbox('vertical-lr');
+    pVlr.win.LexiPaged.recalc(0);
+    pVlr.win.LexiPaged.flip(1);
+    const vlrEngineOk = pVlr.win.LexiPaged.getState().effectiveRenderer === 'LOGICAL_SCROLLER_X' &&
+      pVlr.scroller.scrollLeft > 0;
+
+    if (vrlStartEndOk && chapterBoundaryOk && boundaryFired && resetStartOk && ratioOk && hlOk && backOk && vlrEngineOk) {
+      pass('Phase 3B/3C: paged-engine delegates vertical-rl & vertical-lr to LOGICAL_SCROLLER_X, clears #paged-engine-style, requests prev/next chapter and book-end boundaries, and reverts to HORIZONTAL_PAGED on LTR chapter');
+    } else {
+      fail('Phase 3B/3C: paged-engine vertical integration failed', JSON.stringify({ vrlStartEndOk, chapterBoundaryOk, boundaryFired, resetStartOk, ratioOk, hlOk, backOk, vlrEngineOk, stEnd, stBack, chapterBoundaryEvents: pVrl.chapterBoundaryEvents }));
+    }
+  }
+}
+
+// Phase 1: Scoped table layout preservation, measured overflow repair, and clean Flow restoration.
+// Note: mocked DOM validates stylesheet injection, decision logic, and reversible state restoration;
+// actual rendered pixel geometry requires a real browser (see tools/verify-reader-layout-browser.mjs).
+{
+  const pe = read('app/src/main/assets/paged-engine.js');
+  const styleBlockStart = pe.indexOf('var modeCss = S.enabled');
+  const styleBlockEnd = pe.indexOf('if (el.textContent !== modeCss)', styleBlockStart);
+  const modeCssSource = styleBlockStart >= 0 && styleBlockEnd > styleBlockStart
+    ? pe.slice(styleBlockStart, styleBlockEnd)
+    : '';
+  const noGlobalTableLayoutOverride =
+    modeCssSource.length > 0 &&
+    !modeCssSource.includes('table-layout:fixed') &&
+    !modeCssSource.includes('table-layout: fixed') &&
+    !modeCssSource.includes('table-layout:auto!important') &&
+    !modeCssSource.includes('table-layout: auto!important');
+  if (noGlobalTableLayoutOverride) {
+    pass('Phase 1: #paged-engine-style omits unconditional table-layout:fixed and global table-layout:auto!important');
+  } else {
+    fail('Phase 1: #paged-engine-style unexpectedly forces global table-layout');
+  }
+
+  function makeTableEnv(tableConfigs) {
+    const styleMap = new Map();
+    const attrs = (el) => {
+      el._attrs = new Map();
+      el.setAttribute = (k, v) => el._attrs.set(k, String(v));
+      el.getAttribute = (k) => (el._attrs.has(k) ? el._attrs.get(k) : null);
+      el.hasAttribute = (k) => el._attrs.has(k);
+      el.removeAttribute = (k) => el._attrs.delete(k);
+      return el;
+    };
+    const styleObj = (el) => {
+      el._style = new Map();
+      el.style = {
+        setProperty(k, v, p = '') {
+          el._style.set(k, { value: String(v), priority: p || '' });
+          if (typeof el._onStyleChange === 'function') el._onStyleChange(k, String(v), p || '');
+        },
+        getPropertyValue(k) { return el._style.get(k)?.value || ''; },
+        getPropertyPriority(k) { return el._style.get(k)?.priority || ''; },
+        removeProperty(k) {
+          el._style.delete(k);
+          if (typeof el._onStyleChange === 'function') el._onStyleChange(k, '', '');
+        }
+      };
+      return el;
+    };
+    const makeNode = (tag, parent = null) => {
+      const n = attrs(styleObj({
+        tagName: tag.toUpperCase(),
+        parentElement: parent,
+        parentNode: parent,
+        children: [],
+        childNodes: [],
+        id: '',
+        textContent: '',
+        className: '',
+        scrollWidth: 350,
+        clientWidth: 350,
+        clientHeight: 600,
+        _rect: { left: 0, top: 0, right: 350, bottom: 100, width: 350, height: 100 },
+        _cs: { writingMode: 'horizontal-tb', direction: 'ltr', backgroundColor: '#ffffff', color: '#111111', paddingLeft: '0px', paddingRight: '0px', borderLeftWidth: '0px', borderRightWidth: '0px' },
+        classList: { add() {}, remove() {}, contains: () => false },
+        appendChild(c) { c.parentElement = n; c.parentNode = n; n.children.push(c); n.childNodes.push(c); if (c.id) styleMap.set(c.id, c); return c; },
+        removeChild(c) { n.children = n.children.filter(x => x !== c); n.childNodes = n.childNodes.filter(x => x !== c); if (c.id) styleMap.delete(c.id); return c; },
+        getBoundingClientRect() { return n._rect; },
+        getClientRects() { return [n._rect]; },
+        closest(sel) {
+          let cur = n;
+          while (cur) {
+            if (sel === 'table' && cur.tagName === 'TABLE') return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelector() { return null; },
+        querySelectorAll(sel) {
+          const want = sel.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+          const out = [];
+          const walk = (node) => {
+            for (const c of node.children) {
+              if (want.includes(c.tagName)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(n);
+          return out;
+        }
+      }));
+      return n;
+    };
+
+    const head = makeNode('head');
+    const body = makeNode('body');
+    body.scrollWidth = 780;
+    body.clientWidth = 390;
+    body._rect = { left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700 };
+    const html = makeNode('html');
+    html.clientWidth = 390;
+    html.clientHeight = 700;
+    html.appendChild(head);
+    html.appendChild(body);
+
+    const built = tableConfigs.map((cfg) => {
+      const wrap = makeNode('div', body);
+      wrap._rect = { left: 0, top: 0, right: cfg.parentWidth || 350, bottom: 140, width: cfg.parentWidth || 350, height: 140 };
+      body.appendChild(wrap);
+      const table = makeNode('table', wrap);
+      table.id = cfg.id;
+      if (cfg.initialTableStyle) {
+        for (const [k, v, p] of cfg.initialTableStyle) table.style.setProperty(k, v, p || '');
+      }
+      if (cfg.initialAttr) {
+        for (const [k, v] of cfg.initialAttr) table.setAttribute(k, v);
+      }
+      table.scrollWidth = cfg.initialScrollWidth;
+      table._rect = { left: 0, top: 0, right: cfg.initialWidth, bottom: 100, width: cfg.initialWidth, height: 100 };
+      table._cs = Object.assign({}, table._cs, cfg.tableCss || {});
+      wrap.appendChild(table);
+
+      const cells = (cfg.cells || []).map((cCfg) => {
+        const td = makeNode(cCfg.tag || 'td', table);
+        td.textContent = cCfg.text || '';
+        td._rect = { left: cCfg.left || 0, top: 0, right: (cCfg.left || 0) + cCfg.width, bottom: 40, width: cCfg.width, height: 40 };
+        if (cCfg.initialStyle) {
+          for (const [k, v, p] of cCfg.initialStyle) td.style.setProperty(k, v, p || '');
+        }
+        table.appendChild(td);
+        return td;
+      });
+      if (typeof cfg.wire === 'function') cfg.wire(table, cells);
+      return { table, cells, wrap };
+    });
+
+    const doc = {
+      head,
+      body,
+      documentElement: html,
+      scrollingElement: html,
+      readyState: 'complete',
+      createElement: (tag) => makeNode(tag),
+      getElementById: (id) => styleMap.get(id) || head.children.find(c => c.id === id) || null,
+      getElementsByName: () => [],
+      querySelector: (sel) => body.querySelector(sel),
+      querySelectorAll: (sel) => body.querySelectorAll(sel),
+      addEventListener() {},
+      removeEventListener() {},
+      elementFromPoint: () => null,
+      createRange: () => ({ selectNodeContents() {}, getClientRects: () => [] })
+    };
+    const win = {
+      document: doc,
+      innerWidth: 390,
+      innerHeight: 700,
+      scrollX: 0,
+      scrollY: 0,
+      location: { href: 'http://localhost/phase1.xhtml' },
+      __lexiPagedMode: true,
+      addEventListener() {},
+      removeEventListener() {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      setTimeout: () => 1,
+      clearTimeout() {},
+      getComputedStyle: (el) => el._cs || {},
+      scrollTo() {},
+      LexiBridge: {
+        onPagedPositionChanged() {},
+        onPageBoundaryReached() {},
+        onChapterBoundaryRequested() {}
+      }
+    };
+    win.window = win;
+    vm.runInNewContext(pe, win, { filename: 'paged-engine.js' });
+    return { win, doc, body, built };
+  }
+
+  const env = makeTableEnv([
+    // (a) Auto-layout illustrated card: 1% image cell expands to 5.2em image -> fits with zero edits
+    {
+      id: 'card-auto',
+      parentWidth: 350,
+      initialWidth: 350,
+      initialScrollWidth: 350,
+      tableCss: { tableLayout: 'auto' },
+      cells: [
+        { text: 'Character description text', width: 256, left: 0 },
+        { text: '', width: 94, left: 256 }
+      ]
+    },
+    // (b) Author-fixed table that fits -> preserves exact inline table-layout: fixed with zero edits
+    {
+      id: 'author-fixed',
+      parentWidth: 350,
+      initialWidth: 350,
+      initialScrollWidth: 350,
+      tableCss: { tableLayout: 'fixed' },
+      initialTableStyle: [['table-layout', 'fixed', '']],
+      cells: [
+        { text: 'Alpha', width: 175, left: 0 },
+        { text: 'Beta', width: 175, left: 175 }
+      ]
+    },
+    // (c) Overflowing wrappable table -> wrap edits succeed and cells remain >= 36px readable
+    {
+      id: 'wrap-table',
+      parentWidth: 350,
+      initialWidth: 460,
+      initialScrollWidth: 460,
+      initialTableStyle: [['max-width', '90%', '']],
+      cells: [
+        { text: 'Header One', width: 120, left: 0, initialStyle: [['overflow-wrap', 'normal', '']] },
+        { text: 'Header Two', width: 120, left: 120 },
+        { text: 'Header Three', width: 110, left: 240 }
+      ],
+      wire(table, cells) {
+        const isWrapped = () =>
+          table.style.getPropertyValue('width') === '100%' &&
+          table.style.getPropertyValue('max-width') === '100%' &&
+          cells[0].style.getPropertyValue('overflow-wrap') === 'anywhere';
+        Object.defineProperty(table, 'scrollWidth', { get: () => (isWrapped() ? 348 : 460) });
+        table.getBoundingClientRect = () => isWrapped()
+          ? { left: 0, top: 0, right: 348, bottom: 120, width: 348, height: 120 }
+          : { left: 0, top: 0, right: 460, bottom: 100, width: 460, height: 100 };
+      }
+    },
+    // (d) Unwrappable wide table (cells crushed to 28px < 36px) -> reverts wrap, applies local hscroll
+    {
+      id: 'scroll-table',
+      parentWidth: 350,
+      initialWidth: 580,
+      initialScrollWidth: 580,
+      cells: [
+        { text: 'ColText1', width: 28, left: 0 },
+        { text: 'ColText2', width: 28, left: 28 },
+        { text: 'ColText3', width: 28, left: 56 }
+      ],
+      wire(table) {
+        const isBlockScroll = () =>
+          table.style.getPropertyValue('display') === 'block' &&
+          table.style.getPropertyValue('overflow-x') === 'auto';
+        Object.defineProperty(table, 'scrollWidth', {
+          get: () => {
+            if (isBlockScroll()) return 580;
+            if (table.style.getPropertyValue('width') === '100%') return 340;
+            return 580;
+          }
+        });
+        table.getBoundingClientRect = () => {
+          if (isBlockScroll()) return { left: 0, top: 0, right: 350, bottom: 100, width: 350, height: 100 };
+          if (table.style.getPropertyValue('width') === '100%') return { left: 0, top: 0, right: 340, bottom: 100, width: 340, height: 100 };
+          return { left: 0, top: 0, right: 580, bottom: 100, width: 580, height: 100 };
+        };
+      }
+    }
+  ]);
+
+  env.win.LexiPaged.configure({ marginPx: 20 });
+  env.win.LexiPaged.recalc(0);
+  const st = env.win.LexiPaged.getState();
+  const [card, fixed, wrapT, scrollT] = env.built;
+
+  const styleText = env.doc.getElementById('paged-engine-style')?.textContent || '';
+  const styleClean = !styleText.includes('table-layout:fixed') && !styleText.includes('table-layout:auto!important');
+  const cardUntouched =
+    card.table._style.size === 0 &&
+    !card.table.hasAttribute('data-lexi-hscroll') &&
+    card.cells.every(c => c._style.size === 0);
+  const fixedPreserved =
+    fixed.table.style.getPropertyValue('table-layout') === 'fixed' &&
+    fixed.table._style.size === 1 &&
+    !fixed.table.hasAttribute('data-lexi-hscroll');
+  const wrapApplied =
+    wrapT.table.style.getPropertyValue('width') === '100%' &&
+    wrapT.table.style.getPropertyValue('max-width') === '100%' &&
+    wrapT.cells[0].style.getPropertyValue('overflow-wrap') === 'anywhere' &&
+    !wrapT.table.hasAttribute('data-lexi-hscroll');
+  const scrollFallbackApplied =
+    scrollT.table.style.getPropertyValue('display') === 'block' &&
+    scrollT.table.style.getPropertyValue('overflow-x') === 'auto' &&
+    scrollT.table.style.getPropertyValue('touch-action') === 'pan-x pan-y' &&
+    scrollT.table.getAttribute('data-lexi-hscroll') === '1' &&
+    scrollT.table.style.getPropertyValue('width') === '' &&
+    scrollT.cells[0].style.getPropertyValue('overflow-wrap') === '';
+  const statsOk =
+    st.compatibility.tablesWrapped === 1 &&
+    st.compatibility.tablesScrolled === 1 &&
+    st.compatibility.corrections === 2 &&
+    !st.compatibility.unresolved &&
+    st.compatibility.reasons.includes('measured-table');
+
+  // Switch to Flow -> all scoped overrides and added hscroll attrs revert cleanly
+  env.win.LexiPaged.setEnabled(false);
+  const restoredOk =
+    wrapT.table.style.getPropertyValue('max-width') === '90%' &&
+    wrapT.table.style.getPropertyValue('width') === '' &&
+    wrapT.cells[0].style.getPropertyValue('overflow-wrap') === 'normal' &&
+    scrollT.table.style.getPropertyValue('display') === '' &&
+    scrollT.table.style.getPropertyValue('overflow-x') === '' &&
+    !scrollT.table.hasAttribute('data-lexi-hscroll') &&
+    fixed.table.style.getPropertyValue('table-layout') === 'fixed' &&
+    card.table._style.size === 0;
+
+  if (styleClean && cardUntouched && fixedPreserved && wrapApplied && scrollFallbackApplied && statsOk && restoredOk) {
+    pass('Phase 1: auto card & author-fixed tables receive zero overrides; overflowing tables wrap-or-scroll reversibly and restore exact declarations in Flow');
+  } else {
+    fail('Phase 1: table layout preservation or restoration failed', JSON.stringify({
+      styleClean, cardUntouched, fixedPreserved, wrapApplied, scrollFallbackApplied, statsOk, restoredOk,
+      compatibility: st.compatibility
+    }));
+  }
+}
+
+// Phase 2D: Native compositor single-owner JS contract (retires JS live-strip Slide bypass when enabled)
+{
+  const pe = read('app/src/main/assets/paged-engine.js');
+  const styleMap = new Map();
+  let committedCount = 0;
+  let positionCalls = 0;
+  const makeNode = (tag) => {
+    const attrs = new Map();
+    const styles = new Map();
+    const n = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      parentElement: null,
+      parentNode: null,
+      children: [],
+      childNodes: [],
+      scrollWidth: 1170,
+      scrollLeft: 0,
+      scrollTop: 0,
+      clientWidth: 390,
+      clientHeight: 700,
+      _cs: { writingMode: 'horizontal-tb', direction: 'ltr', backgroundColor: '#ffffff', color: '#111111' },
+      classList: { add() {}, remove() {}, contains: () => false },
+      style: {
+        setProperty(k, v, p = '') { styles.set(k, { value: String(v), priority: p || '' }); },
+        getPropertyValue(k) { return styles.get(k)?.value || ''; },
+        getPropertyPriority(k) { return styles.get(k)?.priority || ''; },
+        removeProperty(k) { styles.delete(k); }
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(c) { c.parentElement = n; c.parentNode = n; n.children.push(c); if (c.id) styleMap.set(c.id, c); return c; },
+      removeChild(c) { n.children = n.children.filter(x => x !== c); if (c.id) styleMap.delete(c.id); return c; },
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700 }),
+      getClientRects: () => [{ left: 0, top: 0, right: 390, bottom: 700, width: 390, height: 700 }],
+      querySelector: (sel) => sel.includes('lexi-chapter-load') ? { getAttribute: () => '42' } : null,
+      querySelectorAll: (sel) => sel.includes('marquee') ? [{ getBoundingClientRect: () => ({ left: 0, top: 0, right: 390, bottom: 40 }) }] : []
+    };
+    return n;
+  };
+  const head = makeNode('head');
+  const body = makeNode('body');
+  const html = makeNode('html');
+  html.appendChild(head);
+  html.appendChild(body);
+  const doc = {
+    head,
+    body,
+    documentElement: html,
+    scrollingElement: html,
+    readyState: 'complete',
+    createElement: makeNode,
+    getElementById: (id) => styleMap.get(id) || head.children.find(c => c.id === id) || null,
+    getElementsByName: () => [],
+    querySelector: (sel) => head.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+    elementFromPoint: () => null,
+    createRange: () => ({ selectNodeContents() {}, getClientRects: () => [] })
+  };
+  const win = {
+    document: doc,
+    innerWidth: 390,
+    innerHeight: 700,
+    scrollX: 0,
+    scrollY: 0,
+    location: { href: 'http://localhost/phase2d.xhtml' },
+    __lexiPagedMode: true,
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    getComputedStyle: (el) => el._cs || {},
+    scrollTo() {},
+    LexiBridge: {
+      onPageTurnCommitted() { committedCount++; },
+      onPagedPositionChanged() { positionCalls++; },
+      onPageBoundaryReached() {},
+      onChapterBoundaryRequested() {}
+    }
+  };
+  win.window = win;
+  vm.runInNewContext(pe, win, { filename: 'paged-engine.js' });
+  const api = win.LexiPaged;
+  api.configure({ pageAnimation: 'CURL_SHADOW', marginPx: 20 });
+  api.recalc(0);
+  api.goToRatio(0.25, false);
+  const beforeCommitPosCalls = positionCalls;
+  const beforeCommitTransform = body.style.getPropertyValue('transform');
+  const savedBefore = api.getSavedRatio();
+
+  api.setNativeCompositorEnabled(true);
+  const flipBlocked = api.flip(1) === false; // JS must not run live-strip bypass when native owns turns
+  const transformUntouchedByJsFlip = body.style.getPropertyValue('transform') === beforeCommitTransform;
+  const info = JSON.parse(api.getNativeTurnInfo(1));
+  const infoOk =
+    info.allowed === true &&
+    info.targetKind === 'same-chapter' &&
+    info.page === 1 &&
+    info.targetPageIndex === 2 &&
+    info.total === 3 &&
+    info.isVertical === false &&
+    info.documentToken === '42';
+
+  // Stage moves transform without committing or clearing restoreRatio
+  const staged = api.stageNativeTarget(2);
+  const stageMoved = body.style.getPropertyValue('transform') !== beforeCommitTransform;
+  const stageNoCommit = committedCount === 0 && positionCalls === beforeCommitPosCalls && Math.abs(api.getSavedRatio() - savedBefore) < 1e-6;
+
+  // Cancel restores origin with zero commit and preserves restoreRatio
+  const cancelled = api.cancelNativeTarget(0);
+  const cancelRestored = body.style.getPropertyValue('transform') === 'translate3d(0px, 0, 0)' &&
+    committedCount === 0 && Math.abs(api.getSavedRatio() - savedBefore) < 1e-6;
+
+  // Stale layoutRevision rejected
+  const staleRejected = api.commitNativeTarget(1, info.layoutRevision + 99) === false && committedCount === 0;
+
+  // Matching layoutRevision commits exactly once
+  const committed = api.commitNativeTarget(1, info.layoutRevision) === true;
+  const commitExact = committedCount === 1 && positionCalls === beforeCommitPosCalls + 1 && api.getState().page === 1;
+
+  // Vertical-rl root refuses native paged staging/commit
+  body._cs = { writingMode: 'vertical-rl', direction: 'ltr', backgroundColor: '#ffffff', color: '#111111' };
+  api.recalc(0);
+  const vInfo = JSON.parse(api.getNativeTurnInfo(1));
+  const verticalIsolated = vInfo.allowed === false && vInfo.isVertical === true &&
+    api.stageNativeTarget(1) === false && api.commitNativeTarget(1, vInfo.layoutRevision) === false &&
+    api.cancelNativeTarget(0) === false;
+
+  if (api.getState().nativeCompositor && flipBlocked && transformUntouchedByJsFlip && infoOk &&
+      staged && stageMoved && stageNoCommit && cancelled && cancelRestored &&
+      staleRejected && committed && commitExact && verticalIsolated) {
+    pass('Phase 2D: native compositor mode retires JS live-strip bypass, fences layoutRevision commits, preserves restoreRatio on stage/cancel, and isolates vertical-rl roots');
+  } else {
+    fail('Phase 2D: native compositor JS contract failed', JSON.stringify({
+      nativeCompositor: api.getState().nativeCompositor, flipBlocked, transformUntouchedByJsFlip,
+      info, infoOk, staged, stageMoved, stageNoCommit, cancelled, cancelRestored,
+      staleRejected, committed, commitExact, vInfo, verticalIsolated, committedCount, positionCalls
+    }));
+  }
 }
 
 console.log(failures === 0 ? 'injected JS: all checks passed' : `injected JS: ${failures} failed`);

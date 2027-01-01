@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Synthetic Illustrated Card Table Fixture (Phase 1)</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      font: 18px/1.5 serif;
+    }
+    p {
+      margin: 0 0 0.75em 0;
+    }
+    /* Synthetic character/status card matching the structural pattern:
+       auto-layout 100% table, narrow 1% picture cell, fixed-em image with max-width:none!important */
+    div.sys.card.intro {
+      border: 2px solid #446688;
+      border-radius: 6px;
+      padding: 0.6em;
+      margin: 0.8em 0;
+      background: #f2f6fa;
+      color: #112233;
+      box-sizing: border-box;
+    }
+    div.sys.card.intro > table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    div.sys.card.intro td.txt {
+      vertical-align: top;
+      padding-right: 0.6em;
+    }
+    div.sys.card.intro td.pic {
+      width: 1%;
+      vertical-align: middle;
+      white-space: nowrap;
+      padding: 0;
+    }
+    div.sys.card.intro img.sys-chibi {
+      width: 5.2em;
+      height: 5.2em;
+      max-width: none !important;
+      display: block;
+    }
+    /* Author-declared fixed table that must keep its authored table-layout: fixed */
+    table.author-fixed {
+      width: 100%;
+      table-layout: fixed;
+      border-collapse: collapse;
+      margin: 0.8em 0;
+    }
+    table.author-fixed th,
+    table.author-fixed td {
+      border: 1px solid #667788;
+      padding: 0.3em 0.4em;
+    }
+    /* Genuine wide data table + long unbroken token */
+    table.wide-data {
+      border-collapse: collapse;
+      margin: 0.8em 0;
+    }
+    table.wide-data th,
+    table.wide-data td {
+      border: 1px solid #886644;
+      padding: 0.35em 0.55em;
+      white-space: nowrap;
+    }
+    .long-token {
+      white-space: normal;
+    }
+    body.synthetic-dark {
+      background: #14181e;
+      color: #e6ecf2;
+    }
+    body.synthetic-dark div.sys.card.intro {
+      background: #1e2630;
+      border-color: #6c8caf;
+      color: #e6ecf2;
+    }
+  </style>
+</head>
+<body>
+  <div id="card-intro" class="sys card intro">
+    <table>
+      <tbody>
+        <tr>
+          <td class="txt">
+            <strong>SYNTH-CARD-01</strong><br>
+            Synthetic card description for verifying that an auto-layout table reserves width for a fixed-em inline graphic without collapsing its picture cell.
+          </td>
+          <td class="pic">
+            <img
+              id="chibi-img"
+              class="sys-chibi"
+              alt="Synthetic geometric badge"
+              src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='104' height='104' viewBox='0 0 104 104'%3E%3Crect x='2' y='2' width='100' height='100' rx='14' fill='%23336699' stroke='%23112233' stroke-width='4'/%3E%3Ccircle cx='52' cy='40' r='18' fill='%23ffd166'/%3E%3Crect x='26' y='64' width='52' height='26' rx='8' fill='%2306d6a0'/%3E%3C/svg%3E"
+            />
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p><span class="marker" data-m="MARKER-01">MARKER-01</span> Synthetic narrative text following the illustrated card so pagination places content across multiple columns without losing or repeating markers.</p>
+
+  <table id="author-fixed-table" class="author-fixed">
+    <thead>
+      <tr><th>Col A</th><th>Col B</th><th>Col C</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Alpha</td><td>Beta</td><td>Gamma</td></tr>
+      <tr><td>Delta</td><td>Epsilon</td><td>Zeta</td></tr>
+    </tbody>
+  </table>
+
+  <p><span class="marker" data-m="MARKER-02">MARKER-02</span> More synthetic prose verifying author-fixed table preservation and spacing between consecutive block elements.</p>
+
+  <table id="wide-data-table" class="wide-data">
+    <thead>
+      <tr>
+        <th>ColumnOne</th><th>ColumnTwo</th><th>ColumnThree</th><th>ColumnFour</th>
+        <th>ColumnFive</th><th>ColumnSix</th><th>ColumnSeven</th><th>ColumnEight</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Value-A1</td><td>Value-B1</td><td>Value-C1</td><td>Value-D1</td>
+        <td>Value-E1</td><td>Value-F1</td><td>Value-G1</td><td>Value-H1</td>
+      </tr>
+      <tr>
+        <td colspan="4" class="long-token">SYNTHETICUNBROKENTOKEN0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789</td>
+        <td>Value-E2</td><td>Value-F2</td><td>Value-G2</td><td>Value-H2</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <p><span class="marker" data-m="MARKER-03">MARKER-03</span> Synthetic continuation paragraph three for multi-column pagination checks.</p>
+  <p><span class="marker" data-m="MARKER-04">MARKER-04</span> Synthetic continuation paragraph four for checking page boundaries and forward navigation.</p>
+  <p><span class="marker" data-m="MARKER-05">MARKER-05</span> Synthetic continuation paragraph five for checking backward navigation and marker uniqueness.</p>
+  <p><span class="marker" data-m="MARKER-06">MARKER-06</span> Synthetic continuation paragraph six with balanced line count across portrait and landscape widths.</p>
+  <p><span class="marker" data-m="MARKER-07">MARKER-07</span> Synthetic continuation paragraph seven with balanced line count across Condense percentages.</p>
+  <p><span class="marker" data-m="MARKER-08">MARKER-08</span> Synthetic continuation paragraph eight checking that page one graphic stays strictly inside page one.</p>
+  <p><span class="marker" data-m="MARKER-09">MARKER-09</span> Synthetic continuation paragraph nine checking Flow and Paged layout parity.</p>
+  <p><span class="marker" data-m="MARKER-10">MARKER-10</span> Synthetic continuation paragraph ten checking clean restoration when switching to Flow.</p>
+  <p><span class="marker" data-m="MARKER-11">MARKER-11</span> Synthetic continuation paragraph eleven adding length for narrow and wide viewport pagination.</p>
+  <p><span class="marker" data-m="MARKER-12">MARKER-12</span> Synthetic continuation paragraph twelve adding length for tablet spread pagination.</p>
+  <p><span class="marker" data-m="MARKER-13">MARKER-13</span> Synthetic continuation paragraph thirteen ensuring at least three pages in landscape.</p>
+  <p><span class="marker" data-m="MARKER-14">MARKER-14</span> Synthetic continuation paragraph fourteen ensuring clean column boundaries.</p>
+  <p><span class="marker" data-m="MARKER-15">MARKER-15</span> Synthetic continuation paragraph fifteen with extra synthetic sentences to keep multi-column layout realistic across viewports and font scales.</p>
+  <p><span class="marker" data-m="MARKER-16">MARKER-16</span> Synthetic continuation paragraph sixteen concluding the offline Phase 1 layout fixture.</p>
+</body>
+</html>

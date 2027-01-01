@@ -40,7 +40,8 @@ object EpubParser {
         val coverHref: String?,
         val ncxHref: String?,
         val navHref: String?,
-        val spineEntries: List<Pair<String, String>> // (id, fullZipPath)
+        val spineEntries: List<Pair<String, String>>, // (id, fullZipPath)
+        val pageProgressionDirection: String = "default"
     )
 
     private data class ManifestItem(
@@ -2936,6 +2937,7 @@ document.addEventListener('selectionchange', function() {
         val manifest = linkedMapOf<String, ManifestItem>()
         val spineIds = mutableListOf<String>()
         var tocAttrId = ""
+        var pageProgressionDirection = "default"
         var depth = 0
         var rootCount = 0
         var rootTag = ""
@@ -2999,6 +3001,12 @@ document.addEventListener('selectionchange', function() {
                         }
                         "spine" -> {
                             tocAttrId = parser.getAttributeValue(null, "toc").orEmpty()
+                            val rawPpd = parser.getAttributeValue(null, "page-progression-direction")
+                                ?.trim()?.lowercase()
+                            pageProgressionDirection = when (rawPpd) {
+                                "rtl", "ltr" -> rawPpd
+                                else -> "default"
+                            }
                         }
                         "itemref" -> {
                             val linear = parser.getAttributeValue(null, "linear")
@@ -3070,7 +3078,8 @@ document.addEventListener('selectionchange', function() {
             coverHref = coverHref,
             ncxHref = ncxHref,
             navHref = navHref,
-            spineEntries = spineEntries
+            spineEntries = spineEntries,
+            pageProgressionDirection = pageProgressionDirection
         )
     }
 

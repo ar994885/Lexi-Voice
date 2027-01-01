@@ -16,7 +16,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +54,7 @@ import androidx.webkit.WebViewFeature
 import com.example.R
 import com.example.data.db.BookmarkEntity
 import com.example.data.db.PronunciationRuleEntity
+import com.example.data.prefs.PageTurnStyle
 import com.example.data.prefs.ReaderSettings
 import com.example.data.prefs.typographyDiffersFrom
 import com.example.epub.EpubParser
@@ -109,6 +109,15 @@ private class PagedWebView(context: Context) : WebView(context) {
     var chapterLoadToken = 0L
     var presentedChapterToken = 0L
     var pendingPageState: PagedPageState? = null
+    var pendingAxisState: ReaderAxisState? = null
+    var pendingLogicalState: LogicalScrollState? = null
+    var isLogicalScrollerX: Boolean = false
+    var logicalAxis: ReaderDocumentAxis = ReaderDocumentAxis.HORIZONTAL_LTR
+    var logicalScrollState: LogicalScrollState? = null
+    var hasPrevChapter: Boolean = false
+    var hasNextChapter: Boolean = false
+    var onPullStateChanged: ((ChapterPullDirection, Float) -> Unit)? = null
+    var onPullTriggered: ((ChapterPullDirection) -> Unit)? = null
     var appliedReaderSettings: ReaderSettings? = null
     var appliedChapterEdges: Pair<Boolean, Boolean>? = null
     var activeActionMode: ActionMode? = null
@@ -117,26 +126,226 @@ private class PagedWebView(context: Context) : WebView(context) {
     var gestureControls: ReaderGestureControls? = null
     private val readerGestureHandler=ReaderGestureHandler()
     private val nativeTapTracker = PagedTapTracker()
+    private val verticalEdgePull = VerticalEdgePullController()
     private val tapSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val horizontalPullThresholdPx by lazy { 84f * resources.displayMetrics.density }
+
+    private var verticalTouchGeneration = 0L
+    private var logicalTouchStartX = 0f
+    private var logicalTouchStartY = 0f
+    private var logicalUserScrollReported = false
+    var onLogicalUserScrollStarted: (() -> Unit)? = null
+
+    // Single-owner native horizontal paged turn tracking (disabled on LOGICAL_SCROLLER_X)
+    var nativeTurnController: NativePageTurnController? = null
+    var onNativeHorizontalDragTurn: ((TurnDirection, Float) -> Boolean)? = null
+    private var pagedTouchStartX = 0f
+    private var pagedTouchStartY = 0f
+    private var pagedTouchStartT = 0L
+    private var pagedLastX = 0f
+    private var pagedLastT = 0L
+    private var pagedVelocityX = 0f
+    private var pagedNativeDragState = 0 // 0=pending, 1=nativeDragging, 2=delegated
+
+    private fun clearVerticalPull() {
+        verticalTouchGeneration++
+        if (verticalEdgePull.reset()) {
+            runCatching {
+                evaluateJavascript("window.lexiRestoreSelection && window.lexiRestoreSelection();", null)
+            }
+            onPullStateChanged?.invoke(ChapterPullDirection.NONE, 0f)
+        }
+    }
+
+    private fun confirmVerticalPull(direction: ChapterPullDirection) {
+        val token = chapterLoadToken
+        val generation = verticalTouchGeneration
+        if (token == 0L || token != presentedChapterToken || isDestroyedOrDead) return
+        val delta = if (direction == ChapterPullDirection.PREV) -1 else 1
+        // One live boundary check per committed gesture, never per MOVE.
+        val js = "!!(window.LexiVerticalScroller && window.LexiVerticalScroller.canCrossBoundary($delta, '$token'))"
+        runCatching {
+            evaluateJavascript(js) { result ->
+                if (result == "true" && generation == verticalTouchGeneration &&
+                    token == chapterLoadToken && token == presentedChapterToken &&
+                    isLogicalScrollerX && !isDestroyedOrDead &&
+                    activeActionMode == null && !hasActiveJsSelection) {
+                    onPullTriggered?.invoke(direction)
+                }
+            }
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) clearVerticalPull()
+
         val selectionActive = activeActionMode != null || hasActiveJsSelection
-        val gestureConsumed = readerGestureHandler.handle(this,event,gestureControls,selectionActive) {
+        val gestureConsumed = readerGestureHandler.handle(this,event,gestureControls,selectionActive || verticalEdgePull.activePull != ChapterPullDirection.NONE) {
             val cancel=MotionEvent.obtain(event).apply{action=MotionEvent.ACTION_CANCEL}
             super.onTouchEvent(cancel)
             cancel.recycle()
+            clearVerticalPull()
         }
         val blocked = selectionActive || gestureConsumed
         if (blocked || event.pointerCount != 1) {
             nativeTapTracker.cancel(event.eventTime)
-        } else when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> nativeTapTracker.down(event.x,event.y,width,height,event.eventTime,false)
-            MotionEvent.ACTION_MOVE -> nativeTapTracker.move(event.x,event.y,event.eventTime,tapSlop,false)
-            MotionEvent.ACTION_UP -> nativeTapTracker.up(event.x,event.y,width,height,event.eventTime,
-                tapSlop,ViewConfiguration.getLongPressTimeout().toLong(),false)
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP ->
-                nativeTapTracker.cancel(event.eventTime)
+            clearVerticalPull()
+            if (pagedNativeDragState == 1) {
+                nativeTurnController?.cancelInteractiveDrag()
+                pagedNativeDragState = 0
+                return true
+            }
+            pagedNativeDragState = 2
+        } else {
+            if (isLogicalScrollerX) {
+                pagedNativeDragState = 0
+                val state = logicalScrollState
+                val (atStart, atEnd) = verticalPullEdges(state?.logicalPos, state?.logicalMax)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        logicalTouchStartX = event.rawX
+                        logicalTouchStartY = event.rawY
+                        logicalUserScrollReported = false
+                        verticalEdgePull.onDown(event.rawX, event.rawY, atStart, atEnd)
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = kotlin.math.abs(event.rawX - logicalTouchStartX)
+                        val dy = kotlin.math.abs(event.rawY - logicalTouchStartY)
+                        if (!logicalUserScrollReported && dx > tapSlop && dx > dy * 1.15f) {
+                            logicalUserScrollReported = true
+                            onLogicalUserScrollStarted?.invoke()
+                        }
+                        val pull = verticalEdgePull.onMove(
+                            rawX = event.rawX,
+                            rawY = event.rawY,
+                            axis = logicalAxis,
+                            atStart = atStart,
+                            atEnd = atEnd,
+                            hasPrevChapter = hasPrevChapter,
+                            triggerThresholdPx = horizontalPullThresholdPx,
+                            armSlopPx = tapSlop.coerceAtLeast(1f)
+                        )
+                        if (pull.armedNow) {
+                            nativeTapTracker.cancel(event.eventTime)
+                            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                            super.onTouchEvent(cancel)
+                            cancel.recycle()
+                            runCatching {
+                                evaluateJavascript("window.lexiSuppressSelection && window.lexiSuppressSelection();", null)
+                            }
+                        }
+                        if (pull.stateChanged) {
+                            onPullStateChanged?.invoke(pull.activeDirection, pull.progress)
+                        }
+                        if (pull.consume) return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val pull = verticalEdgePull.onUpOrCancel(event.actionMasked == MotionEvent.ACTION_UP, event.rawX)
+                        if (pull.stateChanged || pull.triggered != ChapterPullDirection.NONE) {
+                            runCatching {
+                                evaluateJavascript("window.lexiRestoreSelection && window.lexiRestoreSelection();", null)
+                            }
+                            onPullStateChanged?.invoke(ChapterPullDirection.NONE, 0f)
+                        }
+                        if (pull.triggered != ChapterPullDirection.NONE) {
+                            nativeTapTracker.cancel(event.eventTime)
+                            confirmVerticalPull(pull.triggered)
+                            return true
+                        }
+                        if (pull.consume) {
+                            nativeTapTracker.cancel(event.eventTime)
+                            return true
+                        }
+                    }
+                }
+            } else {
+                clearVerticalPull()
+                val controller = nativeTurnController
+                if (controller != null && chapterLoadToken != 0L && chapterLoadToken == presentedChapterToken) {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            pagedTouchStartX = event.rawX
+                            pagedTouchStartY = event.rawY
+                            pagedTouchStartT = event.eventTime
+                            pagedLastX = event.rawX
+                            pagedLastT = event.eventTime
+                            pagedVelocityX = 0f
+                            pagedNativeDragState = if (controller.isBusy) 2 else 0
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dt = (event.eventTime - pagedLastT).coerceAtLeast(1L).toFloat()
+                            val instV = (event.rawX - pagedLastX) / dt
+                            pagedVelocityX = if (pagedVelocityX == 0f) instV else (instV * 0.6f + pagedVelocityX * 0.4f)
+                            pagedLastX = event.rawX
+                            pagedLastT = event.eventTime
+                            val dx = event.rawX - pagedTouchStartX
+                            val dy = event.rawY - pagedTouchStartY
+                            if (pagedNativeDragState == 1) {
+                                controller.updateInteractiveDrag(dx, event.y, width, height)
+                                return true
+                            }
+                            if (pagedNativeDragState == 0) {
+                                val absDx = kotlin.math.abs(dx)
+                                val absDy = kotlin.math.abs(dy)
+                                if (absDx >= tapSlop || absDy >= tapSlop) {
+                                    if (event.eventTime - pagedTouchStartT > ViewConfiguration.getLongPressTimeout().toLong()) {
+                                        pagedNativeDragState = 2 // hand off to text selection
+                                    } else if (absDy > absDx * 1.15f) {
+                                        pagedNativeDragState = 2 // vertical swipe
+                                    } else {
+                                        val isRtl = logicalAxis.isRtl
+                                        val dir = if (isRtl) {
+                                            if (dx > 0f) TurnDirection.NEXT else TurnDirection.PREV
+                                        } else {
+                                            if (dx < 0f) TurnDirection.NEXT else TurnDirection.PREV
+                                        }
+                                        val fingerY = (event.y / height.coerceAtLeast(1)).coerceIn(0.05f, 0.95f)
+                                        val accepted = onNativeHorizontalDragTurn?.invoke(dir, fingerY) == true
+                                        if (accepted) {
+                                            pagedNativeDragState = 1
+                                            nativeTapTracker.cancel(event.eventTime)
+                                            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                                            super.onTouchEvent(cancel)
+                                            cancel.recycle()
+                                            controller.updateInteractiveDrag(dx, event.y, width, height)
+                                            return true
+                                        } else {
+                                            pagedNativeDragState = 2
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (pagedNativeDragState == 1) {
+                                nativeTapTracker.cancel(event.eventTime)
+                                controller.finishInteractiveDrag(pagedVelocityX, resources.displayMetrics.density)
+                                pagedNativeDragState = 0
+                                return true
+                            }
+                            pagedNativeDragState = 0
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            if (pagedNativeDragState == 1) {
+                                nativeTapTracker.cancel(event.eventTime)
+                                controller.cancelInteractiveDrag()
+                                pagedNativeDragState = 0
+                                return true
+                            }
+                            pagedNativeDragState = 0
+                        }
+                    }
+                }
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> nativeTapTracker.down(event.x,event.y,width,height,event.eventTime,false)
+                MotionEvent.ACTION_MOVE -> nativeTapTracker.move(event.x,event.y,event.eventTime,tapSlop,false)
+                MotionEvent.ACTION_UP -> nativeTapTracker.up(event.x,event.y,width,height,event.eventTime,
+                    tapSlop,ViewConfiguration.getLongPressTimeout().toLong(),false)
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP ->
+                    nativeTapTracker.cancel(event.eventTime)
+            }
         }
         if (gestureConsumed) return true
         return super.onTouchEvent(event)
@@ -203,6 +412,11 @@ private class PagedWebView(context: Context) : WebView(context) {
         super.onSizeChanged(w, h, ow, oh)
         if (!isDestroyedOrDead && isAttachedToWindow && (w != ow || h != oh) && w > 0 && h > 0) {
             nativeTapTracker.cancel(SystemClock.uptimeMillis())
+            pagedNativeDragState = 0
+            val tc = nativeTurnController
+            if (tc != null && tc.hasPendingOrActiveTurn && !tc.isWaitingForChapterSurface) {
+                tc.interrupt(EffectiveTurnReason.RESIZED_OR_ROTATED)
+            }
             post {
                 if (!isDestroyedOrDead && isAttachedToWindow) {
                     evaluateJavascript("window.LexiPaged && window.LexiPaged.recalc();", null)
@@ -220,6 +434,11 @@ private class PagedWebView(context: Context) : WebView(context) {
 
 private fun destroyPagedWebViewSafely(wv: PagedWebView) {
     wv.gestureControls=null
+    wv.onPullStateChanged = null
+    wv.onPullTriggered = null
+    wv.onLogicalUserScrollStarted = null
+    wv.nativeTurnController = null
+    wv.onNativeHorizontalDragTurn = null
     if (wv.isDestroyedOrDead) {
         runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
         return
@@ -250,14 +469,14 @@ private class PagedJsBridge(
     private val onCenterTappedCallback: () -> Unit,
     private val onPagedSurfaceTappedCallback: () -> Unit,
     private val onPageTurnCommittedCallback: () -> Unit,
-    private val onPageAnimationUnavailableCallback: (String, String, Long) -> Unit,
-    private val onBenchmarkTurnResultCallback: (String) -> Unit,
     private val onExternalLinkClickedCallback: (String) -> Unit,
     private val onInternalLinkClickedCallback: (String) -> Unit,
     private val onFootnoteLinkClickedCallback: (String) -> Unit,
     private val onFootnoteBacklinkClickedCallback: (String) -> Unit,
     private val onHighlightTappedCallback: (Long) -> Unit,
-    private val onActiveSentenceCenterYCallback: (Float) -> Unit
+    private val onActiveSentenceCenterYCallback: (Float) -> Unit,
+    private val onRendererAxisChangedCallback: (String, String, Long) -> Unit,
+    private val onLogicalScrollChangedCallback: (LogicalScrollState, Long) -> Unit
 ) {
     @JavascriptInterface
     fun onSentenceTapped(idx: Int) {
@@ -373,20 +592,6 @@ private class PagedJsBridge(
     }
 
     @JavascriptInterface
-    fun onBenchmarkTurnResult(payload: String) {
-        if (isAliveProvider() && payload.length <= 4096) onBenchmarkTurnResultCallback(payload)
-    }
-
-    @JavascriptInterface
-    fun onPageAnimationUnavailable(style: String, reason: String, documentToken: String) {
-        if (!isAliveProvider()) return
-        val token = documentToken.toLongOrNull() ?: return
-        if (style !in setOf("CURL_SHADOW", "SLIDE", "COVER", "SHIFT", "FADE")) return
-        if (reason !in setOf("destination-needs-real-surface", "illustrated-stage-unverified", "clone-unsafe")) return
-        onPageAnimationUnavailableCallback(style, reason, token)
-    }
-
-    @JavascriptInterface
     fun onExternalLinkClicked(url: String) {
         if (!isAliveProvider()) return
         if (!isSafeExternalUrl(url)) return
@@ -417,6 +622,45 @@ private class PagedJsBridge(
         if (fraction.isFinite()) {
             onActiveSentenceCenterYCallback(fraction.coerceIn(0.08f, 0.92f))
         }
+    }
+
+    @JavascriptInterface
+    fun onRendererAxisChanged(axis: String, renderer: String, documentToken: String) {
+        if (!isAliveProvider()) return
+        val token = documentToken.toLongOrNull() ?: return
+        onRendererAxisChangedCallback(axis, renderer, token)
+    }
+
+    @JavascriptInterface
+    fun onLogicalScrollChanged(
+        logicalPos: Int,
+        logicalMax: Int,
+        ratio: Double,
+        page: Int,
+        total: Int,
+        axis: String,
+        originMode: String,
+        documentToken: String
+    ) {
+        if (!isAliveProvider() || total < 1 || !ratio.isFinite()) return
+        val token = documentToken.toLongOrNull() ?: return
+        // PagedReader receives authoritative position updates through onPagedPositionChanged.
+        // Keep this handler present so JS bridge calls never fail silently if invoked directly.
+        if (axis.isNotBlank() && originMode.isNotBlank()) {
+            onRendererAxisChangedCallback(axis, EffectiveReaderRenderer.LOGICAL_SCROLLER_X.jsName, token)
+        }
+        onLogicalScrollChangedCallback(
+            LogicalScrollState(
+                logicalPos = logicalPos.coerceAtLeast(0),
+                logicalMax = logicalMax.coerceAtLeast(0),
+                ratio = ratio.toFloat().coerceIn(0f, 1f),
+                page = page.coerceAtLeast(0),
+                total = total,
+                axis = axis,
+                originMode = originMode
+            ),
+            token
+        )
     }
 }
 
@@ -480,16 +724,17 @@ fun PagedReader(
     onHandoffAnchorCaptured: (Int) -> Unit = {},
     initialHandoffSentence: Int? = null,
     initialHandoffRatio: Float? = null,
-    onBenchmarkPort: ((ReaderBenchmarkPort) -> Unit)? = null,
-    benchmarkOccluded: Boolean = false
+    onAxisStateChanged: (ReaderAxisState) -> Unit = {},
+    onPullProgress: (ChapterPullDirection, Float) -> Unit = { _, _ -> },
+    onTurnTelemetry: (TurnTelemetryRecord) -> Unit = {},
+    onTurnCapturePhaseChanged: (Boolean) -> Unit = {},
+    onChapterSurfaceEvent: ((ChapterSurfaceEvent) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val readingAidsScript = remember(context) { context.assets.open("reader-aids.js").bufferedReader().use { it.readText() } }
     val publisherFontScript = remember(context) { context.assets.open("reader-publisher-fonts.js").bufferedReader().use { it.readText() } }
-    val typographyAidsScript = remember(context) {
-        context.assets.open("reader-typography-aids.js").bufferedReader().use { it.readText() } +
-            "\n" + context.assets.open("reader-surface-contrast.js").bufferedReader().use { it.readText() }
-    }
+    val typographyAidsScript = remember(context) { context.assets.open("reader-typography-aids.js").bufferedReader().use { it.readText() } }
+    val compatibilityScript = remember(context) { context.assets.open("reader-compatibility.js").bufferedReader().use { it.readText() } }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -505,24 +750,7 @@ fun PagedReader(
     var zipOpenCompleted by remember(fileKey, isDirectPath) { mutableStateOf(fileKey.isBlank()) }
     var webViewRef by remember { mutableStateOf<PagedWebView?>(null) }
     var surfaceRef by remember { mutableStateOf<ReaderChapterSurface<PagedWebView>?>(null) }
-    // INVISIBLE retains the actual viewport/layout and suppresses drawing and
-    // accessibility while an isolated benchmark surface owns the screen.
-    // Do not call pauseTimers(): that pauses every WebView, including the benchmark.
-    DisposableEffect(surfaceRef, benchmarkOccluded) {
-        val surface = surfaceRef
-        val priorVisibility = surface?.visibility
-        val priorAccessibility = surface?.importantForAccessibility
-        if (benchmarkOccluded && surface != null) {
-            surface.visibility = android.view.View.INVISIBLE
-            surface.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        }
-        onDispose {
-            if (benchmarkOccluded && surface != null && !surface.isDisposed) {
-                priorVisibility?.let { surface.visibility = it }
-                priorAccessibility?.let { surface.importantForAccessibility = it }
-            }
-        }
-    }
+    var turnControllerRef by remember { mutableStateOf<NativePageTurnController?>(null) }
     var lastLoadedKey by remember { mutableStateOf("") }
     var pageLoadedKey by remember { mutableStateOf("") }
     var renderGeneration by remember { mutableIntStateOf(0) }
@@ -536,9 +764,6 @@ fun PagedReader(
     val latestOnTextSelected by rememberUpdatedState(onTextSelectedWithSentence)
     val latestOnTextSelectedRect by rememberUpdatedState(onTextSelectedWithRect)
     val latestOnPageStateChanged by rememberUpdatedState(onPageStateChanged)
-    val latestBenchmarkPortCallback by rememberUpdatedState(onBenchmarkPort)
-    val latestBenchmarkChapterIndex by rememberUpdatedState(chapterPayload.chapterIndex)
-    var benchmarkPort by remember { mutableStateOf<ReaderBenchmarkPort?>(null) }
     val latestOnProgressRatioChanged by rememberUpdatedState(onProgressRatioChanged)
     val latestOnVisibleSentenceChanged by rememberUpdatedState(onVisibleSentenceChanged)
     val latestOnDocumentPresented by rememberUpdatedState(onDocumentPresented)
@@ -546,6 +771,11 @@ fun PagedReader(
     val latestOnHandoffAnchorCaptured by rememberUpdatedState(onHandoffAnchorCaptured)
     val latestInitialHandoffSentence by rememberUpdatedState(initialHandoffSentence)
     val latestInitialHandoffRatio by rememberUpdatedState(initialHandoffRatio)
+    val latestOnAxisStateChanged by rememberUpdatedState(onAxisStateChanged)
+    val latestOnPullProgress by rememberUpdatedState(onPullProgress)
+    val latestOnTurnTelemetry by rememberUpdatedState(onTurnTelemetry)
+    val latestOnTurnCapturePhaseChanged by rememberUpdatedState(onTurnCapturePhaseChanged)
+    val latestOnChapterSurfaceEvent by rememberUpdatedState(onChapterSurfaceEvent)
     val latestOnUserPageNavigation by rememberUpdatedState(onUserPageNavigation)
     val latestFollowSpeech by rememberUpdatedState(followSpeech)
     val latestJumpToHighlight by rememberUpdatedState(jumpToHighlightedSentence)
@@ -590,10 +820,13 @@ fun PagedReader(
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     isLifecycleResumed = false
+                    turnControllerRef?.interrupt(EffectiveTurnReason.DISPOSED)
                     surfaceRef?.pauseRendering()
                 }
                 Lifecycle.Event.ON_DESTROY -> {
                     isLifecycleResumed = false
+                    turnControllerRef?.recycleAndDispose()
+                    turnControllerRef = null
                     surfaceRef?.dispose()
                     surfaceRef = null
                     webViewRef = null
@@ -666,6 +899,8 @@ fun PagedReader(
                 val preserveAnchor = previousSettings != null && geometryChanged
                 wv.appliedReaderSettings = readerSettings
                 wv.appliedChapterEdges = hasPrevChapter to hasNextChapter
+                wv.hasPrevChapter = hasPrevChapter
+                wv.hasNextChapter = hasNextChapter
                 // Capture before any style mutation; all updates run together before the
                 // final single geometry measurement. Existing chapter boot stays untouched.
                 val capture = if (preserveAnchor) "window.LexiPaged && window.LexiPaged.captureStyleAnchor();" else ""
@@ -698,6 +933,7 @@ fun PagedReader(
                       $theme
                       $custom
                       $aids
+                      window.LexiCompat && window.LexiCompat.apply(window.__lexiCompatConfig);
                       window.LexiPaged && window.LexiPaged.reassertStyles && window.LexiPaged.reassertStyles(false);
                       window.__lexiTapZonesEnabled = false;
                       window.lexiPageAnimate = function(){};
@@ -814,8 +1050,71 @@ fun PagedReader(
         val wv = webViewRef ?: return@LaunchedEffect
         if (isLifecycleResumed && pageLoadedKey == contentKey && !wv.isDestroyedOrDead) {
             lastHandledFlipTs = trigger.second
-            runCatching {
-                wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.flip(${trigger.first});", null)
+            val dir = if (trigger.first >= 0) TurnDirection.NEXT else TurnDirection.PREV
+            val tc = turnControllerRef
+            fun emitProgrammaticFailure(reason: EffectiveTurnReason) {
+                val style = latestSettings.pageTurnStyle
+                val backend = if (style == PageTurnStyle.NONE) TurnBackend.NATIVE_INSTANT else TurnBackend.NATIVE_BITMAP_COMPOSITOR
+                val id = tc?.coordinator?.nextTurnIdentity(
+                    documentToken = wv.chapterLoadToken,
+                    presentedChapterToken = wv.presentedChapterToken,
+                    layoutRevision = 0,
+                    activeViewId = System.identityHashCode(wv)
+                ) ?: TurnIdentity(wv.chapterLoadToken, wv.presentedChapterToken, 0, 0L, System.identityHashCode(wv))
+                latestOnTurnTelemetry(
+                    TurnTelemetryRecord(
+                        selectedStyle = style,
+                        effectiveStyle = null,
+                        outcome = TurnOutcome.ERROR,
+                        reason = reason,
+                        backend = backend,
+                        identity = id,
+                        targetKind = TurnTargetKind.SAME_CHAPTER,
+                        direction = dir,
+                        fromPage = 0,
+                        toPage = 0
+                    )
+                )
+            }
+            if (wv.isLogicalScrollerX) {
+                if (tc != null) {
+                    val id = tc.coordinator.nextTurnIdentity(wv.chapterLoadToken, wv.presentedChapterToken, 0, System.identityHashCode(wv))
+                    val rec = tc.coordinator.recordUnsupported(
+                        identity = id,
+                        selectedStyle = latestSettings.pageTurnStyle,
+                        direction = dir,
+                        targetKind = TurnTargetKind.SAME_CHAPTER,
+                        fromPage = 0,
+                        toPage = 0,
+                        reason = EffectiveTurnReason.LOGICAL_SCROLLER_VERTICAL,
+                        backend = TurnBackend.LOGICAL_SCROLLER_X
+                    )
+                    latestOnTurnTelemetry(rec)
+                }
+                runCatching {
+                    wv.evaluateJavascript("window.LexiPaged && window.LexiPaged.flip(${trigger.first});", null)
+                }
+            } else if (tc == null) {
+                emitProgrammaticFailure(EffectiveTurnReason.CONTROLLER_BUSY)
+            } else if (!isDisplayed(wv)) {
+                emitProgrammaticFailure(EffectiveTurnReason.NOT_DISPLAYED)
+            } else {
+                val bgArgb = effectiveBgColor.toArgb()
+                val dark = androidx.core.graphics.ColorUtils.calculateLuminance(bgArgb) < 0.45
+                tc.startTurn(
+                    webView = wv,
+                    direction = dir,
+                    interactive = false,
+                    style = latestSettings.pageTurnStyle,
+                    speedMs = latestSettings.pageTurnSpeedMs.coerceIn(150, 600),
+                    paperColor = bgArgb,
+                    isDarkPaper = dark,
+                    fingerYRatio = 0.56f,
+                    expectedDocumentToken = wv.chapterLoadToken,
+                    presentedChapterToken = wv.presentedChapterToken,
+                    isStillValid = { isDisplayed(wv) },
+                    onRejected = { reason -> emitProgrammaticFailure(reason) }
+                )
             }
         }
     }
@@ -1003,25 +1302,6 @@ fun PagedReader(
                                             }
                                         }
                                     },
-                                    onBenchmarkTurnResultCallback = { payload ->
-                                        post { if (isDisplayed(this@apply)) benchmarkPort?.onPagedTurnResult(payload) }
-                                    },
-                                    onPageAnimationUnavailableCallback = { style, reason, token ->
-                                        post {
-                                            if (isDisplayed(this@apply) && chapterLoadToken == token) {
-                                                val label = when (style) {
-                                                    "CURL_SHADOW" -> "Paper Curl"
-                                                    "SLIDE" -> "Slide"
-                                                    "COVER" -> "Cover"
-                                                    "SHIFT" -> "Shift"
-                                                    "FADE" -> "Fade"
-                                                    else -> return@post
-                                                }
-                                                Log.d("LexiPageTurn", "selected=$style effective=NONE reason=$reason token=$token")
-                                                if (latestBenchmarkPortCallback == null) Toast.makeText(ctx, "$label unavailable on this page; using Instant.", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    },
                                     onExternalLinkClickedCallback = { url ->
                                         post { if (isDisplayed(this@apply)) latestOnExternalLink(url) }
                                     },
@@ -1039,10 +1319,53 @@ fun PagedReader(
                                     },
                                     onActiveSentenceCenterYCallback = { frac ->
                                         post { if (isDisplayed(this@apply)) latestOnActiveSentenceCenterY(frac) }
+                                    },
+                                    onRendererAxisChangedCallback = { axisRaw, _, token ->
+                                        post {
+                                            if (isRequested(this@apply) && chapterLoadToken == token) {
+                                                val resolved = ReaderAxisState.resolve(
+                                                    preferredMode = latestSettings.readingMode,
+                                                    axis = ReaderDocumentAxis.fromJs(axisRaw)
+                                                )
+                                                isLogicalScrollerX = resolved.isLogicalScrollerX
+                                                logicalAxis = resolved.axis
+                                                if (!resolved.isLogicalScrollerX) logicalScrollState = null
+                                                if (token != presentedChapterToken) {
+                                                    pendingAxisState = resolved
+                                                } else {
+                                                    latestOnAxisStateChanged(resolved)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onLogicalScrollChangedCallback = { state, token ->
+                                        post {
+                                            if (isRequested(this@apply) && chapterLoadToken == token) {
+                                                isLogicalScrollerX = true
+                                                logicalAxis = ReaderDocumentAxis.fromJs(state.axis)
+                                                logicalScrollState = state
+                                                if (token != presentedChapterToken) {
+                                                    pendingLogicalState = state
+                                                }
+                                            }
+                                        }
                                     }
                                 ),
                                 "LexiBridge"
                             )
+                            onPullStateChanged = { dir, prog ->
+                                if (isDisplayed(this@apply)) latestOnPullProgress(dir, prog)
+                            }
+                            onLogicalUserScrollStarted = {
+                                if (isDisplayed(this@apply)) latestOnUserPageNavigation()
+                            }
+                            onPullTriggered = { dir ->
+                                if (isDisplayed(this@apply)) when (dir) {
+                                    ChapterPullDirection.NEXT -> if (latestHasNextChapter) latestOnNextChapter() else latestOnEndOfBook()
+                                    ChapterPullDirection.PREV -> if (latestHasPrevChapter) latestOnPrevChapter()
+                                    ChapterPullDirection.NONE -> Unit
+                                }
+                            }
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
@@ -1179,6 +1502,8 @@ fun PagedReader(
                                     val settingsNow = latestSettings
                                     wv.appliedReaderSettings = settingsNow
                                     wv.appliedChapterEdges = latestHasPrevChapter to latestHasNextChapter
+                                    wv.hasPrevChapter = latestHasPrevChapter
+                                    wv.hasNextChapter = latestHasNextChapter
                                     val marginPx = settingsNow.horizontalMarginDp.coerceIn(8, 48)
                                     val layout = settingsNow.typography.layout
                                     val margins = layout.margins(marginPx,true)
@@ -1217,6 +1542,8 @@ fun PagedReader(
                                     // 2. Inject and initialize the self-contained the paged reader Paged Engine (`paged-engine.js`)
                                     view?.evaluateJavascript(readingAidsScript, null)
                                     view?.evaluateJavascript(typographyAidsScript, null)
+                                    view?.evaluateJavascript(compatibilityScript, null)
+                                    view?.evaluateJavascript("window.LexiCompat && window.LexiCompat.apply(window.__lexiCompatConfig);", null)
                                     view?.evaluateJavascript("window.__lexiCustomTapZones = ${latestTapZone != null};",null)
                                     if (pagedEngineScriptText.isNotBlank()) {
                                         view?.evaluateJavascript(pagedEngineScriptText, null)
@@ -1257,6 +1584,7 @@ fun PagedReader(
                                             window.LexiPaged.setChapters({ hasPrev: $hasPrevJs, hasNext: $hasNextJs });
                                             window.LexiPaged.setNeighbor('prev', $prevQuoted, $prevBaseQuoted);
                                             window.LexiPaged.setNeighbor('next', $nextQuoted, $nextBaseQuoted);
+                                            window.LexiPaged.setNativeCompositorEnabled && window.LexiPaged.setNativeCompositorEnabled(true);
                                             window.LexiPaged.invalidate();
                                           }
                                         })();
@@ -1282,11 +1610,20 @@ fun PagedReader(
                                         wv.presentedChapterToken = token
                                         pageLoadedKey = lastLoadedKey
                                         latestOnDocumentPresented()
-                                        latestBenchmarkPortCallback?.let { callback ->
-                                            val port = ReaderBenchmarkPort(wv, token, { isDisplayed(wv) && wv.chapterLoadToken == token }, true, latestBenchmarkChapterIndex, surface.benchmarkPresentation)
-                                            benchmarkPort = port
-                                            callback(port)
+                                        wv.pendingAxisState?.let { axisState ->
+                                            wv.isLogicalScrollerX = axisState.isLogicalScrollerX
+                                            wv.logicalAxis = axisState.axis
+                                            if (!axisState.isLogicalScrollerX) wv.logicalScrollState = null
+                                            latestOnAxisStateChanged(axisState)
                                         }
+                                        wv.pendingAxisState = null
+                                        wv.pendingLogicalState?.let { state ->
+                                            if (wv.isLogicalScrollerX) {
+                                                wv.logicalAxis = ReaderDocumentAxis.fromJs(state.axis)
+                                                wv.logicalScrollState = state
+                                            }
+                                        }
+                                        wv.pendingLogicalState = null
                                         wv.pendingPageState?.let { state ->
                                             latestOnPageStateChanged(state.page, state.total)
                                             latestOnProgressRatioChanged(state.savedRatio)
@@ -1311,6 +1648,8 @@ fun PagedReader(
                                     if (owner != null) owner.dispose()
                                     else if (dead != null) destroyPagedWebViewSafely(dead)
                                     if (owner !== surfaceRef) return true
+                                    turnControllerRef?.recycleAndDispose()
+                                    turnControllerRef = null
                                     webViewRef = null
                                     lastLoadedKey = ""
                                     pageLoadedKey = ""
@@ -1322,7 +1661,35 @@ fun PagedReader(
                                 }
                             }
                         }
-                        }, destroyContent = ::destroyPagedWebViewSafely).also { surfaceRef = it }
+                        }, destroyContent = ::destroyPagedWebViewSafely).also { surface ->
+                            surfaceRef = surface
+                            val tc = NativePageTurnController(
+                                compositorView = surface.compositorView,
+                                onTurnTelemetry = { rec -> latestOnTurnTelemetry(rec) },
+                                onBoundaryRequested = { dir ->
+                                    when (dir) {
+                                        TurnDirection.PREV -> if (latestHasPrevChapter) latestOnPrevChapter() else false
+                                        TurnDirection.NEXT -> if (latestHasNextChapter) latestOnNextChapter() else {
+                                            latestOnEndOfBook()
+                                            false
+                                        }
+                                    }
+                                },
+                                onEndOfBookReached = { latestOnEndOfBook() },
+                                onCapturePhaseChanged = { active -> latestOnTurnCapturePhaseChanged(active) }
+                            )
+                            turnControllerRef = tc
+                            surface.onChapterPresented = { incoming, token ->
+                                incoming.nativeTurnController = tc
+                                tc.onChapterSurfacePresented(incoming, token)
+                            }
+                            surface.onChapterLoadFailed = { failedToken, reason ->
+                                tc.onChapterSurfaceFailed(reason, failedToken)
+                            }
+                            surface.onSurfaceEvent = { ev ->
+                                latestOnChapterSurfaceEvent?.invoke(ev)
+                            }
+                        }
                     },
                     update = { surface ->
                         if (!surface.isDisposed && zipOpenCompleted && lastLoadedKey != contentKey) {
@@ -1332,6 +1699,7 @@ fun PagedReader(
                             val (wv, token) = surface.beginLoad(effectiveBgColor.toArgb()) {
                                 lastLoadedKey = ""
                             } ?: return@AndroidView
+                            turnControllerRef?.onBoundaryLoadStarted(token)
                             webViewRef = wv
                             wv.setBackgroundColor(effectiveBgColor.toArgb())
                             wv.chapterLoadToken = token
@@ -1346,6 +1714,27 @@ fun PagedReader(
                             )
                         }
                         webViewRef?.takeIf { !it.isDestroyedOrDead }?.let { wv ->
+                            wv.nativeTurnController = turnControllerRef
+                            wv.onNativeHorizontalDragTurn = { dir, fingerY ->
+                                val tc = turnControllerRef
+                                if (tc != null && !wv.isLogicalScrollerX && isDisplayed(wv)) {
+                                    val bgArgb = effectiveBgColor.toArgb()
+                                    val dark = androidx.core.graphics.ColorUtils.calculateLuminance(bgArgb) < 0.45
+                                    tc.startTurn(
+                                        webView = wv,
+                                        direction = dir,
+                                        interactive = true,
+                                        style = latestSettings.pageTurnStyle,
+                                        speedMs = latestSettings.pageTurnSpeedMs.coerceIn(150, 600),
+                                        paperColor = bgArgb,
+                                        isDarkPaper = dark,
+                                        fingerYRatio = fingerY,
+                                        expectedDocumentToken = wv.chapterLoadToken,
+                                        presentedChapterToken = wv.presentedChapterToken,
+                                        isStillValid = { isDisplayed(wv) }
+                                    )
+                                } else false
+                            }
                             wv.gestureControls = gestureControls?.let { controls ->
                                 controls.copy(onPreview={value->if(isDisplayed(wv))controls.onPreview(value)},
                                     onFinished={value->if(isDisplayed(wv))controls.onFinished(value)})
@@ -1354,6 +1743,8 @@ fun PagedReader(
                         }
                     },
                     onRelease = { surface ->
+                        turnControllerRef?.recycleAndDispose()
+                        turnControllerRef = null
                         surface.dispose()
                         if (surfaceRef === surface) {
                             surfaceRef = null
@@ -1373,6 +1764,13 @@ internal fun buildPagedHandoffPositionScript(sentence: Int?, ratio: Float?, foll
     return """
         (function(){
           if (!window.LexiPaged) return;
+          var vc = window.LexiCompat && window.LexiCompat.vertical;
+          if (vc && vc.isActive()) {
+            var vEl = $sentence >= 0 && document.querySelector('.lexi-s[data-idx="' + $sentence + '"]');
+            if (vEl && vc.revealSentence($sentence, 'instant')) return;
+            window.LexiPaged.goToRatio($fallback, false);
+            return;
+          }
           window.LexiPaged.goToRatio($fallback, false);
           var el = $sentence >= 0 && document.querySelector('.lexi-s[data-idx="' + $sentence + '"]');
           if (!el) return;

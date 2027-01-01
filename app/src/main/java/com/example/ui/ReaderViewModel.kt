@@ -323,49 +323,45 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun loadReaderChapter(
         book: BookEntity, index: Int, chapter: EpubChapterSummary,
-        rules: List<com.example.data.db.PronunciationRuleEntity>
+        rules: List<com.example.data.db.PronunciationRuleEntity>,
+        requestId: Long = 0L
     ): EpubParser.WebChapterPayload {
         val key = neighborKey(book, index, chapter, rules)
-        cachedNeighbors.get(key)?.let {
+        val startMs = android.os.SystemClock.uptimeMillis()
+        val cached = cachedNeighbors.get(key)
+        val payload = if (cached != null) {
             android.util.Log.d("LexiReaderRender", "chapter=$index prepared-cache hit")
-            return it
-        }
-        android.util.Log.d("LexiReaderRender", "chapter=$index prepared-cache miss")
-        return EpubParser.loadChapterForWebView(
-            context = app, fileKey = book.fileKey, isDirectPath = book.isDirectPath,
-            chapterIndex = index, chapterHref = chapter.href, chapterTitle = chapter.title,
-            visualRules = rules, bookId = book.id, continuationHrefs = chapter.continuationHrefs, enableParagraphEditing = true
-        )
-    }
-
-    /**
-     * The benchmark owns disposable renderers and its own bounded neighbor cache.
-     * Parse the same book/chapter via the production parser without invoking the
-     * real chapter selection path (which writes history and changes the TTS session).
-     * Do not mutate the shared neighbor cache or cancel ordinary reader preloads.
-     */
-    internal suspend fun loadBenchmarkChapter(
-        bookId: Long, readerSessionId: Long, chapterIndex: Int
-    ): EpubParser.WebChapterPayload? {
-        val original = _uiState.value
-        val book = original.book?.takeIf { it.id == bookId } ?: return null
-        if (original.readerSessionId != readerSessionId) return null
-        val chapter = original.chapters.getOrNull(chapterIndex) ?: return null
-        val payload = withContext(Dispatchers.IO) {
-            val rules = app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
+            cached
+        } else {
+            android.util.Log.d("LexiReaderRender", "chapter=$index prepared-cache miss")
             EpubParser.loadChapterForWebView(
                 context = app, fileKey = book.fileKey, isDirectPath = book.isDirectPath,
-                chapterIndex = chapterIndex, chapterHref = chapter.href, chapterTitle = chapter.title,
-                visualRules = rules, bookId = book.id, continuationHrefs = chapter.continuationHrefs,
-                enableParagraphEditing = true
+                chapterIndex = index, chapterHref = chapter.href, chapterTitle = chapter.title,
+                visualRules = rules, bookId = book.id, continuationHrefs = chapter.continuationHrefs, enableParagraphEditing = true
             )
         }
-        val now = _uiState.value
-        if (now.book?.id != bookId || now.readerSessionId != readerSessionId ||
-            now.currentChapterIndex != original.currentChapterIndex || payload.chapterIndex != chapterIndex ||
-            payload.htmlWithSentenceSpans == "<html><body><p>Unable to render chapter.</p></body></html>")
-            return null
+        if (requestId > 0L) {
+            val elapsedMs = (android.os.SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
+            val (imgCount, isRtl, vertPair) = com.example.ui.components.inspectChapterHtmlStructure(payload.htmlWithSentenceSpans)
+            _lastChapterLoadMeta.value = com.example.ui.components.ChapterLoadMeta(
+                requestId = requestId,
+                chapterIndex = index,
+                cacheHit = cached != null,
+                loadDurationMs = elapsedMs,
+                imageCount = imgCount,
+                isRtlDeclared = isRtl,
+                isVerticalRlDeclared = vertPair.first,
+                isVerticalLrDeclared = vertPair.second
+            )
+        }
         return payload
+    }
+
+    private val _lastChapterLoadMeta = MutableStateFlow<com.example.ui.components.ChapterLoadMeta?>(null)
+    internal val lastChapterLoadMeta: StateFlow<com.example.ui.components.ChapterLoadMeta?> = _lastChapterLoadMeta
+
+    internal fun clearNeighborCacheForBenchmark() {
+        clearNeighborWindow()
     }
 
     private val _prevChapterNeighbor = MutableStateFlow<EpubParser.WebChapterPayload?>(null)
@@ -754,7 +750,8 @@ initialAnchor: String? = null,
 restoredScrollOffset: Int = 0,
 restoredPagedRatio: Float = 0f,
 preserveFootnoteOrigin: Boolean = false,
-allowTtsChapterRestart: Boolean = true
+allowTtsChapterRestart: Boolean = true,
+suppressHistoryWrite: Boolean = false
 ) {
 val current = _uiState.value
 val book = current.book ?: return
@@ -767,7 +764,7 @@ if (!preserveFootnoteOrigin) {
 }
 val ttsState = TtsStateHolder.state.value
 val wasPlayingThisBook = ttsState.isPlaying && ttsState.sourceType == TtsSourceType.BOOK && ttsState.bookId == book.id
-val autoSpeakSentence = if (allowTtsChapterRestart) {
+val autoSpeakSentence = if (allowTtsChapterRestart && !suppressHistoryWrite) {
     startPlayingFromSentence ?: if (wasPlayingThisBook) 0 else null
 } else null
 val requestId = ++chapterRequestId
@@ -775,7 +772,7 @@ viewModelScope.launch {
 val summary = current.chapters[chapterIndex]
 val payload = withContext(Dispatchers.IO) {
 val visualRules = app.pronunciationRepository.getEnabledRulesForReaderDisplay(book.id)
-loadReaderChapter(book, chapterIndex, summary, visualRules)
+loadReaderChapter(book, chapterIndex, summary, visualRules, requestId = requestId)
 }
 if (requestId != chapterRequestId || _uiState.value.book?.id != book.id) return@launch
 scrollSaveJob?.cancel()
@@ -783,7 +780,7 @@ lastScrollWriteJob?.join()
 pagedRatioJob?.cancel()
 pagedRatioJob?.join()
 if (requestId != chapterRequestId || _uiState.value.book?.id != book.id) return@launch
-if (allowTtsChapterRestart || !wasPlayingThisBook) {
+if (!suppressHistoryWrite && (allowTtsChapterRestart || !wasPlayingThisBook)) {
     libraryRepo.updateReadingProgress(
         bookId = book.id,
         chapterIndex = chapterIndex,
@@ -809,7 +806,7 @@ navigationSeq = _uiState.value.navigationSeq + 1L
 ).let { st ->
 if (restoredPagedRatio > 0f) st.copy(initialPagedRatio = restoredPagedRatio.coerceIn(0f, 1f)) else st
 }
-if (allowTtsChapterRestart || !wasPlayingThisBook) {
+if (!suppressHistoryWrite && (allowTtsChapterRestart || !wasPlayingThisBook)) {
     pushSessionToTts(book, current.chapters, chapterIndex, payload)
 }
 preloadNeighborChapters(book, current.chapters, chapterIndex)

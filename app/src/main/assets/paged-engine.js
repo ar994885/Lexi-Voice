@@ -97,8 +97,13 @@
    * Commit or spring back, from drag distance + horizontal release velocity
    * (px/ms, negative = leftward).
    */
-  function shouldCommitPageTurn(progress, velocityPxPerMs, direction) {
-    var directionalVelocity = direction === 'next' ? -velocityPxPerMs : velocityPxPerMs;
+  function shouldCommitPageTurn(progress, velocityPxPerMs, direction, isRtl) {
+    if (global.LexiAxis && typeof global.LexiAxis.shouldCommitDirectionalTurn === 'function') {
+      return global.LexiAxis.shouldCommitDirectionalTurn(progress, velocityPxPerMs, direction, !!isRtl);
+    }
+    var directionalVelocity = isRtl
+      ? (direction === 'next' ? velocityPxPerMs : -velocityPxPerMs)
+      : (direction === 'next' ? -velocityPxPerMs : velocityPxPerMs);
     if (directionalVelocity >= 0.35) return true;
     if (directionalVelocity <= -0.35) return false;
     return progress >= 0.3;
@@ -161,12 +166,13 @@
     liveFrame: null,
     compatibility: {cloneSafe: false, reasons: [], corrections: 0, unresolved: false, bands: []},
     compatibilityEdits: [],
+    compatibilityAttrs: [],
+    compatibilityTableCount: 0,
     compatibilityMedia: [],
-    stillImageCandidate: false,
-    imageStageParityRevision: -1,
-    lastTurnRenderer: null,
-    benchmarkTurn: null,
-    unavailableNoticeStyles: Object.create(null),
+    axis: {axis: 'horizontal-ltr', writingMode: 'horizontal-tb', direction: 'ltr', isRtl: false, isVertical: false},
+    effectiveRenderer: 'HORIZONTAL_PAGED',
+    nativeCompositor: false,
+    strip: null,
     pendingNeighbors: {},
     sourceFrame: null,
     layoutRevision: 0,
@@ -261,9 +267,143 @@
     return s === 1 ? visualW : fmtPx(visualW / s);
   }
 
+  function detectCurrentAxis() {
+    if (global.LexiAxis && typeof global.LexiAxis.detectDocumentAxis === 'function') {
+      S.axis = global.LexiAxis.detectDocumentAxis(document);
+    } else if (document.body && global.getComputedStyle) {
+      var bodyCss = global.getComputedStyle(document.body);
+      var wm = String(bodyCss.writingMode || 'horizontal-tb').toLowerCase();
+      var dr = String(bodyCss.direction || 'ltr').toLowerCase();
+      S.axis = {
+        axis: wm !== 'horizontal-tb' ? wm : (dr === 'rtl' ? 'horizontal-rtl' : 'horizontal-ltr'),
+        writingMode: wm,
+        direction: dr === 'rtl' ? 'rtl' : 'ltr',
+        isRtl: dr === 'rtl',
+        isVertical: wm !== 'horizontal-tb'
+      };
+    }
+    return S.axis;
+  }
+
+  function verticalController() {
+    return (global.LexiCompat && global.LexiCompat.vertical) || global.LexiVerticalScroller || null;
+  }
+
+  function isVerticalScrollerActive() {
+    return S.effectiveRenderer === 'LOGICAL_SCROLLER_X' && !!(S.axis && S.axis.isVertical);
+  }
+
+  function isRtlRoot() {
+    return !!(S.axis && S.axis.isRtl && !S.axis.isVertical);
+  }
+
+  function activeStrip(visualW) {
+    var W = Math.max(1, visualW || S.pageW || viewportW());
+    var s = condenseScale();
+    if (S.strip && S.strip.pageW === W && Math.abs(S.strip.condenseScale - s) < 1e-4) {
+      return S.strip;
+    }
+    var stride = W / s;
+    var isRtl = isRtlRoot();
+    return {
+      isRtl: isRtl,
+      pageW: W,
+      condenseScale: s,
+      contentStride: stride,
+      contentSpan: stride,
+      screenSpan: W,
+      total: Math.max(1, S.total || 1),
+      originX: 0,
+      stepSign: isRtl ? -1 : 1,
+      negativeOverflow: false
+    };
+  }
+
+  function computeStrip(bodySw, visualW, boxLeft, contentMinLeft) {
+    var W = Math.max(1, visualW || S.pageW || viewportW());
+    var s = condenseScale();
+    var isRtl = isRtlRoot();
+    if (global.LexiAxis && typeof global.LexiAxis.computeHorizontalStripMetrics === 'function') {
+      return global.LexiAxis.computeHorizontalStripMetrics({
+        pageW: W,
+        condenseScale: s,
+        bodyScrollWidth: bodySw,
+        boxLeft: boxLeft,
+        contentMinLeft: contentMinLeft,
+        isRtl: isRtl
+      });
+    }
+    var stride = W / s;
+    var contentSpan = Math.max(bodySw || 0, stride);
+    var screenSpan = contentSpan * s;
+    var total = Math.max(1, Math.ceil((screenSpan - 2) / W));
+    var negativeOverflow = isRtl && isFinite(contentMinLeft) && contentMinLeft < boxLeft - 2;
+    var originX = !isRtl
+      ? boxLeft
+      : (negativeOverflow ? boxLeft : boxLeft + contentSpan - stride);
+    return {
+      isRtl: isRtl,
+      pageW: W,
+      condenseScale: s,
+      contentStride: stride,
+      contentSpan: contentSpan,
+      screenSpan: screenSpan,
+      total: total,
+      originX: originX,
+      stepSign: isRtl ? -1 : 1,
+      negativeOverflow: negativeOverflow
+    };
+  }
+
+  function currentTranslateX(strip, logicalPage) {
+    var st = strip || activeStrip(S.pageW);
+    if (global.LexiAxis && typeof global.LexiAxis.pageTranslateX === 'function') {
+      return global.LexiAxis.pageTranslateX(st, logicalPage);
+    }
+    var contentOrigin = st.originX + st.stepSign * logicalPage * st.contentStride;
+    return Math.round(contentOrigin * st.condenseScale);
+  }
+
+  function logicalPageFromScreenRect(rect, transformT, transformS, strip) {
+    if (!rect || !strip) return 0;
+    var s = (isFinite(transformS) && transformS > 0) ? transformS : strip.condenseScale;
+    if (global.LexiAxis && typeof global.LexiAxis.logicalPageForRect === 'function' && Math.abs(s - strip.condenseScale) < 1e-6) {
+      return global.LexiAxis.logicalPageForRect(rect, transformT, strip);
+    }
+    var stride = Math.max(1e-6, strip.contentStride);
+    var tol = 4 / s;
+    var raw;
+    if (!strip.isRtl) {
+      var contentLeft = (rect.left + transformT) / s;
+      raw = Math.floor((contentLeft - strip.originX + tol) / stride);
+    } else {
+      var contentRight = (rect.right + transformT) / s;
+      raw = Math.floor(((strip.originX + stride) - contentRight + tol) / stride);
+    }
+    return clamp(raw, 0, Math.max(0, strip.total - 1));
+  }
+
+  function logicalBandFromScreenRect(rect, transformT, strip) {
+    if (!rect || !strip) return null;
+    if (global.LexiAxis && typeof global.LexiAxis.logicalBandForRect === 'function') {
+      return global.LexiAxis.logicalBandForRect(rect, transformT, strip);
+    }
+    var s = strip.condenseScale;
+    var contentLeft = (rect.left + transformT) / s;
+    var contentRight = (rect.right + transformT) / s;
+    if (!strip.isRtl) {
+      return { left: (contentLeft - strip.originX) * s, right: (contentRight - strip.originX) * s };
+    }
+    var logicalStart = strip.originX + strip.contentStride;
+    return { left: (logicalStart - contentRight) * s, right: (logicalStart - contentLeft) * s };
+  }
+
   function restingTransform(pageIdx, visualW) {
     var s = condenseScale();
-    var x = -Math.round(pageIdx * visualW);
+    var st = activeStrip(visualW);
+    var x = !st.isRtl && st.originX === 0
+      ? -Math.round(pageIdx * visualW)
+      : -currentTranslateX(st, pageIdx);
     return s === 1
       ? 'translate3d(' + x + 'px, 0, 0)'
       : 'translate3d(' + x + 'px, 0, 0) scaleX(' + s + ')';
@@ -475,15 +615,51 @@
   // Undo only the exact property we own; leave text, publisher markup, IDs,
   // links and all unrelated inline declarations untouched. A later layout
   // (including a wider viewport) re-evaluates, and Flow sees original styles.
+  function applyCompatibilityStyle(bucket, node, prop, value, priority) {
+    if (!node || !node.style || typeof node.style.setProperty !== 'function') return;
+    var pr = priority || '';
+    bucket.push({
+      node: node,
+      prop: prop,
+      value: node.style.getPropertyValue(prop),
+      priority: node.style.getPropertyPriority(prop),
+      appliedValue: value,
+      appliedPriority: pr
+    });
+    node.style.setProperty(prop, value, pr);
+  }
+
+  function restoreStyleBucket(bucket) {
+    for (var i = bucket.length - 1; i >= 0; i--) {
+      var e = bucket[i];
+      if (!e || !e.node || !e.node.style) continue;
+      var prop = e.prop || 'min-width';
+      var expectedVal = e.appliedValue != null ? e.appliedValue : '0px';
+      var expectedPr = e.appliedPriority != null ? e.appliedPriority : 'important';
+      if (e.node.style.getPropertyValue(prop) !== expectedVal ||
+          e.node.style.getPropertyPriority(prop) !== expectedPr) continue;
+      if (e.value) e.node.style.setProperty(prop, e.value, e.priority || '');
+      else e.node.style.removeProperty(prop);
+    }
+  }
+
   function restoreCompatibilityEdits() {
     var edits = S.compatibilityEdits;
     S.compatibilityEdits = [];
-    edits.forEach(function(e) {
-      if (e.node.style.getPropertyValue('min-width') !== '0px' ||
-          e.node.style.getPropertyPriority('min-width') !== 'important') return;
-      if (e.value) e.node.style.setProperty('min-width', e.value, e.priority);
-      else e.node.style.removeProperty('min-width');
-    });
+    restoreStyleBucket(edits);
+    var attrs = S.compatibilityAttrs;
+    S.compatibilityAttrs = [];
+    for (var i = attrs.length - 1; i >= 0; i--) {
+      var a = attrs[i];
+      if (a && a.node && a.node.getAttribute && a.node.getAttribute(a.name) === a.value) {
+        a.node.removeAttribute(a.name);
+      }
+    }
+    if (global.LexiCompat && typeof global.LexiCompat.restorePagedFragmentation === 'function') {
+      global.LexiCompat.restorePagedFragmentation();
+    }
+    S.fragmentedCount = 0;
+    S.compatibilityTableCount = 0;
   }
 
   function wideFragment(node, width) {
@@ -515,8 +691,10 @@
       var minWidth = parseFloat(css.minWidth);
       if (!isFinite(minWidth) || minWidth <= geometry.layoutColumnWidth + 4 / geometry.condenseScale) continue;
       if (!wideFragment(node, geometry.columnWidth)) continue;
-      var edit = {node: node, value: node.style.getPropertyValue('min-width'),
-        priority: node.style.getPropertyPriority('min-width')};
+      var edit = {node: node, prop: 'min-width',
+        value: node.style.getPropertyValue('min-width'),
+        priority: node.style.getPropertyPriority('min-width'),
+        appliedValue: '0px', appliedPriority: 'important'};
       node.style.setProperty('min-width', '0px', 'important');
       if (wideFragment(node, geometry.columnWidth) ||
           (node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 4)) {
@@ -531,31 +709,169 @@
     return unresolved;
   }
 
-  // The conservative DOM path may use ordinary, already decoded local
-  // JPEG/PNG illustrations. This is an eligibility hint, NOT permission to
-  // show a mismatching clone. Responsive, lazy, remote, known animated and
-  // stateful media stay on the non-cloned path. PNG animation (APNG with a
-  // .png extension) cannot be inferred from the DOM; native raster capture
-  // is still needed for strict support of all publisher media.
-  function stillImageEligible(img) {
-    if (!img || img.tagName !== 'IMG' || !img.complete ||
-        !(img.naturalWidth > 0 && img.naturalHeight > 0) ||
-        !img.getAttribute || (img.closest && img.closest('picture'))) return false;
-    if (img.getAttribute('srcset') || img.getAttribute('sizes') ||
-        String(img.getAttribute('loading') || '').toLowerCase() === 'lazy') return false;
-    var src = String(img.getAttribute('src') || '');
-    if (!/\.(?:png|jpe?g)(?:[?#].*)?$/i.test(src)) return false;
-    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
-      try {
-        if (new global.URL(src, document.baseURI).origin !== global.location.origin) return false;
-      } catch (_) { return false; }
-    }
+  var COMPAT_TABLE_LIMIT = 60;
+  var COMPAT_CELL_LIMIT = 360;
+  var MIN_READABLE_TABLE_CELL_PX = 36;
+  var TABLE_HSCROLL_ATTR = 'data-lexi-hscroll';
+
+  function parsePxValue(v) {
+    var n = parseFloat(v);
+    return isFinite(n) && n > 0 ? n : 0;
+  }
+
+  function horizPadBorderPx(el) {
+    if (!el || !global.getComputedStyle) return 0;
     try {
-      if (typeof img.getAnimations === 'function' && img.getAnimations().length) return false;
-      var css = global.getComputedStyle(img);
-      if (css && css.animationName && css.animationName !== 'none') return false;
-    } catch (_) { return false; }
+      var cs = global.getComputedStyle(el);
+      if (!cs) return 0;
+      return parsePxValue(cs.paddingLeft) + parsePxValue(cs.paddingRight) +
+        parsePxValue(cs.borderLeftWidth) + parsePxValue(cs.borderRightWidth);
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function availableTableScreenWidth(table, geometry, scale) {
+    var colW = geometry && geometry.columnWidth > 0 ? geometry.columnWidth : 0;
+    var best = colW;
+    var p = table && table.parentElement;
+    if (p && p.getBoundingClientRect) {
+      try {
+        var pr = p.getBoundingClientRect();
+        if (pr && pr.width > 0) {
+          var inner = pr.width - horizPadBorderPx(p) * scale;
+          if (inner > 0) best = best > 0 ? Math.min(best, inner) : inner;
+        }
+      } catch (e) {}
+    }
+    return best;
+  }
+
+  function ownTableElements(table, selector, limit) {
+    var all = table.querySelectorAll ? table.querySelectorAll(selector) : [];
+    var out = [];
+    var max = Math.min(all.length, limit);
+    for (var i = 0; i < max; i++) {
+      var el = all[i];
+      if (el.closest) {
+        var owner = el.closest('table');
+        if (owner && owner !== table) continue;
+      }
+      out.push(el);
+    }
+    return out;
+  }
+
+  function tableBoxOverflows(table, availScreenW, scale, checkScrollWidth) {
+    if (!(availScreenW > 0)) return false;
+    var r = null;
+    try {
+      r = table.getBoundingClientRect ? table.getBoundingClientRect() : null;
+    } catch (e) {}
+    if (r && r.width > availScreenW + 2) return true;
+    if (checkScrollWidth) {
+      var sw = table.scrollWidth || 0;
+      if (sw > 0 && sw * scale > availScreenW + 2) return true;
+      if (r && r.width > 0 && r.left !== undefined && r.right !== undefined) {
+        var maxRight = r.left + availScreenW + 2;
+        var minLeft = r.left - 2;
+        var descendants = ownTableElements(table, 'th,td,img,svg,video', COMPAT_CELL_LIMIT);
+        for (var i = 0; i < descendants.length; i++) {
+          var d = descendants[i];
+          var dr = null;
+          try { dr = d.getBoundingClientRect ? d.getBoundingClientRect() : null; } catch (e) {}
+          if (dr && dr.right > dr.left && dr.bottom > dr.top) {
+            if (dr.right > maxRight || dr.left < minLeft) return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  function tableCellsStayReadablePaged(table, scale) {
+    var cells = ownTableElements(table, 'th, td', COMPAT_CELL_LIMIT);
+    for (var i = 0; i < cells.length; i++) {
+      var cell = cells[i];
+      var txt = String(cell.textContent || '').trim();
+      if (txt.length < 4) continue;
+      var r = null;
+      try { r = cell.getBoundingClientRect ? cell.getBoundingClientRect() : null; } catch (e) {}
+      if (!r || !(r.height > 0 && r.width > 0)) continue;
+      if (r.width < MIN_READABLE_TABLE_CELL_PX) return false;
+      var pb = horizPadBorderPx(cell) * scale;
+      if (pb > 0 && r.width - pb < 20) return false;
+    }
     return true;
+  }
+
+  function hasAncestorIn(node, list) {
+    if (!list.length) return false;
+    var p = node && node.parentElement;
+    while (p) {
+      if (list.indexOf(p) !== -1) return true;
+      p = p.parentElement;
+    }
+    return false;
+  }
+
+  // Keep authored table-layout intact (auto or fixed) so tables that fit
+  // naturally — such as auto-layout cards with a narrow percentage image cell
+  // holding a fixed-em illustration — receive zero overrides. Only genuinely
+  // overflowing tables get a reversible wrap-first trial, falling back to
+  // reversible local horizontal scrolling when wrapping crushes cells.
+  function repairMeasuredOverflowTables(root, geometry) {
+    var res = { wrapped: 0, scrolled: 0, unresolved: false };
+    if (!root || !root.querySelectorAll) return res;
+    var tables = root.querySelectorAll('table');
+    if (!tables || !tables.length) return res;
+    var scale = (geometry && geometry.condenseScale > 0) ? geometry.condenseScale : 1;
+    var limit = Math.min(tables.length, COMPAT_TABLE_LIMIT);
+    var repaired = [];
+    for (var i = 0; i < limit; i++) {
+      var table = tables[i];
+      if (!table || hasAncestorIn(table, repaired)) continue;
+      if (table.hasAttribute && table.hasAttribute(TABLE_HSCROLL_ATTR)) continue;
+      var availW = availableTableScreenWidth(table, geometry, scale);
+      if (!tableBoxOverflows(table, availW, scale, true)) continue;
+
+      // Step 1: reversible safe wrapping without altering table-layout or image sizes.
+      var wrapEdits = [];
+      applyCompatibilityStyle(wrapEdits, table, 'max-width', '100%', 'important');
+      applyCompatibilityStyle(wrapEdits, table, 'width', '100%', 'important');
+      var cells = ownTableElements(table, 'th, td', COMPAT_CELL_LIMIT);
+      for (var c = 0; c < cells.length; c++) {
+        applyCompatibilityStyle(wrapEdits, cells[c], 'overflow-wrap', 'anywhere', 'important');
+        applyCompatibilityStyle(wrapEdits, cells[c], 'word-break', 'break-word', 'important');
+      }
+      if (!tableBoxOverflows(table, availW, scale, true) && tableCellsStayReadablePaged(table, scale)) {
+        for (var w = 0; w < wrapEdits.length; w++) S.compatibilityEdits.push(wrapEdits[w]);
+        repaired.push(table);
+        res.wrapped++;
+        continue;
+      }
+
+      // Step 2: revert ineffective or squeezing wrap edits and apply local horizontal scroll.
+      restoreStyleBucket(wrapEdits);
+      var scrollEdits = [];
+      applyCompatibilityStyle(scrollEdits, table, 'display', 'block', 'important');
+      applyCompatibilityStyle(scrollEdits, table, 'overflow-x', 'auto', 'important');
+      applyCompatibilityStyle(scrollEdits, table, 'overflow-y', 'hidden', 'important');
+      applyCompatibilityStyle(scrollEdits, table, 'max-width', '100%', 'important');
+      applyCompatibilityStyle(scrollEdits, table, '-webkit-overflow-scrolling', 'touch', 'important');
+      applyCompatibilityStyle(scrollEdits, table, 'touch-action', 'pan-x pan-y', 'important');
+      if (table.setAttribute && (!table.hasAttribute || !table.hasAttribute(TABLE_HSCROLL_ATTR))) {
+        table.setAttribute(TABLE_HSCROLL_ATTR, '1');
+        S.compatibilityAttrs.push({ node: table, name: TABLE_HSCROLL_ATTR, value: '1' });
+      }
+      for (var s = 0; s < scrollEdits.length; s++) S.compatibilityEdits.push(scrollEdits[s]);
+      repaired.push(table);
+      res.scrolled++;
+      if (tableBoxOverflows(table, availW, scale, false)) {
+        res.unresolved = true;
+      }
+    }
+    return res;
   }
 
   function assessCompatibility(geometry) {
@@ -565,16 +881,51 @@
     var rules = assessPublisherRules();
     if (rules.live) reasons.push('publisher-rules');
     // Non-horizontal/RTL body geometry cannot be assumed to follow our
-    // LTR column strip. Mark it unsupported for clone preview; do not
-    // silently change the native reader mode.
-    var bodyCss = global.getComputedStyle(body);
-    var unsupportedAxis = (bodyCss.writingMode && bodyCss.writingMode !== 'horizontal-tb') ||
-      bodyCss.direction === 'rtl';
+    // LTR clone strip. Keep cloneSafe=false so turns use the real live strip.
+    if (global.LexiAxis && typeof global.LexiAxis.detectDocumentAxis === 'function') {
+      S.axis = global.LexiAxis.detectDocumentAxis(document);
+    } else {
+      var bodyCss = global.getComputedStyle(body);
+      var wm = (bodyCss.writingMode || 'horizontal-tb').toLowerCase();
+      var dr = (bodyCss.direction || 'ltr').toLowerCase();
+      S.axis = {
+        axis: wm !== 'horizontal-tb' ? wm : (dr === 'rtl' ? 'horizontal-rtl' : 'horizontal-ltr'),
+        writingMode: wm,
+        direction: dr === 'rtl' ? 'rtl' : 'ltr',
+        isRtl: dr === 'rtl',
+        isVertical: wm !== 'horizontal-tb'
+      };
+    }
+    var unsupportedAxis = S.axis.isVertical || S.axis.isRtl;
     if (unsupportedAxis) reasons.push('writing-axis');
 
     var unresolved = !unsupportedAxis && repairMeasuredMinWidths(body, geometry);
-    if (S.compatibilityEdits.length) reasons.push('measured-width');
+    var minWidthCount = S.compatibilityEdits.length;
+    if (minWidthCount) reasons.push('measured-width');
+
+    var tableRepair = !unsupportedAxis
+      ? repairMeasuredOverflowTables(body, geometry)
+      : { wrapped: 0, scrolled: 0, unresolved: false };
+    S.compatibilityTableCount = tableRepair.wrapped + tableRepair.scrolled;
+    if (S.compatibilityTableCount > 0) reasons.push('measured-table');
+    if (tableRepair.unresolved) unresolved = true;
     if (unresolved) reasons.push('unresolved-width');
+
+    var fragCount = 0;
+    if (!unsupportedAxis && global.LexiCompat && typeof global.LexiCompat.repairPagedFragmentation === 'function') {
+      var availH = (body.clientHeight && body.clientHeight > 0)
+        ? body.clientHeight
+        : Math.max(1, viewportH() - geometry.top - geometry.bottom);
+      var fragResult = global.LexiCompat.repairPagedFragmentation(body, {
+        availH: availH,
+        pageW: S.pageW || geometry.pageWidth,
+        colStep: geometry.pageWidth / Math.max(1, geometry.columns),
+        currentPage: S.index || 0
+      });
+      fragCount = fragResult && fragResult.fragmented ? fragResult.fragmented : 0;
+      if (fragCount > 0) reasons.push('fragmentable-block');
+    }
+    S.fragmentedCount = fragCount;
 
     // Preserve the live surface for moving, stateful, internally painted,
     // intrinsic-size, or interactive objects. No copies of SVG fragment IDs.
@@ -587,36 +938,31 @@
     var dynamic = body.querySelectorAll('marquee,canvas,video,audio,iframe,object,embed,svg,math,picture,img,input,select,textarea,details,[contenteditable]');
     if (dynamic.length > COMPAT_NODE_LIMIT) reasons.push('complex-content');
     S.compatibilityMedia = dynamic.length <= COMPAT_NODE_LIMIT ? Array.prototype.slice.call(dynamic) : [];
-    // Never relax the chapter-wide publisher/axis/stateful veto.
-    S.stillImageCandidate = reasons.length === 0 && S.compatibilityMedia.length > 0 &&
-      S.compatibilityMedia.every(stillImageEligible);
     S.compatibility = {cloneSafe: reasons.length === 0, reasons: reasons,
-      corrections: S.compatibilityEdits.length, unresolved: unresolved || !!unsupportedAxis,
+      corrections: minWidthCount + S.compatibilityTableCount + fragCount,
+      tablesWrapped: tableRepair.wrapped, tablesScrolled: tableRepair.scrolled,
+      unresolved: unresolved || !!unsupportedAxis,
       neighborSafe: !rules.neighbor, bands: []};
     S.layoutRevision++;
   }
 
   function updateCompatibilityBands() {
-    var body = document.body;
-    var bodyLeft = body && body.getBoundingClientRect().left;
-    if (!isFinite(bodyLeft)) bodyLeft = -S.index * S.pageW;
+    var strip = activeStrip(S.pageW);
+    var tX = currentTranslateX(strip, S.index);
     S.compatibility.bands = S.compatibilityMedia.map(function(el) {
       var r = el.getBoundingClientRect();
-      return r.right > r.left && r.bottom > r.top ? {left:r.left - bodyLeft, right:r.right - bodyLeft} : null;
+      if (!(r.right > r.left && r.bottom > r.top)) return null;
+      return logicalBandFromScreenRect(r, tX, strip);
     }).filter(function(r) { return r !== null; });
-  }
-
-  function intersectsMedia(target) {
-    var a = Math.min(S.index, target.targetPageIndex) * S.pageW;
-    var b = (Math.max(S.index, target.targetPageIndex) + 1) * S.pageW;
-    return S.compatibility.bands.some(function(r) { return r.left < b && r.right > a; });
   }
 
   function liveStripNeeded(target) {
     if (target.targetKind !== 'same-chapter') return false;
     var c = S.compatibility;
     if (!c.cloneSafe) return true;
-    return intersectsMedia(target) && !S.stillImageCandidate;
+    var a = Math.min(S.index, target.targetPageIndex) * S.pageW;
+    var b = (Math.max(S.index, target.targetPageIndex) + 1) * S.pageW;
+    return c.bands.some(function(r) { return r.left < b && r.right > a; });
   }
 
   function realBoundaryNeeded(target) {
@@ -648,11 +994,45 @@
   function applyModeStyles() {
     var parent = document.head || document.documentElement;
     var el = document.getElementById(STYLE_ID);
+    var g = layoutGeometry(viewportW(), (document.documentElement && document.documentElement.clientHeight) || global.innerHeight || 1, CFG);
+    detectCurrentAxis();
+    if (S.enabled && S.axis && S.axis.isVertical) {
+      S.effectiveRenderer = 'LOGICAL_SCROLLER_X';
+      if (S.raf) {
+        global.cancelAnimationFrame(S.raf);
+        S.raf = null;
+      }
+      S.turn = null;
+      S.holdingChapter = false;
+      S.stageStale = true;
+      destroyStage();
+      restoreCompatibilityEdits();
+      restoreColumnFrame();
+      if (el && el.textContent !== '') el.textContent = '';
+      if (document.body) {
+        document.body.style.removeProperty('transform');
+      }
+      var vc = verticalController();
+      if (vc && typeof vc.activate === 'function') {
+        vc.activate(S.axis, {
+          isPaged: true,
+          marginTopPx: g.top,
+          marginBottomPx: g.bottom,
+          marginLeftPx: g.left,
+          marginRightPx: g.right
+        });
+      }
+      return;
+    }
+    var prevVc = verticalController();
+    if (prevVc && typeof prevVc.isActive === 'function' && prevVc.isActive()) {
+      prevVc.deactivate();
+    }
+    S.effectiveRenderer = 'HORIZONTAL_PAGED';
     if (!el) {
       el = document.createElement('style');
       el.id = STYLE_ID;
     }
-    var g = layoutGeometry(viewportW(), (document.documentElement && document.documentElement.clientHeight) || global.innerHeight || 1, CFG);
     global.__lexiPagedMarginLeftPx = g.left;
     global.__lexiPagedMarginRightPx = g.right;
     var isScaled = Math.abs(g.condenseScale - 1) > 1e-4;
@@ -710,10 +1090,14 @@
         // almost as wide as the number. Preserve its box model and keep the
         // complete number together; other prose/links still wrap safely.
         'html body a[data-lexi-number-link]{white-space:nowrap!important;overflow-wrap:normal!important;word-break:normal!important;}' +
-        // Publisher table layout owns the intrinsic allocation of image cells.
-        // A forced fixed layout can paint illustrations into the next column.
+        'html body table th,.lexi-clone table th{overflow-wrap:break-word!important;word-break:normal!important;}' +
         'html body pre{white-space:pre-wrap!important;}' +
         'figure,img,svg,table,pre,h1,h2,h3,h4,h5,h6{break-inside:avoid-column;-webkit-column-break-inside:avoid;}' +
+        'html body [data-lexi-fragmentable="1"],.lexi-clone [data-lexi-fragmentable="1"]{break-inside:auto!important;-webkit-column-break-inside:auto!important;page-break-inside:auto!important;}' +
+        'html body table[data-lexi-fragmentable="1"] thead,.lexi-clone table[data-lexi-fragmentable="1"] thead{display:table-header-group;}' +
+        'html body table[data-lexi-fragmentable="1"] caption,.lexi-clone table[data-lexi-fragmentable="1"] caption{break-after:avoid-column;-webkit-column-break-after:avoid;}' +
+        'html body table[data-lexi-fragmentable="1"] tr:not([data-lexi-oversized-row="1"]),.lexi-clone table[data-lexi-fragmentable="1"] tr:not([data-lexi-oversized-row="1"]){break-inside:avoid-column;-webkit-column-break-inside:avoid;}' +
+        'html body table[data-lexi-fragmentable="1"] tr[data-lexi-oversized-row="1"],.lexi-clone table[data-lexi-fragmentable="1"] tr[data-lexi-oversized-row="1"]{break-inside:auto!important;-webkit-column-break-inside:auto!important;}' +
         'p,li,blockquote{orphans:2;widows:2;}' +
         'img,svg,video,figure{max-width:100%!important;max-height:calc(100vh - ' + (vertical + 28) + 'px)!important;' +
         'height:auto!important;object-fit:contain!important;}' +
@@ -769,19 +1153,29 @@
     body.style.setProperty('transform', 'none', 'important');
     var s = condenseScale();
     var bodySw = body.scrollWidth || 0;
-    var sw = s === 1
-      ? Math.max(
-          bodySw,
-          de ? de.clientWidth : 0,
-          W
-        )
-      : Math.max(bodySw, W / s) * s;
+    // html>body is locked at position:absolute; left:0; top:0; inside html { margin:0; padding:0 }.
+    // Using 0 for boxLeft avoids reading a stale pre-layout transform offset as the strip origin.
+    var boxLeft = 0;
+    var contentMinLeft = null;
+    if (isRtlRoot() && body.firstElementChild && body.lastElementChild && body.getBoundingClientRect) {
+      try {
+        var rFirst = body.firstElementChild.getBoundingClientRect();
+        var rLast = body.lastElementChild.getBoundingClientRect();
+        if (rFirst && rLast && isFinite(rFirst.left) && isFinite(rLast.left)) {
+          contentMinLeft = Math.min(rFirst.left, rLast.left);
+        }
+      } catch (e) {}
+    }
+    var swBase = s === 1
+      ? Math.max(bodySw, de ? de.clientWidth : 0, W)
+      : Math.max(bodySw, W / s);
+    S.strip = computeStrip(swBase, W, boxLeft, contentMinLeft);
     if (prevTransform) {
       body.style.setProperty('transform', prevTransform, 'important');
     } else {
       body.style.removeProperty('transform');
     }
-    return Math.max(1, Math.ceil((sw - 2) / W));
+    return S.strip.total;
   }
 
   /**
@@ -792,6 +1186,12 @@
    * are never clipped by base stylesheet rules (`html, body { overflow-x: hidden }`).
    */
   function jumpTo(page, notify) {
+    if (isVerticalScrollerActive()) {
+      var vc = verticalController();
+      if (vc && typeof vc.goToPage === 'function') vc.goToPage(page, 'instant');
+      if (notify) notifyPageState();
+      return;
+    }
     var W = S.pageW;
     try {
       if (document.documentElement) {
@@ -826,6 +1226,7 @@
    * puts the page back under the viewport immediately.
    */
   function pinScroll() {
+    if (isVerticalScrollerActive()) return;
     try {
       var se = document.scrollingElement || document.documentElement;
       if (se && (se.scrollTop || se.scrollLeft)) {
@@ -885,6 +1286,7 @@
   function visibleSentenceIndex() {
     var nodes = document.body ? document.body.querySelectorAll('.lexi-s[data-idx]') : [];
     var lastBefore = -1, firstAfter = -1;
+    var rtl = isRtlRoot();
     for (var i = 0; i < nodes.length; i++) {
       var idx = parseInt(nodes[i].getAttribute('data-idx'), 10);
       if (!isFinite(idx) || idx < 0) continue;
@@ -892,8 +1294,12 @@
       for (var j = 0; j < rects.length; j++) {
         var rect = rects[j];
         if (visibleRect(rect)) return idx;
-        if (rect.right <= 0 && rect.right > rect.left) lastBefore = idx;
-        if (rect.left >= viewportW() && rect.right > rect.left && firstAfter < 0) firstAfter = idx;
+        if (rect.right > rect.left) {
+          var isBefore = rtl ? rect.left >= viewportW() : rect.right <= 0;
+          var isAfter = rtl ? rect.right <= 0 : rect.left >= viewportW();
+          if (isBefore) lastBefore = idx;
+          if (isAfter && firstAfter < 0) firstAfter = idx;
+        }
       }
     }
     // An ornamental final page can have no speech. Prefer the next readable
@@ -911,6 +1317,7 @@
 
   function findVisibleAnchor() {
     if (!S.enabled || !document.body) return null;
+      var rtl = isRtlRoot();
       var nodes = document.body.querySelectorAll('.lexi-s[data-idx]');
       for (var i = 0; i < nodes.length; i++) {
         var rects = sentenceRects(nodes[i]);
@@ -919,10 +1326,11 @@
           if (!visibleRect(rect)) continue;
           var range = null;
           // On WebViews with caretRangeFromPoint, preserve a real character
-          // position even if a long sentence spans two pages.
+          // position at the logical start edge of the first visible line.
           try {
             if (document.caretRangeFromPoint) {
-              var x = Math.max(1, Math.min(viewportW() - 1, rect.left + 2));
+              var probeX = rtl ? rect.right - 2 : rect.left + 2;
+              var x = Math.max(1, Math.min(viewportW() - 1, probeX));
               var y = Math.max(1, Math.min(viewportH() - 1, (rect.top + rect.bottom) / 2));
               var caret = document.caretRangeFromPoint(x, y);
               if (caret && nodes[i].contains(caret.startContainer)) {
@@ -940,6 +1348,19 @@
   }
 
   function notifyPageState() {
+    if (isVerticalScrollerActive()) {
+      var vc = verticalController();
+      if (vc && typeof vc.emitPosition === 'function') {
+        var m = vc.emitPosition();
+        if (m) {
+          S.index = m.page;
+          S.total = m.total;
+          global.__lexiCurrentPage = S.index;
+          global.__lexiTotalPages = S.total;
+        }
+      }
+      return;
+    }
     // Store a text fragment at the last committed page, before Android changes its viewport.
     S.viewportAnchor = findVisibleAnchor();
     global.__lexiCurrentPage = S.index;
@@ -992,6 +1413,9 @@
   }
 
   function markNumericLinks(root) {
+    if (global.LexiCompat && typeof global.LexiCompat.markNumericLinks === 'function') {
+      return global.LexiCompat.markNumericLinks(root);
+    }
     if (!root || !root.querySelectorAll) return;
     var links = root.querySelectorAll('a[href]');
     for (var i=0; i<links.length; i++) {
@@ -1191,7 +1615,6 @@
     S.layers = null;
     S.clones = null;
     S.stageStale = true;
-    S.imageStageParityRevision = -1;
   }
 
   /**
@@ -1386,7 +1809,7 @@
     var L = S.layers;
     var p = turn.progress;
     var isNext = turn.direction === 'next';
-    var style = turn.selectedAnimation || CFG.pageAnimation;
+    var style = CFG.pageAnimation;
 
     L.flap.style.display = 'none';
     L.shadow.style.opacity = '0';
@@ -1423,103 +1846,8 @@
     }
   }
 
-  // Test the actual mounted layout once per stage/layout revision before
-  // revealing illustrated clones. No per-frame layout reads. Position each
-  // clone at the committed page while hidden, including the Curl flap.
-  function warmIllustratedStage() {
-    if (!S.stillImageCandidate || S.total > 20 || S.compatibilityMedia.length > 8 ||
-        CFG.pageAnimation === 'NONE' || typeof global.requestIdleCallback !== 'function') return;
-    var revision = S.layoutRevision;
-    global.requestIdleCallback(function () {
-      if (!S.enabled || S.turn || S.holdingChapter || S.layoutRevision !== revision ||
-          !S.stillImageCandidate || S.stage || CFG.pageAnimation === 'NONE') return;
-      if (document.body.getElementsByTagName && document.body.getElementsByTagName('*').length > 1500) return;
-      try {
-        buildStage();
-        if (CFG.ghostText) ensureFlapClone();
-      } catch (_) { destroyStage(); }
-    });
-  }
-
-  function validateIllustratedStage() {
-    if (!S.stage || !S.clones || !S.stillImageCandidate) return false;
-    if (S.imageStageParityRevision === S.layoutRevision) return true;
-    var live = S.compatibilityMedia;
-    var stage = S.stage;
-    var oldVisibility = stage.style.visibility;
-    var epsilon = 2;
-    function equalRect(a, b) {
-      return ['left','right','top','bottom'].every(function(k) {
-        return isFinite(a[k]) && isFinite(b[k]) && Math.abs(a[k] - b[k]) <= epsilon;
-      });
-    }
-    try {
-      stage.style.visibility = 'hidden';
-      stage.classList.add('lexi-on');
-      [S.layers.front, S.layers.reveal, S.layers.flap].forEach(function(layer) {
-        layer.style.transform = 'none';
-        layer.style.clipPath = 'none';
-        layer.style.webkitClipPath = 'none';
-      });
-      var clones = [S.clones.front, S.clones.reveal];
-      // Pre-validate the back-of-paper clone even if a flat effect is selected:
-      // a later style change must not use an unmeasured image.
-      if (CFG.ghostText) {
-        var flap = ensureFlapClone();
-        if (!flap) return false;
-        S.layers.flap.style.display = 'block';
-        clones.push(flap);
-      }
-      // Compare geometry with identical real layout, never a mirrored flap.
-      for (var i = 0; i < clones.length; i++) {
-        var c = clones[i];
-        if (!c) return false;
-        c.style.display = 'block';
-        placeClone(c, S.index, false);
-        var imgs = c.querySelectorAll('img');
-        if (imgs.length !== live.length ||
-            !isFinite(c.scrollWidth) || Math.abs(c.scrollWidth - document.body.scrollWidth) * condenseScale() > epsilon)
-          return false;
-        for (var j = 0; j < imgs.length; j++) {
-          var a = live[j], b = imgs[j];
-          if (!stillImageEligible(a) || !stillImageEligible(b) ||
-              (a.currentSrc || a.src) !== (b.currentSrc || b.src) ||
-              a.naturalWidth !== b.naturalWidth || a.naturalHeight !== b.naturalHeight)
-            return false;
-          var ar = a.getBoundingClientRect(), br = b.getBoundingClientRect();
-          if (!equalRect(ar, br) || ar.right <= ar.left || ar.bottom <= ar.top) return false;
-          var ac = a.closest && a.closest('td,th'), bc = b.closest && b.closest('td,th');
-          if (!!ac !== !!bc) return false;
-          if (ac) {
-            var cr = ac.getBoundingClientRect();
-            if (ar.left < cr.left - epsilon || ar.right > cr.right + epsilon ||
-                !equalRect(cr, bc.getBoundingClientRect())) return false;
-          }
-        }
-      }
-      S.imageStageParityRevision = S.layoutRevision;
-      return true;
-    } catch (_) {
-      return false;
-    } finally {
-      stage.classList.remove('lexi-on');
-      stage.style.visibility = oldVisibility;
-      if (S.layers) S.layers.flap.style.display = 'none';
-    }
-  }
-
-  function recordTurnRenderer(selected, effective, reason, backend) {
-    S.lastTurnRenderer = { selected: selected, effective: effective, reason: reason || null, backend: backend };
-    if (!reason || selected === 'NONE' || S.unavailableNoticeStyles[selected]) return;
-    S.unavailableNoticeStyles[selected] = true;
-    try {
-      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
-      callBridge('onPageAnimationUnavailable', selected, reason, marker ? marker.getAttribute('content') : '');
-    } catch (_) {}
-  }
-
   function renderTurn(turn) {
-    if (turn.realBoundary || turn.holdOnly) return; // keep the real page until commit/readiness
+    if (turn.realBoundary) return; // retain outgoing paint until the real chapter is ready
     if (turn.liveStrip) {
       // Legacy marquee has an internal browser animation, not a CSS animation;
       // cloning/revealing it restarts the banner. Slide the real paginated
@@ -1532,7 +1860,7 @@
     if (!S.stage) return;
     S.stage.style.width = S.pageW + 'px';
     S.stage.style.height = viewportH() + 'px';
-    if ((turn.selectedAnimation || CFG.pageAnimation) === 'CURL_SHADOW') renderCurl(turn);
+    if (CFG.pageAnimation === 'CURL_SHADOW') renderCurl(turn);
     else renderFlat(turn);
   }
 
@@ -1542,7 +1870,6 @@
 
   function startTurn(direction, target, fingerYRatio) {
     if (CFG.pageAnimation === 'NONE') {
-      recordTurnRenderer('NONE', 'NONE', null, 'JS_INSTANT');
       commitTurn({
         direction: direction,
         targetKind: target.targetKind,
@@ -1550,11 +1877,8 @@
       });
       return;
     }
-    var selected = CFG.pageAnimation;
     var liveStrip = liveStripNeeded(target);
     var realBoundary = realBoundaryNeeded(target);
-    var needsImageParity = target.targetKind === 'same-chapter' && S.stillImageCandidate && intersectsMedia(target);
-    var parityFailed = false;
     if (!liveStrip && !realBoundary) {
       try {
         if (!S.stage || S.stageStale) buildStage();
@@ -1562,12 +1886,7 @@
             !ensureNeighborClone(target.targetKind === 'prev-chapter' ? 'prev' : 'next')) {
           realBoundary = true;
         }
-        if (needsImageParity && (!S.stage || !validateIllustratedStage())) {
-          parityFailed = true;
-          // Keep a hidden safe stage so images that are still decoding may
-          // become usable on the next turn. Never display a failed stage.
-          liveStrip = true;
-        } else if (!S.stage) {
+        if (!S.stage) {
           if (target.targetKind === 'same-chapter') liveStrip = true;
           else realBoundary = true;
         }
@@ -1577,15 +1896,6 @@
         else realBoundary = true;
       }
     }
-    // SLIDE can faithfully use the real strip. No other selected effect is
-    // silently swapped for SLIDE. Until a native raster renderer is available
-    // for unsafe documents, retain the page and report an explicit instant
-    // fallback (or the existing real boundary hold).
-    var holdOnly = (liveStrip && selected !== 'SLIDE') || realBoundary;
-    var reason = realBoundary ? 'destination-needs-real-surface' :
-      (holdOnly ? (parityFailed ? 'illustrated-stage-unverified' : 'clone-unsafe') : null);
-    recordTurnRenderer(selected, holdOnly ? 'NONE' : selected, reason,
-      realBoundary ? 'REAL_BOUNDARY_HOLD' : holdOnly ? 'JS_INSTANT' : liveStrip ? 'JS_LIVE_STRIP' : 'JS_PAGE_CLONES');
     if (liveStrip || realBoundary) hideStage();
     S.turn = {
       direction: direction,
@@ -1595,8 +1905,6 @@
       targetPageIndex: target.targetPageIndex,
       liveStrip: liveStrip,
       realBoundary: realBoundary,
-      holdOnly: holdOnly,
-      selectedAnimation: selected,
       animating: false
     };
     if (!liveStrip && !realBoundary && S.stage) S.stage.classList.add('lexi-on');
@@ -1645,20 +1953,6 @@
           releaseBoundaryHold(holdSequence);
       }, 1500);
       var dir = kind === 'next-chapter' ? 1 : -1;
-      // Benchmark records the real boundary request separately from destination
-      // presentation. This is never a same-document commit or a success.
-      var boundaryBench = S.benchmarkTurn;
-      if (boundaryBench && boundaryBench.boundary) {
-        S.benchmarkTurn = null;
-        var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
-        callBridge('onBenchmarkTurnResult', JSON.stringify({
-          id: boundaryBench.id, token: marker ? marker.getAttribute('content') : '',
-          from: S.index, total: S.total, revision: S.layoutRevision,
-          boundaryRequested: true, direction: dir, holdSequence: holdSequence,
-          targetKind: kind, renderer: S.lastTurnRenderer,
-          clonePreparationMs: boundaryBench.preparationMs == null ? null : boundaryBench.preparationMs
-        }));
-      }
       var b = bridge();
       if (b && typeof b.onChapterBoundaryRequested === 'function') {
         callBridge('onChapterBoundaryRequested', dir, holdSequence);
@@ -1674,21 +1968,6 @@
     // against the live nodes or the lit word is left on a page that no longer exists.
     if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
     if (!flushPendingLayout()) notifyPageState();
-    // Only benchmark requests attach a completion receiver. Publication occurs
-    // after the real live page commit, never when flip() merely accepts input.
-    var bench = S.benchmarkTurn;
-    if (bench) {
-      S.benchmarkTurn = null;
-      var painted = S.index === bench.target && S.layoutRevision === bench.revision;
-      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
-      callBridge('onBenchmarkTurnResult', JSON.stringify({
-        id: bench.id, token: marker ? marker.getAttribute('content') : '',
-        from: bench.from, page: S.index, total: S.total, revision: S.layoutRevision,
-        committed: painted, reason: painted ? null : 'layout-or-target-changed',
-        renderer: S.lastTurnRenderer,
-        clonePreparationMs: bench.preparationMs == null ? null : bench.preparationMs
-      }));
-    }
   }
 
   function releaseBoundaryHold(sequence) {
@@ -1720,7 +1999,7 @@
       S.raf = null;
     }
 
-    if ((turn.selectedAnimation || CFG.pageAnimation) === 'NONE' || turn.realBoundary || turn.holdOnly) {
+    if (CFG.pageAnimation === 'NONE' || turn.realBoundary) {
       if (commit) commitTurn(turn);
       else {
         hideStage();
@@ -1765,7 +2044,34 @@
   }
 
   function flip(delta, fingerYRatio) {
+    if (isVerticalScrollerActive()) {
+      var vc = verticalController();
+      if (!vc || typeof vc.step !== 'function') return false;
+      var plan = vc.step(delta >= 0 ? 1 : -1, undefined, 'smooth');
+      if (plan.moved) {
+        userPageNavigation();
+        var m = vc.getMetrics();
+        S.index = m.page;
+        S.total = m.total;
+        return true;
+      }
+      if (plan.atBoundary) {
+        if (plan.boundaryDir > 0 && S.chapters.hasNext === false) {
+          callBridge('onPageBoundaryReached', 1);
+        } else if (plan.boundaryDir > 0 && S.chapters.hasNext !== false) {
+          var nextSeq = ++S.chapterHoldSequence;
+          S.holdingChapter = true;
+          callBridge('onChapterBoundaryRequested', 1, nextSeq);
+        } else if (plan.boundaryDir < 0 && S.chapters.hasPrev !== false) {
+          var prevSeq = ++S.chapterHoldSequence;
+          S.holdingChapter = true;
+          callBridge('onChapterBoundaryRequested', -1, prevSeq);
+        }
+      }
+      return false;
+    }
     if (!S.enabled || S.holdingChapter || (S.turn && !S.turn.animating)) return false;
+    if (S.nativeCompositor) return false;
     var dir = delta >= 0 ? 'next' : 'prev';
     if (S.turn && S.turn.animating) {
       if (S.raf) {
@@ -1785,9 +2091,7 @@
     }
 
     userPageNavigation();
-    var beforePreparation = S.benchmarkTurn ? now() : 0;
     startTurn(dir, target, fingerYRatio);
-    if (S.benchmarkTurn) S.benchmarkTurn.preparationMs = Math.max(0, now() - beforePreparation);
     if (S.turn) animateTurn(S.turn, true);
     return true;
   }
@@ -1819,7 +2123,7 @@
   }
 
   function onDown(x, y, id) {
-    if (!S.enabled || S.holdingChapter) return;
+    if (!S.enabled || S.holdingChapter || isVerticalScrollerActive() || S.nativeCompositor) return;
     if (selectionNonEmpty()) return;
 
     if (S.turn && S.turn.animating) {
@@ -1846,7 +2150,7 @@
   }
 
   function onMove(x, y, ev) {
-    if (!G.active) return;
+    if (!G.active || isVerticalScrollerActive() || S.nativeCompositor) return;
 
     var t = now();
     var dx = x - G.startX;
@@ -1879,7 +2183,7 @@
         return;
       }
 
-      var dir = dx < 0 ? 'next' : 'prev';
+      var dir = isRtlRoot() ? (dx > 0 ? 'next' : 'prev') : (dx < 0 ? 'next' : 'prev');
       var target = canTurn(dir);
       if (!target.allowed) {
         G.active = false;
@@ -1924,7 +2228,7 @@
       // 400 ms capture-phase click-swallow guard after drags so synthesized clicks
       // never double-trigger tap handlers.
       S.suppressClickUntil = now() + 400;
-      var commit = shouldCommitPageTurn(S.turn.progress, G.vx, S.turn.direction);
+      var commit = shouldCommitPageTurn(S.turn.progress, G.vx, S.turn.direction, isRtlRoot());
       animateTurn(S.turn, commit);
       return;
     }
@@ -1961,7 +2265,7 @@
     // scrolls the document anyway (its scrolling is the platform's own and is not
     // governed by our CSS), put the page straight back.
     global.addEventListener('scroll', function () {
-      if (!S.enabled) return;
+      if (!S.enabled || isVerticalScrollerActive()) return;
       if (global.scrollX || global.scrollY) pinScroll();
     }, { passive: true });
 
@@ -2178,7 +2482,6 @@
       if (layoutChanged) { S.stageStale = true; S.neighborLayoutDirty=true; applyModeStyles(); }
       if (typeof opts.dragGain === 'number' && opts.dragGain > 0) CFG.dragGain = opts.dragGain;
       if (typeof opts.ghostText === 'boolean') {
-        if (CFG.ghostText !== opts.ghostText) S.imageStageParityRevision = -1;
         CFG.ghostText = opts.ghostText;
         if (!opts.ghostText) S.stageStale = true;
       }
@@ -2314,14 +2617,50 @@
       }
       S.measuredViewportW = nextViewportW;
       S.measuredViewportH = nextViewportH;
-      var hadCompatibilityEdits = S.compatibilityEdits.length > 0;
+      var hadCompatibilityEdits = S.compatibilityEdits.length > 0 || (S.fragmentedCount || 0) > 0;
       restoreCompatibilityEdits();
       applyModeStyles();
+      if (isVerticalScrollerActive()) {
+        var vc = verticalController();
+        global.__lexiPagedMode = true;
+        if (vc) {
+          if (jumpToPage === -1) {
+            vc.goToRatio(1, 'instant');
+          } else if (typeof jumpToPage === 'number' && jumpToPage > 0) {
+            vc.goToPage(jumpToPage, 'instant');
+          } else if (S.restoreRatio != null) {
+            vc.goToRatio(S.restoreRatio, 'instant');
+          } else if (typeof jumpToPage === 'number' && jumpToPage === 0) {
+            vc.goToLogicalPos(0, 'instant');
+          } else {
+            vc.emitPosition();
+          }
+          var vm = vc.getMetrics();
+          S.index = vm.page;
+          S.total = vm.total;
+          global.__lexiCurrentPage = S.index;
+          global.__lexiTotalPages = S.total;
+        }
+        S.compatibility = {
+          cloneSafe: false,
+          reasons: ['writing-axis'],
+          corrections: 0,
+          unresolved: false,
+          neighborSafe: false,
+          bands: []
+        };
+        S.layoutRevision++;
+        flushPendingLayout();
+        return API;
+      }
       if (global.lexiApplyTypographyAids && document.body && global.__lexiTypographyConfig) {
         global.lexiApplyTypographyAids(document.body, global.__lexiTypographyConfig);
       }
       markNumericLinks(document.body);
       var prevPageW = S.pageW;
+      var prevStrip = activeStrip(prevPageW);
+      var prevTranslateX = currentTranslateX(prevStrip, S.index);
+      var prevScale = prevStrip.condenseScale;
       S.pageW = pageStep();
       assessCompatibility(layoutGeometry(nextViewportW, nextViewportH, CFG));
       if ((hadCompatibilityEdits || S.compatibility.corrections) && !S.styleAnchor && typeof jumpToPage !== 'number' && S.restoreRatio == null) {
@@ -2360,13 +2699,15 @@
       if (anchor && typeof jumpToPage !== 'number') {
         try {
           var rect = anchor.range ? anchor.range.getBoundingClientRect() : null;
-          if (!rect || rect.right <= rect.left) {
+          var hasValidRect = rect && isFinite(rect.left) && isFinite(rect.right) &&
+            (rect.right > rect.left || (rect.right === rect.left && rect.bottom > rect.top));
+          if (!hasValidRect) {
             var rects = sentenceRects(anchor.element);
             rect = rects[Math.min(rects.length - 1, Math.floor(anchor.relativeLine * rects.length))];
           }
-          if (rect && rect.right > rect.left) {
-            // The old resting translation is still applied during this read.
-            styleAnchorPage = clamp(Math.floor((rect.left + S.index * prevPageW + 4) / Math.max(1, S.pageW)), 0, total - 1);
+          if (rect && isFinite(rect.left) && isFinite(rect.right) && rect.bottom > rect.top) {
+            // The old resting translation (prevTranslateX, prevScale) is still applied during this read.
+            styleAnchorPage = logicalPageFromScreenRect(rect, prevTranslateX, prevScale, activeStrip(S.pageW));
             // Replace the old fraction only for a deliberate typography change.
             S.restoreRatio = null;
           }
@@ -2401,7 +2742,6 @@
       global.__lexiPagedMode = true;
       jumpTo(S.index, false);
       updateCompatibilityBands();
-      warmIllustratedStage();
       flushPendingLayout();
       notifyPageState();
       return API;
@@ -2409,6 +2749,16 @@
 
     goToPage: function (idx, animate) {
       if (!S.enabled) return API;
+      if (isVerticalScrollerActive()) {
+        var vc = verticalController();
+        if (vc) {
+          var m = vc.goToPage(idx, animate ? 'smooth' : 'instant');
+          if (m) { S.index = m.page; S.total = m.total; }
+        }
+        S.styleAnchor = null;
+        S.restoreRatio = null;
+        return API;
+      }
       S.styleAnchor = null;
       S.restoreRatio = null;
       return moveToPage(idx, animate);
@@ -2416,17 +2766,36 @@
 
     /** 0..1 of the currently visible page. */
     getRatio: function () {
+      if (isVerticalScrollerActive()) {
+        var vc = verticalController();
+        return vc ? vc.getRatio() : 0;
+      }
       return S.total <= 1 ? 0 : S.index / Math.max(1, S.total - 1);
     },
 
     /** Unquantized resume intent, until the reader actually navigates. */
     getSavedRatio: function () {
+      if (isVerticalScrollerActive()) {
+        var vc = verticalController();
+        return vc ? vc.getSavedRatio() : 0;
+      }
       return S.restoreRatio == null ? API.getRatio() : S.restoreRatio;
     },
 
     /** Restore without letting a temporary page count overwrite the bookmark. */
     goToRatio: function (ratio, animate) {
       if (!S.enabled) return API;
+      if (isVerticalScrollerActive()) {
+        var vc = verticalController();
+        var clamped = clamp(typeof ratio === 'number' && isFinite(ratio) ? ratio : 0, 0, 1);
+        S.styleAnchor = null;
+        S.restoreRatio = clamped;
+        if (vc) {
+          var m = vc.goToRatio(clamped, animate ? 'smooth' : 'instant');
+          if (m) { S.index = m.page; S.total = m.total; }
+        }
+        return API;
+      }
       S.styleAnchor = null;
       S.restoreRatio = clamp(typeof ratio === 'number' && isFinite(ratio) ? ratio : 0, 0, 1);
       return moveToPage(Math.round(S.restoreRatio * Math.max(0, S.total - 1)), animate);
@@ -2436,64 +2805,25 @@
       return flip(delta, fingerYRatio);
     },
 
-    // Benchmark dispatch is a fence + the same production flip() used by
-    // tap/volume navigation. Never cross chapter boundaries from a benchmark.
-    benchmarkFlip: function (id, delta, expectedStyle, expectedToken, expectedRevision) {
-      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
-      var token = marker ? marker.getAttribute('content') : '';
-      if (token !== expectedToken || S.layoutRevision !== expectedRevision) return 'STALE_DOCUMENT';
-      if (!S.enabled || S.holdingChapter || S.turn || S.benchmarkTurn) return 'NOT_READY';
-      if (CFG.pageAnimation !== expectedStyle) return 'STYLE_NOT_READY';
-      if (delta !== 1 && delta !== -1) return 'INVALID_DIRECTION';
-      var target = S.index + delta;
-      if (target < 0 || target >= S.total) return 'NO_INTERIOR_PAGE';
-      S.benchmarkTurn = {id: id, from: S.index, target: target, revision: S.layoutRevision, preparationMs: null};
-      if (!flip(delta)) {
-        S.benchmarkTurn = null;
-        return 'DISPATCH_REJECTED';
-      }
-      return 'ACCEPTED';
-    },
-
-    /** Bounded diagnostic: whether the production neighbor preload reached JS. */
-    benchmarkNeighborState: function (delta) {
-      var n = S.neighbors[delta > 0 ? 'next' : 'prev'];
-      return {available:!!n, cloneSafe:n ? !!n.cloneSafe : null};
-    },
-
-    // The chapter benchmark dispatches exactly the production boundary flip,
-    // with strict interior/edge ownership, token, revision and style checks.
-    benchmarkBoundaryFlip: function (id, delta, expectedStyle, expectedToken, expectedRevision) {
-      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
-      var token = marker ? marker.getAttribute('content') : '';
-      if (token !== expectedToken || S.layoutRevision !== expectedRevision) return 'STALE_DOCUMENT';
-      if (!S.enabled || S.holdingChapter || S.turn || S.benchmarkTurn) return 'NOT_READY';
-      if (CFG.pageAnimation !== expectedStyle) return 'STYLE_NOT_READY';
-      if (delta !== 1 && delta !== -1) return 'INVALID_DIRECTION';
-      if ((delta > 0 && S.index !== S.total - 1) || (delta < 0 && S.index !== 0)) return 'NOT_AT_BOUNDARY';
-      var target = canTurn(delta > 0 ? 'next' : 'prev');
-      if (!target.allowed || target.targetKind === 'same-chapter') return 'NO_NEIGHBOR';
-      S.benchmarkTurn = {id:id, boundary:true, from:S.index, revision:S.layoutRevision, preparationMs:null};
-      if (!flip(delta)) {
-        S.benchmarkTurn = null;
-        return 'DISPATCH_REJECTED';
-      }
-      return 'ACCEPTED';
-    },
-
     /**
      * Resolves which page index owns a DOM element under viewport-locked
      * translate3d(-S.index * S.pageW, 0, 0) positioning.
      */
     pageForElement: function (el) {
       if (!el || !el.getBoundingClientRect) return S.index;
-      var W = Math.max(1, S.pageW);
+      var strip = activeStrip(S.pageW);
       var rect = el.getBoundingClientRect();
-      var unshiftedX = rect.left + (S.index * W);
-      return clamp(Math.floor((unshiftedX + 4) / W), 0, Math.max(0, S.total - 1));
+      var tX = currentTranslateX(strip, S.index);
+      return logicalPageFromScreenRect(rect, tX, strip.condenseScale, strip);
     },
 
-    getVisibleSentenceIndex: visibleSentenceIndex,
+    getVisibleSentenceIndex: function () {
+      if (isVerticalScrollerActive()) {
+        var vc = verticalController();
+        return vc ? vc.getVisibleSentenceIndex() : -1;
+      }
+      return visibleSentenceIndex();
+    },
 
     setSpeechFollow: function (enabled) {
       S.speechFollowSuppressed = !enabled;
@@ -2511,17 +2841,22 @@
         enabled: S.enabled,
         layoutRevision: S.layoutRevision,
         compatibility: { cloneSafe: S.compatibility.cloneSafe, corrections: S.compatibility.corrections,
+          tablesWrapped: S.compatibility.tablesWrapped || 0,
+          tablesScrolled: S.compatibility.tablesScrolled || 0,
           unresolved: S.compatibility.unresolved, reasons: S.compatibility.reasons.slice() },
         page: S.index,
         total: S.total,
         ratio: API.getRatio(),
         savedRatio: API.getSavedRatio(),
         pageW: S.pageW,
+        axis: S.axis ? S.axis.axis : 'horizontal-ltr',
+        effectiveRenderer: S.effectiveRenderer || 'HORIZONTAL_PAGED',
+        nativeCompositor: !!S.nativeCompositor,
+        isRtl: isRtlRoot(),
+        isVertical: isVerticalScrollerActive(),
         condensePct: clamp(Math.round(CFG.condensePct == null ? 100 : CFG.condensePct), 75, 125),
         condenseScale: condenseScale(),
         style: CFG.pageAnimation,
-        lastTurnRenderer: S.lastTurnRenderer,
-        stillImageCandidate: S.stillImageCandidate,
         speedMs: CFG.speedMs,
         turning: !!(S.turn && S.turn.animating),
         progress: S.turn ? S.turn.progress : 0,
@@ -2590,6 +2925,105 @@
       return API;
     },
 
+    /**
+     * Enables/disables native viewport-snapshot compositor ownership for
+     * HORIZONTAL_PAGED turns. When true, JS stays authoritative for pagination,
+     * targets, revisions, and LOGICAL_SCROLLER_X, while native owns gesture
+     * drag and all visual turn animations (retiring the JS live-strip Slide
+     * bypass on media/marquee pages).
+     */
+    setNativeCompositorEnabled: function (on) {
+      S.nativeCompositor = !!on;
+      if (S.nativeCompositor) {
+        G.active = false;
+        G.mode = 'pending';
+        if (S.raf) {
+          global.cancelAnimationFrame(S.raf);
+          S.raf = null;
+        }
+        S.turn = null;
+        hideStage();
+      }
+      return API;
+    },
+
+    /**
+     * Returns logical turn target metadata for the native compositor without
+     * mutating page state, persisting progress, or triggering animations.
+     */
+    getNativeTurnInfo: function (delta) {
+      var vertical = isVerticalScrollerActive();
+      var dir = (delta || 0) >= 0 ? 'next' : 'prev';
+      var paper = paperColors();
+      var target = (!S.enabled || vertical || S.holdingChapter)
+        ? { allowed: false, targetKind: 'same-chapter', targetPageIndex: S.index }
+        : canTurn(dir);
+      var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+      var token = marker ? marker.getAttribute('content') : '';
+      return JSON.stringify({
+        allowed: !!target.allowed,
+        targetKind: target.targetKind,
+        targetPageIndex: target.targetPageIndex,
+        page: S.index,
+        total: S.total,
+        layoutRevision: S.layoutRevision,
+        isRtl: isRtlRoot(),
+        isVertical: vertical,
+        effectiveRenderer: S.effectiveRenderer || 'HORIZONTAL_PAGED',
+        hasPrev: S.chapters.hasPrev !== false,
+        hasNext: S.chapters.hasNext !== false,
+        documentToken: token,
+        bg: themeBg(),
+        isDark: paper.flap === CFG.paperDark
+      });
+    },
+
+    /**
+     * Positions the live paginated strip to `page` for native bitmap capture
+     * underneath the outgoing snapshot. Does NOT persist progress, clear
+     * restoreRatio, or emit onPageTurnCommitted / onPagedPositionChanged.
+     */
+    stageNativeTarget: function (page) {
+      if (!S.enabled || isVerticalScrollerActive()) return false;
+      var clamped = clamp(typeof page === 'number' ? page : S.index, 0, Math.max(0, S.total - 1));
+      jumpTo(clamped, false);
+      return true;
+    },
+
+    /**
+     * Commits a staged native turn exactly once. Rejects stale layoutRevision
+     * calls so an obsolete turn can never overwrite a reflowed chapter.
+     */
+    commitNativeTarget: function (page, expectedRevision) {
+      if (!S.enabled || isVerticalScrollerActive()) return false;
+      if (expectedRevision != null && expectedRevision !== S.layoutRevision) return false;
+      var targetPage = clamp(typeof page === 'number' ? page : S.index, 0, Math.max(0, S.total - 1));
+      S.restoreRatio = null;
+      S.index = targetPage;
+      userPageNavigation();
+      jumpTo(S.index, false);
+      hideStage();
+      S.turn = null;
+      callBridge('onPageTurnCommitted');
+      if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
+      if (!flushPendingLayout()) notifyPageState();
+      return true;
+    },
+
+    /**
+     * Restores the live strip to `page` after a cancelled/failed native turn.
+     * Emits zero commit events, zero haptics, and keeps restoreRatio intact.
+     */
+    cancelNativeTarget: function (page) {
+      if (!S.enabled || isVerticalScrollerActive()) return false;
+      var restorePage = clamp(typeof page === 'number' ? page : S.index, 0, Math.max(0, S.total - 1));
+      jumpTo(restorePage, false);
+      hideStage();
+      S.turn = null;
+      flushPendingLayout();
+      return true;
+    },
+
     geometry: function (dir, progress, fingerYRatio) {
       return computePageCurlGeometry(dir, progress, fingerYRatio);
     },
@@ -2639,6 +3073,11 @@
       var anchor = document.getElementById(anchorId) ||
         (document.getElementsByName ? document.getElementsByName(anchorId)[0] : null);
       if (anchor) {
+        if (isVerticalScrollerActive()) {
+          var vc = verticalController();
+          if (vc) vc.scrollToElement(anchor, 'start', 'instant');
+          return;
+        }
         var targetPage = API.pageForElement(anchor);
         API.goToPage(targetPage, false);
       }
@@ -2777,6 +3216,14 @@
       };
       if (shouldScroll && targets.length > 0 && !S.turn &&
           (forceJump || !S.speechFollowSuppressed)) {
+        if (isVerticalScrollerActive()) {
+          var vc = verticalController();
+          if (vc && typeof vc.revealSentence === 'function') {
+            vc.revealSentence(idx, 'instant');
+          }
+          setTimeout(emitFocusY, 60);
+          return;
+        }
         // If the spoken sentence continues onto the current page, do not
         // snap back to the column containing its first line.
         var liveTargets = document.body.querySelectorAll('.lexi-s[data-idx="' + idx + '"]');
