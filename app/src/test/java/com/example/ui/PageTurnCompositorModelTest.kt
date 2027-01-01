@@ -15,6 +15,7 @@ import com.example.ui.components.computeNativeCurlGeometry
 import com.example.ui.components.computeNativeSettleDurationMs
 import com.example.ui.components.easeOutCubic
 import com.example.ui.components.hasVisibleSampleAlpha
+import com.example.ui.components.shouldUseHardwareSnapshot
 import com.example.ui.components.shouldCommitNativeTurn
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -315,6 +316,15 @@ class PageTurnCompositorModelTest {
         val start = computeNativeCurlGeometry(TurnDirection.NEXT, 0f, 0.5f, 1000f, 2000f)
         assertEquals(0f, start.shadowOpacity, 1e-4f)
         assertEquals(1000f, start.topFoldX, 1e-2f)
+    }
+
+    @Test
+    fun `hardware accelerated supported view uses hardware snapshot while legacy retains software`() {
+        assertTrue(shouldUseHardwareSnapshot(29, true))
+        assertTrue(shouldUseHardwareSnapshot(35, true))
+        assertFalse(shouldUseHardwareSnapshot(28, true))
+        assertFalse(shouldUseHardwareSnapshot(35, false))
+        assertFalse(shouldUseHardwareSnapshot(26, false))
     }
 
     @Test

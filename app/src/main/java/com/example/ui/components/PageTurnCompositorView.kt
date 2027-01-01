@@ -202,6 +202,7 @@ internal class WebViewViewportSnapshotCapturer(
     private val pool: ViewportSnapshotPool = ViewportSnapshotPool()
 ) : ViewportSnapshotCapturer {
     private val sampleBuffer = IntArray(64)
+    private var lastLoggedHardwareBackend: Boolean? = null
 
     override fun capture(view: View, paperColor: Int, slot: SnapshotSlot): SnapshotCaptureResult =
         captureVerified(view, paperColor, slot, null)
@@ -228,29 +229,44 @@ internal class WebViewViewportSnapshotCapturer(
             }
             return hasVisibleSampleAlpha(sampleBuffer) && (proof == null || proof.matches(bitmap, paperColor))
         }
+        val hardware = shouldUseHardwareSnapshot(Build.VERSION.SDK_INT, view.isHardwareAccelerated)
         return try {
-            // Do not prefill opaque paper before checking that anything was painted.
+            // The software path can produce a geometrically correct, opaque bitmap with
+            // malformed glyphs, clipped backgrounds or distorted cover images. The sparse
+            // DOM proof cannot reliably distinguish these pixels from the live GPU page.
+            // On a hardware-accelerated WebView, use the hardware raster as the primary
+            // path for BOTH snapshots. Never accept an unproven software substitute after
+            // a hardware failure; the controller already has an explicit safe fallback.
             bitmap.eraseColor(Color.TRANSPARENT)
-            val canvas = Canvas(bitmap)
-            canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
-            view.draw(canvas)
-            if (valid()) {
-                SnapshotCaptureResult.Success(bitmap)
-            } else if (Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated &&
-                captureHardware(view, bitmap) && valid()) {
-                Log.d("LexiReaderRender", "native snapshot recovered with hardware raster")
+            val captured = when {
+                hardware && Build.VERSION.SDK_INT >= 29 -> captureHardware(view, bitmap)
+                else -> {
+                    val canvas = Canvas(bitmap)
+                    canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+                    view.draw(canvas)
+                    true
+                }
+            }
+            if (captured && valid()) {
+                if (lastLoggedHardwareBackend != hardware) {
+                    lastLoggedHardwareBackend = hardware
+                    Log.d("LexiReaderRender", "native snapshot backend: " +
+                        (if (hardware) "hardware" else "legacy software"))
+                }
                 SnapshotCaptureResult.Success(bitmap)
             } else {
-                Log.w("LexiReaderRender", "native snapshot rejected: paint geometry mismatch")
+                Log.w("LexiReaderRender", "native snapshot rejected: " +
+                    (if (hardware) "hardware" else "legacy software") + " paint failed validation")
                 SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH)
             }
         } catch (_: Throwable) {
-            SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_FAILED)
+            SnapshotCaptureResult.Failure(if (hardware) EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH
+                else EffectiveTurnReason.CAPTURE_FAILED)
         }
     }
 
-    // Only a recovery path for a software raster that demonstrably disagrees with the DOM.
-    // A hardware RecordingCanvas avoids reusing software-painted multicolumn fragments.
+    // A hardware RecordingCanvas avoids reusing software-painted multicolumn
+    // fragments and is consistent with the hardware-accelerated live WebView.
     @android.annotation.TargetApi(29)
     private fun captureHardware(view: View, target: Bitmap): Boolean {
         val width = target.width

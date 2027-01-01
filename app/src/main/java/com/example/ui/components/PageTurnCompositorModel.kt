@@ -628,6 +628,11 @@ internal fun hasVisibleSampleAlpha(argbSamples: IntArray): Boolean {
     return false
 }
 
+/** HardwareRenderer is available from API 29. Retain the software path only for
+ * genuinely software-rendered views or devices without this hardware API. */
+internal fun shouldUseHardwareSnapshot(sdkInt: Int, hardwareAccelerated: Boolean): Boolean =
+    sdkInt >= 29 && hardwareAccelerated
+
 /** Tracks memory and lifetime of a bounded 2-slot viewport snapshot pool. */
 internal class SnapshotPoolStats {
     var allocations: Int = 0
