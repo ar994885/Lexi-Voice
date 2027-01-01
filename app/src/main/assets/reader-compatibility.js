@@ -76,7 +76,8 @@
     edits: {
       numeric: [],
       contrast: [],
-      overflow: []
+      overflow: [],
+      tocGutter: []
     },
     markedSurfaces: [],
     markedHScroll: [],
@@ -432,6 +433,175 @@
       '}';
     if (el.textContent !== css) el.textContent = css;
     if (el.parentNode !== parent || parent.lastChild !== el) parent.appendChild(el);
+  }
+
+  // In-book tables of contents are not ordinary prose. A publisher's more-specific
+  // body.toc padding shorthand can set the physical sides to zero, even after the
+  // Flow theme has installed body padding and normalized its margins.
+  function hasTocToken(raw, token) {
+    return String(raw || '').trim().split(/\s+/).indexOf(token) !== -1;
+  }
+
+  function isSemanticToc(node) {
+    if (!node || !node.getAttribute) return false;
+    var epubType = node.getAttribute('epub:type');
+    if (!epubType && node.getAttributeNS) {
+      epubType = node.getAttributeNS('http://www.idpf.org/2007/ops', 'type');
+    }
+    return hasTocToken(epubType, 'toc') ||
+      hasTocToken(node.getAttribute('role'), 'doc-toc');
+  }
+
+  function flowTocTargets(root) {
+    // Match explicit EPUB semantics or the conventional body.toc with an actual
+    // linked list. No title/filename inference (normal chapter lists are unchanged).
+    if (isSemanticToc(root) ||
+        (root.classList && root.classList.contains('toc') && root.querySelectorAll &&
+         root.querySelectorAll('ol, ul').length && root.querySelectorAll('a[href]').length)) {
+      return [root];
+    }
+    if (!root.querySelectorAll) return [];
+    var candidates = root.querySelectorAll('nav, [role~="doc-toc"], [epub\\:type]');
+    var result = [];
+    for (var i = 0; i < candidates.length; i++) {
+      var node = candidates[i];
+      if (!isSemanticToc(node)) continue;
+      // An outer semantic TOC owns all nested lists, so never double-inset children.
+      var ancestor = node.parentElement;
+      var nested = false;
+      while (ancestor && ancestor !== root) {
+        if (isSemanticToc(ancestor)) { nested = true; break; }
+        ancestor = ancestor.parentElement;
+      }
+      if (!nested) result.push(node);
+    }
+    return result;
+  }
+
+  // Top-level list geometry is often better evidence than the body box. Ordered
+  // lists reserve indentation for outside markers, so a zero body padding is NOT
+  // necessarily a zero visible gutter. Measure only representative outer entries
+  // (never descendants of nested lists) and count their actual marker allowance.
+  function effectiveTocListInsets(el, viewport) {
+    if (!el.querySelectorAll) return null;
+    var lists = el.querySelectorAll('ol, ul');
+    var left = Infinity, right = Infinity, measured = false;
+    var canvasContext = null;
+    for (var i = 0, inspected = 0; i < lists.length && inspected < 8; i++) {
+      var list = lists[i], ancestor = list.parentElement, nested = false;
+      while (ancestor && ancestor !== el) {
+        if (/^(OL|UL)$/.test(ancestor.tagName)) { nested = true; break; }
+        ancestor = ancestor.parentElement;
+      }
+      if (nested || !list.children || !list.children.length) continue;
+      inspected++;
+      var count = list.children.length;
+      var indices = [];
+      for (var j = 0; j < Math.min(count, 8); j++) indices.push(j);
+      if (count > 8) indices.push(count - 1);
+      for (var k = 0; k < indices.length; k++) {
+        var idx = indices[k], li = list.children[idx];
+        if (!li || li.tagName !== 'LI' || !li.querySelector || !li.getBoundingClientRect) continue;
+        var link = li.querySelector('a[href]');
+        if (!link || !link.getBoundingClientRect) continue;
+        var r = li.getBoundingClientRect(), lr = link.getBoundingClientRect();
+        if (!(r.width > 0) || !(lr.width > 0)) continue;
+        var cs = global.getComputedStyle(li);
+        var l = Math.min(lr.left, r.left + parsePx(cs.paddingLeft) + parsePx(cs.borderLeftWidth));
+        var rr = Math.max(lr.right, r.right - parsePx(cs.paddingRight) - parsePx(cs.borderRightWidth));
+        var markerType = cs.listStyleType || 'none';
+        var outside = cs.listStylePosition === 'outside' && markerType !== 'none';
+        if (outside) {
+          // Marker boxes are not directly exposed by DOM geometry. For the common
+          // numeric/bullet styles estimate their visible width from the computed
+          // marker font, including the separator. Unknown styles use a bounded
+          // font-based reserve, not the full list's indentation.
+          var size = Math.max(8, parsePx(cs.fontSize) || 16);
+          var reserve = size * 1.25;
+          var markerText = '';
+          if (markerType === 'decimal' || markerType === 'decimal-leading-zero') {
+            var startAttr = list.getAttribute('start'), valueAttr = li.getAttribute('value');
+            var reversed = list.hasAttribute('reversed');
+            var start = startAttr !== null ? Number(startAttr) : (reversed ? count : 1);
+            var ordinal = valueAttr !== null ? Number(valueAttr) : start + (reversed ? -idx : idx);
+            if (isFinite(ordinal)) markerText = String(ordinal).padStart(markerType === 'decimal-leading-zero' ? 2 : 1, '0') + '. ';
+          } else if (/^(disc|circle|square)$/.test(markerType)) markerText = '• ';
+          if (markerText) {
+            try {
+              if (!canvasContext) {
+                var doc = el.ownerDocument;
+                canvasContext = doc && doc.createElement('canvas').getContext('2d');
+              }
+              if (canvasContext) {
+                var markerCs = global.getComputedStyle(li, '::marker');
+                canvasContext.font = (markerCs && markerCs.font) || cs.font || size + 'px serif';
+                reserve = Math.max(size * 0.5, canvasContext.measureText(markerText).width);
+              }
+            } catch (e) { /* use bounded reserve */ }
+          }
+          if (cs.direction === 'rtl') {
+            rr = Math.max(lr.right, r.right + reserve);
+            l = lr.left;
+          } else {
+            l = Math.min(lr.left, r.left - reserve);
+            rr = lr.right;
+          }
+        }
+        if (isFinite(l) && isFinite(rr)) {
+          left = Math.min(left, l);
+          right = Math.min(right, viewport - rr);
+          measured = true;
+        }
+      }
+    }
+    return measured ? { left: left, right: right } : null;
+  }
+
+  function repairFlowTocGutter(root, cfg) {
+    if (!global.getComputedStyle) return;
+    var viewport = (root.ownerDocument && root.ownerDocument.documentElement &&
+      root.ownerDocument.documentElement.clientWidth) || global.innerWidth || 0;
+    if (!(viewport > 0)) return;
+    // Sixteen CSS pixels is a conservative physical edge inset even when a user
+    // has chosen a smaller ordinary reading margin. Retain larger custom values
+    // as well as any already wider publisher padding.
+    function desiredGutter(raw) {
+      var value = typeof raw === 'number' && isFinite(raw) ? raw : 20;
+      return Math.min(Math.max(16, Math.min(64, value)), viewport / 4);
+    }
+    var left = desiredGutter(cfg.flowTocMarginLeftPx);
+    var right = desiredGutter(cfg.flowTocMarginRightPx);
+    var targets = flowTocTargets(root);
+    for (var i = 0; i < targets.length; i++) {
+      var el = targets[i];
+      var cs = global.getComputedStyle(el);
+      var rect = el.getBoundingClientRect && el.getBoundingClientRect();
+      if (!cs || normalizeWritingMode(cs.writingMode) !== 'horizontal-tb' || !rect || !(rect.width > 0) || !isFinite(rect.left) || !isFinite(rect.right)) continue;
+      // The rect includes a publisher's actual outer inset and any ancestor padding.
+      // Keep it, and supply only the missing physical side padding. No change to
+      // margins, top/bottom padding, list indentation, or alignment.
+      var padLeft = parsePx(cs.paddingLeft);
+      var padRight = parsePx(cs.paddingRight);
+      var listInsets = effectiveTocListInsets(el, viewport);
+      var gapLeft = listInsets ? listInsets.left : rect.left + padLeft + parsePx(cs.borderLeftWidth);
+      var gapRight = listInsets ? listInsets.right : viewport - rect.right + padRight + parsePx(cs.borderRightWidth);
+      // Preserve a safe existing list inset; only add the missing distance.
+      var needLeft = Math.ceil(padLeft + Math.max(0, Math.min(64, left - gapLeft)));
+      var needRight = Math.ceil(padRight + Math.max(0, Math.min(64, right - gapRight)));
+      var needsLeft = needLeft > padLeft + 0.5;
+      var needsRight = needRight > padRight + 0.5;
+      if (needsLeft) setTrackedStyle(state.edits.tocGutter, el, 'padding-left', needLeft + 'px', 'important');
+      if (needsRight) setTrackedStyle(state.edits.tocGutter, el, 'padding-right', needRight + 'px', 'important');
+      // An explicitly sized content-box (e.g. a 100%-wide semantic nav) may
+      // grow when padding is added. Only switch box sizing if this repair
+      // actually grew it, so the original width remains inside the page.
+      if ((needsLeft || needsRight) && cs.boxSizing === 'content-box') {
+        var after = el.getBoundingClientRect();
+        if (after && after.width > rect.width + 1) {
+          setTrackedStyle(state.edits.tocGutter, el, 'box-sizing', 'border-box', 'important');
+        }
+      }
+    }
   }
 
   /* ====================================================================== */
@@ -1913,6 +2083,7 @@
 
   function restore() {
     restoreBucket(state.edits.overflow);
+    restoreBucket(state.edits.tocGutter);
     restoreBucket(state.edits.contrast);
     restoreBucket(state.edits.numeric);
     restoreAttributes(state.markedSurfaces, LOCAL_SURFACE_ATTR);
@@ -1933,6 +2104,10 @@
     installScrollGestureGuard();
     var axisInfo = detectDocumentAxis(doc);
     syncBodyDirAttribute(doc, axisInfo);
+
+    // Re-evaluate after theme/settings updates; never retain Flow edits in Paged or vertical.
+    restoreBucket(state.edits.tocGutter);
+    if (!isPaged && !axisInfo.isVertical) repairFlowTocGutter(root, cfg);
 
     // S1: Numeric link chip preservation (Flow measures & fixes overflow; Paged preserves box model).
     repairNumericLinks(root, !isPaged && !axisInfo.isVertical);

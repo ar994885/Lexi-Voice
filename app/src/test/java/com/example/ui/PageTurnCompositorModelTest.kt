@@ -108,6 +108,42 @@ class PageTurnCompositorModelTest {
     }
 
     @Test
+    fun `synopsis rule must not masquerade as a displaced text edge`() {
+        val width = 540
+        val height = 1176
+        // Sampled colors and positions from Drug-Eating Genius Mage's warm
+        // synopsis: gray 3px rule x=20..22, text x=50, softly tinted panel.
+        val paper = 0xfff2e9d8.toInt()
+        val panel = 0xffe7dfcf.toInt()
+        val rule = 0xff8b8375.toInt()
+        val ink = 0xff373029.toInt()
+        val anchors = listOf(216, 298, 362, 476, 542, 654, 718, 751).map { y ->
+            com.example.ui.components.SnapshotTextAnchor(50.0 / width, y.toDouble() / height,
+                (y + 28.0) / height, ink)
+        }
+        val proof = com.example.ui.components.SnapshotPaintProof(
+            0, 2, 1, "8", width.toDouble(), height.toDouble(), emptyList(), textAnchors = anchors)
+        fun raster(dx: Int, text: Boolean = true, continuous: Boolean = true): (Int, Int) -> Int = { x, y ->
+            val line = anchors.indexOfFirst { y in (it.top * height).toInt()+4..(it.bottom * height).toInt()-4 }
+            when {
+                x in 20..22 && y in 194..801 && continuous -> rule
+                text && line >= 0 && x in (50 + dx)..(460 + dx) &&
+                    (x - 50 - dx) % 10 < 4 -> ink
+                x in 20..519 && y in 194..801 -> panel
+                else -> paper
+            }
+        }
+        // The old first-ink scan picked x=20/21 for every aligned line and
+        // rejected this valid hardware bitmap, disabling both boundary curls.
+        assertTrue(proof.matchesPixels(width, height, paper, raster(0)))
+        assertTrue(proof.matchesPixels(width, height, paper, raster(0, continuous = false)))
+        assertFalse(proof.matchesPixels(width, height, paper, raster(21)))
+        assertFalse(proof.matchesPixels(width, height, paper, raster(-16)))
+        // No actual glyph edges: the border alone cannot constitute proof of drift.
+        assertTrue(proof.matchesPixels(width, height, paper, raster(0, text = false)))
+    }
+
+    @Test
     fun `capture geometry fallback records instant not selected animation`() {
         val coord = PageTurnCoordinator()
         val req = makeRequest(coord, style = PageTurnStyle.CURL_SHADOW)

@@ -21,7 +21,9 @@ class Phase1CompatTest {
             isDark = true,
             usePublisherStyling = true,
             overridePublisherColors = false,
-            isPaged = false
+            isPaged = false,
+            flowTocMarginLeftPx = 28,
+            flowTocMarginRightPx = 37
         )
         val parsed = JSONObject(json)
         assertEquals("#121212", parsed.getString("bgHex"))
@@ -31,6 +33,8 @@ class Phase1CompatTest {
         assertTrue(parsed.getBoolean("usePublisherStyling"))
         assertFalse(parsed.getBoolean("overridePublisherColors"))
         assertFalse(parsed.getBoolean("isPaged"))
+        assertEquals(28, parsed.getInt("flowTocMarginLeftPx"))
+        assertEquals(37, parsed.getInt("flowTocMarginRightPx"))
     }
 
     @Test

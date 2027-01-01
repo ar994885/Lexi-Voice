@@ -2261,7 +2261,9 @@ internal fun buildThemeInjectionScript(
         isDark = isDarkEffective,
         usePublisherStyling = settings.usePublisherStyling,
         overridePublisherColors = decor.overridePublisherColors,
-        isPaged = condenseIsPaged
+        isPaged = condenseIsPaged,
+        flowTocMarginLeftPx = margins.left,
+        flowTocMarginRightPx = margins.right
     )
     val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$customScrollMarginCss\n$typographyOverrideCss\n$commonCss\n${effectiveAdvanced.css()}\n${effectiveAdvanced.condenseCss(isPaged = condenseIsPaged)}\n${typography.shadowCss()}\n$decorCss\n$aidsCss\n$annotationCss")
     val typographyConfigJson = buildTypographyAidsConfigJson(settings, effectiveAdvanced)
@@ -2628,7 +2630,9 @@ internal fun buildCompatibilityConfigJson(
     isDark: Boolean,
     usePublisherStyling: Boolean,
     overridePublisherColors: Boolean,
-    isPaged: Boolean
+    isPaged: Boolean,
+    flowTocMarginLeftPx: Int = 20,
+    flowTocMarginRightPx: Int = 20
 ): String = JSONObject()
     .put("bgHex", bgHex)
     .put("textHex", textHex)
@@ -2637,4 +2641,6 @@ internal fun buildCompatibilityConfigJson(
     .put("usePublisherStyling", usePublisherStyling)
     .put("overridePublisherColors", overridePublisherColors)
     .put("isPaged", isPaged)
+    .put("flowTocMarginLeftPx", flowTocMarginLeftPx)
+    .put("flowTocMarginRightPx", flowTocMarginRightPx)
     .toString()

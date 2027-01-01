@@ -94,15 +94,34 @@ internal data class SnapshotPaintProof(
             val y0 = top + span / 5
             val y1 = bottom - span / 5
             val yStep = (span / 10).coerceAtLeast(1)
+            fun matchesInk(x: Int, y: Int): Boolean {
+                val pixel = pixelAt(x, y)
+                return (pixel ushr 24) >= 128 && distance(pixel, anchor.rgb) < 105 &&
+                    distance(pixel, paperColor) > 100
+            }
+            // A publisher's decorative vertical rule can fall inside the search
+            // window and match the ink tolerance on every line of a panel.
+            // Such a column is not a glyph edge: it persists above AND below
+            // the DOM line bounds. Exclude only continuous rule-like columns;
+            // retain the same text displacement threshold for actual glyphs.
+            val extension = (span / 3).coerceAtLeast(3)
+            val sampleCount = (y1 - y0) / yStep + 1
+            fun isContinuousRule(x: Int, inkHits: Int): Boolean {
+                if (inkHits * 5 < sampleCount * 4 ||
+                    top - extension < 0 || bottom + extension >= heightPx) return false
+                for (i in 1..3) {
+                    val offset = extension * i / 3
+                    if (!matchesInk(x, top - offset) || !matchesInk(x, bottom + offset)) return false
+                }
+                return true
+            }
             var firstInk: Int? = null
             for (x in (expected - searchPx).coerceAtLeast(0)..(expected + searchPx).coerceAtMost(widthPx - 1) step xStep) {
                 var inkHits = 0
                 for (y in y0..y1 step yStep) {
-                    val pixel = pixelAt(x, y)
-                    if ((pixel ushr 24) >= 128 && distance(pixel, anchor.rgb) < 105 &&
-                        distance(pixel, paperColor) > 100) inkHits++
+                    if (matchesInk(x, y)) inkHits++
                 }
-                if (inkHits >= 2) { firstInk = x; break }
+                if (inkHits >= 2 && !isContinuousRule(x, inkHits)) { firstInk = x; break }
             }
             val actual = firstInk ?: continue
             measured++
