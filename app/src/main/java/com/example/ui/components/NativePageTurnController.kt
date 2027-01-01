@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.webkit.WebView
 import com.example.data.prefs.PageTurnStyle
@@ -34,8 +36,15 @@ internal class NativePageTurnController(
     private var queryGeneration: Long = 0L
     private var queryInFlight: Boolean = false
     private var nativeTargetStaged: Boolean = false
+    private var handoffInFlight = false
+    private var handoffGeneration = 0L
+    private var handoffIdentity: TurnIdentity? = null
+    private var handoffOrigin = 0
+    private var boundaryFallback: EffectiveTurnReason? = null
+    private var pendingCaptureFallback: EffectiveTurnReason? = null
+    private val handler = Handler(Looper.getMainLooper())
 
-    val isBusy: Boolean get() = coordinator.phase != TurnPhase.IDLE
+    val isBusy: Boolean get() = coordinator.phase != TurnPhase.IDLE || handoffInFlight || queryInFlight
 
     /** True while an async metadata query or active turn transition is in progress. */
     val hasPendingOrActiveTurn: Boolean get() = queryInFlight || isBusy
@@ -58,7 +67,7 @@ internal class NativePageTurnController(
         onGestureRejectedOrUnsupported: (() -> Unit)? = null,
         onRejected: ((EffectiveTurnReason) -> Unit)? = null
     ): Boolean {
-        if (coordinator.phase != TurnPhase.IDLE || queryInFlight) {
+        if (isBusy || queryInFlight) {
             onRejected?.invoke(EffectiveTurnReason.CONTROLLER_BUSY)
             return false
         }
@@ -66,13 +75,23 @@ internal class NativePageTurnController(
             onRejected?.invoke(EffectiveTurnReason.NOT_DISPLAYED)
             return false
         }
-        val queryJs = "window.LexiPaged && window.LexiPaged.getNativeTurnInfo ? window.LexiPaged.getNativeTurnInfo(${direction.delta}) : null"
+        val queryJs = "window.LexiPaged && window.LexiPaged.getNativeTurnInfo ? window.LexiPaged.getNativeTurnInfo(${direction.delta}, ${style != PageTurnStyle.NONE}) : null"
         val myQueryGen = ++queryGeneration
         queryInFlight = true
+        handler.postDelayed({
+            if (queryInFlight && myQueryGen == queryGeneration) {
+                ++queryGeneration
+                queryInFlight = false
+                pendingInteractiveRelease = null
+                onRejected?.invoke(EffectiveTurnReason.JS_QUERY_FAILED)
+            }
+        }, 1800L)
         currentDragProgress = 0.02f
         currentFingerYRatio = fingerYRatio.coerceIn(0.05f, 0.95f)
         pendingInteractiveRelease = null
         nativeTargetStaged = false
+        boundaryFallback = null
+        pendingCaptureFallback = null
         // Synchronously reserve nothing until target metadata confirms horizontal paged mode.
         runCatching {
             webView.evaluateJavascript(queryJs) { rawJson ->
@@ -159,7 +178,6 @@ internal class NativePageTurnController(
                 activeDarkPaper = isDarkPaper
                 currentDragProgress = if (interactive) currentDragProgress.coerceIn(0.01f, 0.99f) else 0.02f
                 currentFingerYRatio = currentFingerYRatio.coerceIn(0.05f, 0.95f)
-                pendingInteractiveRelease = null
                 nativeTargetStaged = false
 
                 // Instant (NONE): zero capture, zero animation, single verified commit or boundary request
@@ -179,21 +197,37 @@ internal class NativePageTurnController(
                     return@evaluateJavascript
                 }
 
+                if (parsed.captureProof?.let { !it.positioned || it.page != parsed.page ||
+                        it.revision != identity.layoutRevision || it.sequence != 0L } == true) {
+                    dispatchEvents(coordinator.onOutgoingCaptured(identity, SystemClock.uptimeMillis(),
+                        false, EffectiveTurnReason.TARGET_NOT_READY), webView)
+                    return@evaluateJavascript
+                }
                 // Capture outgoing viewport directly from the active WebView (excludes Compose chrome).
                 onCapturePhaseChanged(true)
                 val outCapture = try {
-                    capturer.capture(webView, paperColor, SnapshotSlot.OUTGOING)
+                    capturer.captureVerified(webView, paperColor, SnapshotSlot.OUTGOING, parsed.captureProof)
                 } finally {
                     onCapturePhaseChanged(false)
                 }
                 if (outCapture is SnapshotCaptureResult.Failure) {
-                    val events = coordinator.onOutgoingCaptured(
-                        identity,
-                        SystemClock.uptimeMillis(),
-                        success = false,
-                        failureReason = outCapture.reason
-                    )
-                    dispatchEvents(events, webView)
+                    // Hold the real source rather than animating known-invalid pixels.
+                    if (outCapture.reason == EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH) {
+                        if (targetKind == TurnTargetKind.SAME_CHAPTER) {
+                            handleCaptureFallback(req, outCapture.reason, webView)
+                        } else if (coordinator.onBoundaryWithoutSnapshot(identity)) {
+                            boundaryFallback = outCapture.reason
+                            boundaryWebViewToken = presentedChapterToken
+                            expectedBoundaryRequestToken = null
+                            if (!onBoundaryRequested(direction)) {
+                                dispatchEvents(coordinator.onChapterSurfaceFailed(identity, SystemClock.uptimeMillis(),
+                                    EffectiveTurnReason.NO_NEIGHBOR_CHAPTER), webView)
+                            }
+                        }
+                    } else {
+                        dispatchEvents(coordinator.onOutgoingCaptured(identity, SystemClock.uptimeMillis(),
+                            success = false, failureReason = outCapture.reason), webView)
+                    }
                     return@evaluateJavascript
                 }
                 val outBitmap = (outCapture as SnapshotCaptureResult.Success).bitmap
@@ -232,7 +266,10 @@ internal class NativePageTurnController(
     /** Records the request token assigned by ReaderChapterSurface.beginLoad for a pending boundary turn. */
     fun onBoundaryLoadStarted(requestToken: Long) {
         if (coordinator.phase == TurnPhase.WAITING_FOR_CHAPTER_SURFACE && requestToken != 0L) {
-            expectedBoundaryRequestToken = requestToken
+            val previous = expectedBoundaryRequestToken
+            if (previous != null && previous != requestToken) {
+                interrupt(EffectiveTurnReason.STALE_IDENTITY)
+            } else expectedBoundaryRequestToken = requestToken
         }
     }
 
@@ -246,7 +283,11 @@ internal class NativePageTurnController(
         isStillValid: () -> Boolean
     ) {
         nativeTargetStaged = true
-        val stageJs = "window.LexiPaged && window.LexiPaged.stageNativeTarget ? window.LexiPaged.stageNativeTarget(${req.toPage}) : false;"
+        handler.postDelayed({
+            if (coordinator.isCurrent(identity) && coordinator.phase == TurnPhase.PREPARING &&
+                pendingCaptureFallback == null) interrupt(EffectiveTurnReason.TARGET_NOT_READY)
+        }, 2500L)
+        val stageJs = "window.LexiPaged && window.LexiPaged.stageNativeTarget ? window.LexiPaged.stageNativeTarget(${req.toPage}, ${identity.layoutRevision}, ${identity.turnSequence}, ${req.fromPage}) : false;"
         runCatching {
             webView.evaluateJavascript(stageJs) { stageResult ->
                 if (!coordinator.isCurrent(identity)) return@evaluateJavascript
@@ -279,43 +320,52 @@ internal class NativePageTurnController(
                                 interrupt(EffectiveTurnReason.NOT_DISPLAYED)
                                 return@postOnAnimation
                             }
-                            coordinator.onDestinationReady(identity, SystemClock.uptimeMillis())
-                            onCapturePhaseChanged(true)
-                            val inCapture = try {
-                                capturer.capture(webView, paperColor, SnapshotSlot.INCOMING)
-                            } finally {
-                                onCapturePhaseChanged(false)
-                            }
-                            if (inCapture is SnapshotCaptureResult.Failure) {
-                                val events = coordinator.onIncomingCaptured(
-                                    identity,
-                                    SystemClock.uptimeMillis(),
-                                    success = false,
-                                    failureReason = inCapture.reason
+                            readCaptureProof(webView) proof@{ proof ->
+                                if (!coordinator.isCurrent(identity)) return@proof
+                                if (!isStillValid()) { interrupt(EffectiveTurnReason.NOT_DISPLAYED); return@proof }
+                                if (proof == null || !proof.positioned || proof.sequence != identity.turnSequence ||
+                                    proof.revision != identity.layoutRevision || proof.page != req.toPage ||
+                                    proof.token.toLongOrNull() != identity.documentToken ||
+                                    webView.width != outBitmap.width || webView.height != outBitmap.height) {
+                                    dispatchEvents(coordinator.onIncomingCaptured(identity, SystemClock.uptimeMillis(),
+                                        false, EffectiveTurnReason.TARGET_NOT_READY), webView)
+                                    return@proof
+                                }
+                                coordinator.onDestinationReady(identity, SystemClock.uptimeMillis())
+                                onCapturePhaseChanged(true)
+                                val inCapture = try {
+                                    capturer.captureVerified(webView, paperColor, SnapshotSlot.INCOMING, proof)
+                                } finally {
+                                    onCapturePhaseChanged(false)
+                                }
+                                if (inCapture is SnapshotCaptureResult.Failure) {
+                                    if (inCapture.reason == EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH) {
+                                        handleCaptureFallback(req, inCapture.reason, webView)
+                                    } else dispatchEvents(coordinator.onIncomingCaptured(identity, SystemClock.uptimeMillis(),
+                                        false, inCapture.reason), webView)
+                                    return@proof
+                                }
+                                val inBitmap = (inCapture as SnapshotCaptureResult.Success).bitmap
+                                coordinator.onIncomingCaptured(identity, SystemClock.uptimeMillis(), success = true)
+                                compositorView.beginFrame(
+                                    outgoing = outBitmap,
+                                    incoming = inBitmap,
+                                    turnStyle = req.selectedStyle,
+                                    turnDirection = visualDirection(req.direction, req.isRtl),
+                                    initialProgress = currentDragProgress,
+                                    fingerY = currentFingerYRatio,
+                                    paperBg = paperColor,
+                                    darkPaper = isDarkPaper
                                 )
-                                dispatchEvents(events, webView)
-                                return@postOnAnimation
-                            }
-                            val inBitmap = (inCapture as SnapshotCaptureResult.Success).bitmap
-                            coordinator.onIncomingCaptured(identity, SystemClock.uptimeMillis(), success = true)
-                            compositorView.beginFrame(
-                                outgoing = outBitmap,
-                                incoming = inBitmap,
-                                turnStyle = req.selectedStyle,
-                                turnDirection = req.direction,
-                                initialProgress = currentDragProgress,
-                                fingerY = currentFingerYRatio,
-                                paperBg = paperColor,
-                                darkPaper = isDarkPaper
-                            )
-                            val pendingRelease = pendingInteractiveRelease
-                            pendingInteractiveRelease = null
-                            when {
-                                !req.interactive -> settle(commit = true, identity = identity)
-                                pendingRelease != null -> {
-                                    val (vx, density) = pendingRelease
-                                    val commit = shouldCommitNativeTurn(currentDragProgress, vx, req.direction, req.isRtl, density)
-                                    settle(commit = commit, identity = identity)
+                                val pendingRelease = pendingInteractiveRelease
+                                pendingInteractiveRelease = null
+                                when {
+                                    !req.interactive -> settle(commit = true, identity = identity)
+                                    pendingRelease != null -> {
+                                        val (vx, density) = pendingRelease
+                                        val commit = shouldCommitNativeTurn(currentDragProgress, vx, req.direction, req.isRtl, density)
+                                        settle(commit = commit, identity = identity)
+                                    }
                                 }
                             }
                         }
@@ -337,74 +387,72 @@ internal class NativePageTurnController(
 
     /** Called by ReaderChapterSurface ONLY after the new chapter passes VisualStateCallback + stability. */
     fun onChapterSurfacePresented(incomingWebView: WebView, newToken: Long) {
-        val turn = coordinator.activeTurn ?: run {
-            compositorView.clearAndHide()
-            return
-        }
-        if (coordinator.phase != TurnPhase.WAITING_FOR_CHAPTER_SURFACE) {
-            compositorView.clearAndHide()
-            return
-        }
+        val turn = coordinator.activeTurn ?: return
+        if (coordinator.phase != TurnPhase.WAITING_FOR_CHAPTER_SURFACE) return
         val expected = expectedBoundaryRequestToken
-        if (newToken == 0L || newToken == boundaryWebViewToken || (expected != null && newToken != expected)) {
+        if (expected == null || newToken == 0L || newToken == boundaryWebViewToken || newToken != expected) {
             return
         }
         val identity = turn.identity
-        if (!coordinator.onChapterSurfaceReady(identity, SystemClock.uptimeMillis())) {
-            compositorView.clearAndHide()
-            return
-        }
+        if (!coordinator.onChapterSurfaceReady(identity, SystemClock.uptimeMillis())) return
         expectedBoundaryRequestToken = null
         boundaryWebViewToken = newToken
         activeWebView = incomingWebView
+        boundaryFallback?.let { reason ->
+            dispatchEvents(coordinator.completeCaptureFallback(identity, SystemClock.uptimeMillis(), reason), incomingWebView)
+            return
+        }
         val outBitmap = capturer.getCached(SnapshotSlot.OUTGOING)
-        if (outBitmap == null) {
-            val events = coordinator.onIncomingCaptured(
-                identity,
-                SystemClock.uptimeMillis(),
-                success = false,
-                failureReason = EffectiveTurnReason.CAPTURE_FAILED
-            )
-            dispatchEvents(events, incomingWebView)
+        if (outBitmap == null || outBitmap.width != incomingWebView.width || outBitmap.height != incomingWebView.height) {
+            dispatchEvents(coordinator.completeCaptureFallback(identity, SystemClock.uptimeMillis(),
+                EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH), incomingWebView)
             return
         }
-        onCapturePhaseChanged(true)
-        val inCapture = try {
-            capturer.capture(incomingWebView, activePaperColor, SnapshotSlot.INCOMING)
-        } finally {
-            onCapturePhaseChanged(false)
-        }
-        if (inCapture is SnapshotCaptureResult.Failure) {
-            val events = coordinator.onIncomingCaptured(
-                identity,
-                SystemClock.uptimeMillis(),
-                success = false,
-                failureReason = inCapture.reason
+        handler.postDelayed({
+            if (coordinator.isCurrent(identity) && coordinator.phase == TurnPhase.PREPARING) {
+                dispatchEvents(coordinator.completeCaptureFallback(identity, SystemClock.uptimeMillis(),
+                    EffectiveTurnReason.TARGET_NOT_READY), incomingWebView)
+            }
+        }, 2500L)
+        readCaptureProof(incomingWebView) proof@{ proof ->
+            if (!coordinator.isCurrent(identity) || activeWebView !== incomingWebView) return@proof
+            if (proof == null || !proof.positioned || proof.token.toLongOrNull() != newToken || proof.sequence != 0L ||
+                incomingWebView.width != outBitmap.width || incomingWebView.height != outBitmap.height) {
+                dispatchEvents(coordinator.completeCaptureFallback(identity, SystemClock.uptimeMillis(),
+                    EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH), incomingWebView)
+                return@proof
+            }
+            onCapturePhaseChanged(true)
+            val inCapture = try {
+                capturer.captureVerified(incomingWebView, activePaperColor, SnapshotSlot.INCOMING, proof)
+            } finally {
+                onCapturePhaseChanged(false)
+            }
+            if (inCapture is SnapshotCaptureResult.Failure) {
+                // The destination is already genuinely presented; do not strand the held page.
+                dispatchEvents(coordinator.completeCaptureFallback(identity, SystemClock.uptimeMillis(),
+                    inCapture.reason), incomingWebView)
+                return@proof
+            }
+            val inBitmap = (inCapture as SnapshotCaptureResult.Success).bitmap
+            coordinator.onIncomingCaptured(identity, SystemClock.uptimeMillis(), success = true)
+            compositorView.beginFrame(
+                outgoing = outBitmap,
+                incoming = inBitmap,
+                turnStyle = turn.selectedStyle,
+                turnDirection = visualDirection(turn.direction, turn.isRtl),
+                initialProgress = 0.02f,
+                fingerY = turn.fingerYRatio,
+                paperBg = activePaperColor,
+                darkPaper = activeDarkPaper
             )
-            dispatchEvents(events, incomingWebView)
-            return
+            settle(commit = true, identity = identity)
         }
-        val inBitmap = (inCapture as SnapshotCaptureResult.Success).bitmap
-        coordinator.onIncomingCaptured(identity, SystemClock.uptimeMillis(), success = true)
-        compositorView.beginFrame(
-            outgoing = outBitmap,
-            incoming = inBitmap,
-            turnStyle = turn.selectedStyle,
-            turnDirection = turn.direction,
-            initialProgress = 0.02f,
-            fingerY = turn.fingerYRatio,
-            paperBg = activePaperColor,
-            darkPaper = activeDarkPaper
-        )
-        settle(commit = true, identity = identity)
     }
 
     /** Called when ReaderChapterSurface times out or terminates before ready. */
     fun onChapterSurfaceFailed(reason: EffectiveTurnReason, failedRequestToken: Long = 0L) {
-        val turn = coordinator.activeTurn ?: run {
-            compositorView.clearAndHide()
-            return
-        }
+        val turn = coordinator.activeTurn ?: return
         val expected = expectedBoundaryRequestToken
         if (expected != null && failedRequestToken != 0L && failedRequestToken != expected) {
             return
@@ -428,10 +476,31 @@ internal class NativePageTurnController(
         }
     }
 
+    private fun handleCaptureFallback(turn: ActiveTurnRequest, reason: EffectiveTurnReason, webView: WebView?) {
+        if (!turn.interactive) {
+            dispatchEvents(coordinator.completeCaptureFallback(turn.identity, SystemClock.uptimeMillis(), reason), webView)
+            return
+        }
+        pendingCaptureFallback = reason
+        // A captured, verified origin remains held until the user's release. For a failed
+        // outgoing capture, the live origin stays visible. Never commit on pointer MOVE.
+        pendingInteractiveRelease?.let { (vx, density) -> finishInteractiveDrag(vx, density) }
+    }
+
     fun finishInteractiveDrag(velocityPxPerMs: Float, density: Float) {
-        val turn = coordinator.activeTurn ?: return
+        val turn = coordinator.activeTurn
+        if (turn == null) {
+            if (queryInFlight) pendingInteractiveRelease = velocityPxPerMs to density
+            return
+        }
         if (coordinator.phase == TurnPhase.PREPARING) {
-            pendingInteractiveRelease = velocityPxPerMs to density
+            val fallback = pendingCaptureFallback
+            if (fallback != null) {
+                pendingCaptureFallback = null
+                val commit = shouldCommitNativeTurn(currentDragProgress, velocityPxPerMs, turn.direction, turn.isRtl, density)
+                if (commit) dispatchEvents(coordinator.completeCaptureFallback(turn.identity, SystemClock.uptimeMillis(), fallback), activeWebView)
+                else interrupt(EffectiveTurnReason.GESTURE_CANCELLED)
+            } else pendingInteractiveRelease = velocityPxPerMs to density
             return
         }
         if (coordinator.phase != TurnPhase.INTERACTIVE) return
@@ -440,6 +509,7 @@ internal class NativePageTurnController(
     }
 
     fun cancelInteractiveDrag() {
+        if (queryInFlight) { interrupt(EffectiveTurnReason.GESTURE_CANCELLED); return }
         val turn = coordinator.activeTurn ?: return
         if (coordinator.phase == TurnPhase.INTERACTIVE) {
             settle(commit = false, identity = turn.identity)
@@ -470,6 +540,17 @@ internal class NativePageTurnController(
         queryGeneration++
         queryInFlight = false
         expectedBoundaryRequestToken = null
+        if (handoffInFlight) {
+            ++handoffGeneration
+            handoffInFlight = false
+            val old = handoffIdentity
+            if (old != null && nativeTargetStaged) runCatching {
+                activeWebView?.evaluateJavascript(
+                    "window.LexiPaged && window.LexiPaged.cancelNativeTarget($handoffOrigin, ${old.turnSequence});", null)
+            }
+            handoffIdentity = null
+            clearVisualOwner()
+        }
         val events = coordinator.interrupt(reason, SystemClock.uptimeMillis())
         if (events.isEmpty()) {
             currentDragProgress = 0.02f
@@ -487,78 +568,130 @@ internal class NativePageTurnController(
         activeWebView = null
     }
 
+    private fun visualDirection(direction: TurnDirection, isRtl: Boolean): TurnDirection =
+        if (!isRtl) direction else if (direction == TurnDirection.NEXT) TurnDirection.PREV else TurnDirection.NEXT
+
+    private fun clearVisualOwner() {
+        compositorView.clearAndHide()
+        activeWebView = null
+        pendingInteractiveRelease = null
+        currentDragProgress = 0.02f
+        nativeTargetStaged = false
+        expectedBoundaryRequestToken = null
+        boundaryFallback = null
+        pendingCaptureFallback = null
+    }
+
+    /** A completion is not visible until JS accepted the exact transaction AND its paint fence ran. */
     private fun dispatchEvents(events: List<TurnTransitionEvent>, webView: WebView?) {
-        val activeTurnBeforeClear = coordinator.activeTurn
-        val telemetryRecords = events.filterIsInstance<TurnTransitionEvent.RecordTelemetry>().map { it.record }
-        var sameChapterCommitEvent: TurnTransitionEvent.CommitDestination? = null
-        var cleared = false
-        for (ev in events) {
-            when (ev) {
-                is TurnTransitionEvent.CommitDestination -> {
-                    if (ev.targetKind == TurnTargetKind.SAME_CHAPTER) {
-                        sameChapterCommitEvent = ev
-                    }
-                    compositorView.clearAndHide()
-                    cleared = true
-                }
-                is TurnTransitionEvent.RestoreOrigin -> {
-                    if (activeTurnBeforeClear == null && webView != null && nativeTargetStaged) {
-                        val isSameChapterRestore = coordinator.lastTelemetry?.targetKind == TurnTargetKind.SAME_CHAPTER
-                        if (isSameChapterRestore) {
-                            runCatching {
-                                webView.evaluateJavascript(
-                                    "window.LexiPaged && window.LexiPaged.cancelNativeTarget(${ev.fromPage});",
-                                    null
-                                )
+        if (events.isEmpty()) return
+        val records = events.filterIsInstance<TurnTransitionEvent.RecordTelemetry>().map { it.record }
+        val commit = events.filterIsInstance<TurnTransitionEvent.CommitDestination>().firstOrNull()
+        val restore = events.filterIsInstance<TurnTransitionEvent.RestoreOrigin>().firstOrNull()
+        val sameCommit = commit?.takeIf { it.targetKind == TurnTargetKind.SAME_CHAPTER }
+        val sameRestore = restore?.takeIf { nativeTargetStaged && records.firstOrNull()?.targetKind == TurnTargetKind.SAME_CHAPTER }
+        if (sameCommit == null && sameRestore == null) {
+            clearVisualOwner()
+            records.forEach(onTurnTelemetry)
+            return
+        }
+        val identity = sameCommit?.identity ?: sameRestore!!.identity
+        val fromPage = records.firstOrNull()?.fromPage ?: sameRestore?.fromPage ?: 0
+        val generation = ++handoffGeneration
+        handoffInFlight = true
+        handoffIdentity = identity
+        handoffOrigin = fromPage
+        fun current() = handoffInFlight && generation == handoffGeneration
+        fun finish(ok: Boolean) {
+            if (!current()) return
+            handoffInFlight = false
+            handoffIdentity = null
+            clearVisualOwner()
+            records.forEach { record ->
+                if (ok || sameCommit == null) onTurnTelemetry(record)
+                else onTurnTelemetry(record.copy(effectiveStyle = null, outcome = TurnOutcome.ERROR,
+                    reason = if (webView == null) EffectiveTurnReason.DISPOSED else EffectiveTurnReason.TARGET_NOT_READY,
+                    toPage = record.fromPage))
+            }
+        }
+        fun awaitPaint(ok: Boolean) {
+            if (!current()) return
+            if (webView == null || !webView.isAttachedToWindow) { finish(ok); return }
+            runCatching {
+                webView.postVisualStateCallback(identity.turnSequence, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (requestId != identity.turnSequence || !current()) return
+                        webView.postOnAnimation {
+                            if (!current()) return@postOnAnimation
+                            if (!ok || sameCommit == null) { finish(ok); return@postOnAnimation }
+                            readCaptureProof(webView, includeBoxes = false) { proof ->
+                                if (!current()) return@readCaptureProof
+                                finish(proof != null && proof.positioned && proof.sequence == 0L &&
+                                    proof.token.toLongOrNull() == identity.documentToken &&
+                                    proof.page == sameCommit.toPage)
                             }
                         }
                     }
-                    compositorView.clearAndHide()
-                    cleared = true
-                }
-                is TurnTransitionEvent.RecordTelemetry -> Unit
+                })
+            }.onFailure { finish(false) }
+        }
+        // A renderer can die or never acknowledge. Never leave the overlay/input locked.
+        handler.postDelayed({
+            if (!current()) return@postDelayed
+            if (nativeTargetStaged) runCatching {
+                webView?.evaluateJavascript("window.LexiPaged && window.LexiPaged.cancelNativeTarget($fromPage, ${identity.turnSequence});", null)
+            }
+            finish(false)
+        }, 1800L)
+        if (webView == null) { finish(false); return }
+        val script = if (sameCommit != null)
+            "window.LexiPaged && window.LexiPaged.commitNativeTarget ? window.LexiPaged.commitNativeTarget(${sameCommit.toPage}, ${identity.layoutRevision}, ${identity.turnSequence}, $fromPage) : false;"
+        else "window.LexiPaged && window.LexiPaged.cancelNativeTarget(${sameRestore!!.fromPage}, ${identity.turnSequence});"
+        runCatching {
+            webView.evaluateJavascript(script) { result ->
+                if (!current()) return@evaluateJavascript
+                if (sameCommit != null && result != "true" && nativeTargetStaged) {
+                    // Rejected commit must return to its own origin, never expose a staged target.
+                    compositorView.updateFrame(0f, currentFingerYRatio)
+                    runCatching {
+                        webView.evaluateJavascript(
+                            "window.LexiPaged && window.LexiPaged.cancelNativeTarget($fromPage, ${identity.turnSequence});"
+                        ) { awaitPaint(false) }
+                    }.onFailure { finish(false) }
+                } else awaitPaint(result == "true" || sameRestore != null)
+            }
+        }.onFailure { finish(false) }
+    }
+
+    private fun parseCaptureProof(obj: JSONObject?): SnapshotPaintProof? {
+        if (obj == null) return null
+        val width = obj.optDouble("width")
+        val height = obj.optDouble("height")
+        if (!width.isFinite() || !height.isFinite() || width <= 0 || height <= 0) return null
+        val array = obj.optJSONArray("boxes")
+        val boxes = buildList {
+            for (i in 0 until minOf(array?.length() ?: 0, 12)) {
+                val b = array?.optJSONObject(i) ?: continue
+                val l = b.optDouble("l"); val r = b.optDouble("r")
+                val t = b.optDouble("t"); val bottom = b.optDouble("b")
+                if (l in 0.0..1.0 && r in 0.0..1.0 && t in 0.0..1.0 && bottom in 0.0..1.0 && r > l && bottom > t)
+                    add(SnapshotPaintBox(l, r, t, bottom, b.optInt("rgb")))
             }
         }
-        if (cleared) {
-            activeWebView = null
-            pendingInteractiveRelease = null
-            currentDragProgress = 0.02f
-            nativeTargetStaged = false
-            expectedBoundaryRequestToken = null
-        }
-        val commitEv = sameChapterCommitEvent
-        if (commitEv != null) {
-            val emitVerified: (Boolean) -> Unit = { ok ->
-                telemetryRecords.forEach { rec ->
-                    if (ok) {
-                        onTurnTelemetry(rec)
-                    } else {
-                        onTurnTelemetry(
-                            rec.copy(
-                                effectiveStyle = null,
-                                outcome = TurnOutcome.ERROR,
-                                reason = if (webView == null) EffectiveTurnReason.DISPOSED else EffectiveTurnReason.TARGET_NOT_READY,
-                                toPage = rec.fromPage
-                            )
-                        )
-                    }
-                }
+        return SnapshotPaintProof(obj.optInt("page", -1), obj.optInt("revision", -1),
+            obj.optLong("sequence", -1L), obj.optString("token"), width, height, boxes, obj.optBoolean("positioned", false))
+    }
+
+    private fun readCaptureProof(webView: WebView, includeBoxes: Boolean = true, callback: (SnapshotPaintProof?) -> Unit) {
+        runCatching {
+            webView.evaluateJavascript("window.LexiPaged && window.LexiPaged.getNativeCaptureProof ? window.LexiPaged.getNativeCaptureProof($includeBoxes) : null") { raw ->
+                val proof = runCatching {
+                    val unwrapped = JSONObject("{\"v\":$raw}").getString("v")
+                    parseCaptureProof(JSONObject(unwrapped))
+                }.getOrNull()
+                callback(proof)
             }
-            if (webView == null) {
-                emitVerified(false)
-            } else {
-                val commitJs = "window.LexiPaged && window.LexiPaged.commitNativeTarget ? window.LexiPaged.commitNativeTarget(${commitEv.toPage}, ${commitEv.identity.layoutRevision}) : false;"
-                runCatching {
-                    webView.evaluateJavascript(commitJs) { result ->
-                        emitVerified(result == "true")
-                    }
-                }.onFailure {
-                    emitVerified(false)
-                }
-            }
-        } else {
-            telemetryRecords.forEach(onTurnTelemetry)
-        }
+        }.onFailure { callback(null) }
     }
 
     private data class ParsedTurnInfo(
@@ -572,7 +705,8 @@ internal class NativePageTurnController(
         val isVertical: Boolean,
         val hasPrev: Boolean,
         val hasNext: Boolean,
-        val documentToken: String
+        val documentToken: String,
+        val captureProof: SnapshotPaintProof?
     )
 
     private fun parseTurnInfo(rawEvaluateResult: String?): ParsedTurnInfo? {
@@ -592,7 +726,8 @@ internal class NativePageTurnController(
                 isVertical = obj.optBoolean("isVertical", false),
                 hasPrev = obj.optBoolean("hasPrev", false),
                 hasNext = obj.optBoolean("hasNext", false),
-                documentToken = obj.optString("documentToken", "")
+                documentToken = obj.optString("documentToken", ""),
+                captureProof = parseCaptureProof(obj.optJSONObject("captureProof"))
             )
         }.getOrNull()
     }

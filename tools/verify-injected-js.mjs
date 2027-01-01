@@ -3721,40 +3721,62 @@ function checkReaderCompatibility() {
     info.isVertical === false &&
     info.documentToken === '42';
 
-  // Stage moves transform without committing or clearing restoreRatio
-  const staged = api.stageNativeTarget(2);
-  const stageMoved = body.style.getPropertyValue('transform') !== beforeCommitTransform;
+  // A colored footnote fragment is probed in its actual viewport geometry, not
+  // its union rect or text. Dark gradients on a transparent base are included.
+  const box = makeNode('div');
+  box._cs = { backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'linear-gradient(rgb(32, 32, 24), rgb(48, 42, 32))' };
+  box.getClientRects = () => [{left: 12, top: 40, right: 378, bottom: 150}, {left: 402, top: 40, right: 768, bottom: 66}];
+  const origQuery = body.querySelectorAll;
+  body.querySelectorAll = sel => sel.startsWith('div,section') ? [box] : origQuery(sel);
+  const paintProof = JSON.parse(api.getNativeCaptureProof());
+  const proofOk = paintProof.positioned && paintProof.boxes.length === 1 &&
+      paintProof.boxes[0].rgb === 0x202018 && paintProof.boxes[0].b > 0.2;
+  body.querySelectorAll = origQuery;
+  // Stage moves the transform without changing the logical page or publishing progress.
+  const staged = api.stageNativeTarget(2, info.layoutRevision, 1, 1);
+  const stagedTransform = body.style.getPropertyValue('transform');
+  const stageMoved = stagedTransform !== beforeCommitTransform;
   const stageNoCommit = committedCount === 0 && positionCalls === beforeCommitPosCalls && Math.abs(api.getSavedRatio() - savedBefore) < 1e-6;
-
-  // Cancel restores origin with zero commit and preserves restoreRatio
-  const cancelled = api.cancelNativeTarget(0);
-  const cancelRestored = body.style.getPropertyValue('transform') === 'translate3d(0px, 0, 0)' &&
+  api.recalc(); // background font/image/layout invalidation may fire while a target is staged
+  const reflowDeferred = api.getState().layoutRevision === info.layoutRevision &&
+      body.style.getPropertyValue('transform') === stagedTransform &&
+      JSON.parse(api.getNativeCaptureProof()).page === 2;
+  const wrongOwnerRejected = !api.cancelNativeTarget(1, 99) &&
+      !api.commitNativeTarget(2, info.layoutRevision, 99, 1);
+  // Cancel restores the actual logical origin, never an arbitrary page.
+  const cancelled = api.cancelNativeTarget(1, 1);
+  const cancelRestored = api.getState().page === 1 && body.style.getPropertyValue('transform') === beforeCommitTransform &&
     committedCount === 0 && Math.abs(api.getSavedRatio() - savedBefore) < 1e-6;
 
-  // Stale layoutRevision rejected
-  const staleRejected = api.commitNativeTarget(1, info.layoutRevision + 99) === false && committedCount === 0;
-
-  // Matching layoutRevision commits exactly once
-  const committed = api.commitNativeTarget(1, info.layoutRevision) === true;
-  const commitExact = committedCount === 1 && positionCalls === beforeCommitPosCalls + 1 && api.getState().page === 1;
+  const rev = api.getState().layoutRevision;
+  // The pending reflow may emit one position update of the unchanged page.
+  const beforeNewCommit = positionCalls;
+  const staleRejected = api.commitNativeTarget(2, rev + 99, 2, 1) === false && committedCount === 0;
+  const committed = api.commitNativeTarget(2, rev, 2, 1) === true;
+  const duplicateRejected = api.commitNativeTarget(2, rev, 2, 1) === false;
+  const commitExact = committedCount === 1 && positionCalls === beforeNewCommit + 1 && api.getState().page === 2;
+  const nextStage = api.stageNativeTarget(1, api.getState().layoutRevision, 3, 2);
+  const stagedCommit = api.commitNativeTarget(1, api.getState().layoutRevision, 3, 2) &&
+      !api.commitNativeTarget(1, api.getState().layoutRevision, 3, 2) && committedCount === 2;
+  const staleCancel = !api.cancelNativeTarget(2, 3) && api.getState().page === 1;
 
   // Vertical-rl root refuses native paged staging/commit
   body._cs = { writingMode: 'vertical-rl', direction: 'ltr', backgroundColor: '#ffffff', color: '#111111' };
   api.recalc(0);
   const vInfo = JSON.parse(api.getNativeTurnInfo(1));
   const verticalIsolated = vInfo.allowed === false && vInfo.isVertical === true &&
-    api.stageNativeTarget(1) === false && api.commitNativeTarget(1, vInfo.layoutRevision) === false &&
-    api.cancelNativeTarget(0) === false;
+    api.stageNativeTarget(1, vInfo.layoutRevision, 4, 0) === false && api.commitNativeTarget(1, vInfo.layoutRevision, 4, 0) === false &&
+    api.cancelNativeTarget(0, 4) === false;
 
   if (api.getState().nativeCompositor && flipBlocked && transformUntouchedByJsFlip && infoOk &&
       staged && stageMoved && stageNoCommit && cancelled && cancelRestored &&
-      staleRejected && committed && commitExact && verticalIsolated) {
+      staleRejected && committed && commitExact && verticalIsolated && reflowDeferred && wrongOwnerRejected && duplicateRejected && nextStage && stagedCommit && staleCancel && proofOk) {
     pass('Phase 2D: native compositor mode retires JS live-strip bypass, fences layoutRevision commits, preserves restoreRatio on stage/cancel, and isolates vertical-rl roots');
   } else {
     fail('Phase 2D: native compositor JS contract failed', JSON.stringify({
       nativeCompositor: api.getState().nativeCompositor, flipBlocked, transformUntouchedByJsFlip,
       info, infoOk, staged, stageMoved, stageNoCommit, cancelled, cancelRestored,
-      staleRejected, committed, commitExact, vInfo, verticalIsolated, committedCount, positionCalls
+      staleRejected, committed, commitExact, reflowDeferred, wrongOwnerRejected, duplicateRejected, nextStage, stagedCommit, staleCancel, proofOk, paintProof, vInfo, verticalIsolated, committedCount, positionCalls
     }));
   }
 }

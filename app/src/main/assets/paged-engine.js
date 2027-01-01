@@ -172,6 +172,8 @@
     axis: {axis: 'horizontal-ltr', writingMode: 'horizontal-tb', direction: 'ltr', isRtl: false, isVertical: false},
     effectiveRenderer: 'HORIZONTAL_PAGED',
     nativeCompositor: false,
+    nativeStage: null,
+    lastNativeSequence: 0,
     strip: null,
     pendingNeighbors: {},
     sourceFrame: null,
@@ -1247,7 +1249,7 @@
       }
       // Never fight a turn that is mid-flight; its own renderer owns the transform.
       if (!S.turn && S.pageW > 0 && document.body) {
-        document.body.style.setProperty('transform', restingTransform(S.index, S.pageW), 'important');
+        document.body.style.setProperty('transform', restingTransform(S.nativeStage ? S.nativeStage.page : S.index, S.pageW), 'important');
       }
     } catch (e) {}
   }
@@ -1255,6 +1257,7 @@
   // Internal positioning does not clear the saved ratio. Public goToPage
   // and committed gestures do, so an explicit jump always takes precedence.
   function moveToPage(idx, animate) {
+    S.nativeStage = null;
     var target = clamp(Math.round(idx || 0), 0, S.total - 1);
     if (target === S.index) {
       jumpTo(target, false);
@@ -1277,6 +1280,73 @@
     return rect && rect.right > 0 && rect.left < viewportW() &&
       rect.bottom > 0 && rect.top < viewportH() &&
       rect.right > rect.left && rect.bottom > rect.top;
+  }
+
+  function nativeCaptureProof(includeBoxes) {
+    var w = viewportW(), h = viewportH();
+    var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
+    var proof = { page: S.nativeStage ? S.nativeStage.page : S.index,
+      revision: S.layoutRevision, sequence: S.nativeStage ? S.nativeStage.sequence : 0,
+      token: marker ? marker.getAttribute('content') : '', width: w, height: h, positioned: true, boxes: [] };
+    if (!document.body || !global.getComputedStyle || w <= 0 || h <= 0) return proof;
+    if (!isVerticalScrollerActive()) {
+      var actual = document.body.style.getPropertyValue('transform');
+      var expected = restingTransform(proof.page, S.pageW);
+      // CSSOM normalizes zero/spacing; compare the actual transformation matrix when available.
+      try {
+        if (global.DOMMatrixReadOnly) {
+          var am = new global.DOMMatrixReadOnly(global.getComputedStyle(document.body).transform);
+          var em = new global.DOMMatrixReadOnly(expected);
+          proof.positioned = Math.abs(am.m41-em.m41) < 0.5 && Math.abs(am.m42-em.m42) < 0.5 &&
+            Math.abs(am.m11-em.m11) < 0.005 && Math.abs(am.m22-em.m22) < 0.005;
+        } else proof.positioned = actual.replace(/px|\s/g,'') === expected.replace(/px|\s/g,'');
+      } catch (_) { proof.positioned = false; }
+    }
+    if (includeBoxes === false) return proof;
+    function opaqueRgb(value) {
+      var match = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(value || '');
+      if (!match || (match[4] != null && +match[4] < 0.98)) return null;
+      return [+match[1], +match[2], +match[3]];
+    }
+    function contrastingBackground(css) {
+      var rgb = opaqueRgb(css.backgroundColor);
+      if (rgb) return rgb;
+      // A dark/light opaque gradient is also a background. Avoid heterogeneous
+      // gradients/images since a paper-colored stop could legitimately match the page.
+      var img = css.backgroundImage || '';
+      if (!/^(?:repeating-)?(?:linear|radial)-gradient\(/.test(img) || /url\(/.test(img)) return null;
+      var stops = img.match(/rgba?\([^)]*\)/g) || [];
+      if (stops.length < 2) return null;
+      var first = opaqueRgb(stops[0]);
+      if (!first || stops.some(function(stop) {
+        var color = opaqueRgb(stop);
+        return !color || Math.max(Math.abs(color[0]-first[0]), Math.abs(color[1]-first[1]), Math.abs(color[2]-first[2])) > 65;
+      })) return null;
+      return first;
+    }
+    var nodes = document.body.querySelectorAll('div,section,aside,blockquote,pre,table,td,ul,ol,figure,[style]');
+    // Only opaque backgrounds with adequate visible area are paint probes.
+    // No layout mutation, text extraction, or forced white/black theme.
+    for (var i = 0; i < Math.min(nodes.length, 3000) && proof.boxes.length < 12; i++) {
+      var el = nodes[i];
+      var rects = el.getClientRects ? el.getClientRects() : [el.getBoundingClientRect()];
+      var css = null;
+      for (var j = 0; j < rects.length && proof.boxes.length < 12; j++) {
+        var r = rects[j];
+        var left = Math.max(0, r.left), right = Math.min(w, r.right);
+        var top = Math.max(0, r.top), bottom = Math.min(h, r.bottom);
+        if (!(right-left >= 56 && bottom-top >= 24)) continue;
+        css = css || global.getComputedStyle(el);
+        var rgb = contrastingBackground(css);
+        if (!rgb || css.visibility === 'hidden' ||
+            css.display === 'none' || (css.opacity != null && css.opacity !== '' && +css.opacity < 0.98)) continue;
+        // For a fragment spanning the viewport edge, only sample the visible part.
+        var inset = Math.min(9, (right-left)*0.08);
+        proof.boxes.push({l:(left+inset)/w, r:(right-inset)/w, t:(top+4)/h, b:(bottom-4)/h,
+          rgb: (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]});
+      }
+    }
+    return proof;
   }
 
   function sentenceRects(el) {
@@ -1913,14 +1983,14 @@
 
   // Re-measure real document geometry only once a drag/animation settles.
   function flushPendingLayout() {
-    if (!S.turn && !S.holdingChapter) {
+    if (!S.turn && !S.holdingChapter && !S.nativeStage) {
       var pending = S.pendingNeighbors;
       S.pendingNeighbors = {};
       Object.keys(pending).forEach(function(kind) {
         setNeighbor(kind, pending[kind].html, pending[kind].baseUrl);
       });
     }
-    if (S.pendingLayoutRefresh && S.enabled && !S.turn && !S.holdingChapter) {
+    if (S.pendingLayoutRefresh && S.enabled && !S.turn && !S.holdingChapter && !S.nativeStage) {
       API.recalc();
       return true;
     }
@@ -2356,7 +2426,7 @@
   }
 
   function setNeighbor(kind, html, baseUrl) {
-    if (S.turn || S.holdingChapter) {
+    if (S.turn || S.holdingChapter || S.nativeStage) {
       S.pendingNeighbors[kind] = {html: html, baseUrl: baseUrl};
       return;
     }
@@ -2444,6 +2514,7 @@
      * `overflow: hidden` wins again.
      */
     reassertStyles: function (remeasure) {
+      if (S.nativeStage) { S.pendingLayoutRefresh = true; return API; }
       applyModeStyles();
       if (S.enabled && remeasure !== false) API.recalc();
       return API;
@@ -2479,7 +2550,7 @@
       if (typeof opts.condensePct === 'number' && isFinite(opts.condensePct)) {
         setLayoutOption('condensePct', clamp(Math.round(opts.condensePct), 75, 125));
       }
-      if (layoutChanged) { S.stageStale = true; S.neighborLayoutDirty=true; applyModeStyles(); }
+      if (layoutChanged) { S.stageStale = true; S.neighborLayoutDirty=true; if (S.nativeStage) { S.nativeStage = null; API.recalc(); } else applyModeStyles(); }
       if (typeof opts.dragGain === 'number' && opts.dragGain > 0) CFG.dragGain = opts.dragGain;
       if (typeof opts.ghostText === 'boolean') {
         CFG.ghostText = opts.ghostText;
@@ -2514,6 +2585,7 @@
           CFG.marginLeftPx = null;
           CFG.marginRightPx = null;
           S.neighborLayoutDirty=true;
+          S.nativeStage = null;
           applyModeStyles();
           API.recalc();
         }
@@ -2528,6 +2600,7 @@
           CFG.condensePct = clamped;
           S.stageStale = true;
           S.neighborLayoutDirty = true;
+          S.nativeStage = null;
           applyModeStyles();
           API.recalc();
         }
@@ -2538,6 +2611,7 @@
     setEnabled: function (on) {
       var next = !!on;
       S.enabled = next;
+      S.nativeStage = null;
       global.__lexiPagedMode = next;
       applyModeStyles();
       if (S.enabled) {
@@ -2572,7 +2646,7 @@
       // A font change can alter the previous chapter's page count without
       // changing the viewport width. Refresh its single probe on the final recalc.
       S.neighborLayoutDirty=true;
-      if (!S.enabled || S.turn || S.holdingChapter || !document.body) return API;
+      if (!S.enabled || S.turn || S.holdingChapter || S.nativeStage || !document.body) return API;
       S.styleAnchor = findVisibleAnchor();
       return API;
     },
@@ -2586,12 +2660,13 @@
       // Background image/font/viewport/style refreshes must not destroy an
       // active turn (which otherwise snaps back to the original page). A
       // numeric explicit navigation request still takes precedence.
-      if ((S.turn || S.holdingChapter) && typeof jumpToPage !== 'number') {
+      if ((S.turn || S.holdingChapter || S.nativeStage) && typeof jumpToPage !== 'number') {
         S.pendingLayoutRefresh = true;
         return API;
       }
       S.pendingLayoutRefresh = false;
       if (typeof jumpToPage === 'number') {
+        S.nativeStage = null;
         S.styleAnchor = null;
         S.holdingChapter = false;
         S.boundaryRestoreRatio = null;
@@ -2911,7 +2986,7 @@
       S.vh = 0;
       S.paper = null;
       S.stageStale = true;
-      if (!S.turn && !S.holdingChapter) destroyStage();
+      if (!S.turn && !S.holdingChapter && !S.nativeStage) destroyStage();
       return API;
     },
 
@@ -2934,6 +3009,7 @@
      */
     setNativeCompositorEnabled: function (on) {
       S.nativeCompositor = !!on;
+      if (!on && S.nativeStage) { S.nativeStage = null; jumpTo(S.index, false); flushPendingLayout(); }
       if (S.nativeCompositor) {
         G.active = false;
         G.mode = 'pending';
@@ -2951,11 +3027,11 @@
      * Returns logical turn target metadata for the native compositor without
      * mutating page state, persisting progress, or triggering animations.
      */
-    getNativeTurnInfo: function (delta) {
+    getNativeTurnInfo: function (delta, includePaintProof) {
       var vertical = isVerticalScrollerActive();
       var dir = (delta || 0) >= 0 ? 'next' : 'prev';
       var paper = paperColors();
-      var target = (!S.enabled || vertical || S.holdingChapter)
+      var target = (!S.enabled || vertical || S.holdingChapter || S.nativeStage)
         ? { allowed: false, targetKind: 'same-chapter', targetPageIndex: S.index }
         : canTurn(dir);
       var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
@@ -2973,6 +3049,7 @@
         hasPrev: S.chapters.hasPrev !== false,
         hasNext: S.chapters.hasNext !== false,
         documentToken: token,
+        captureProof: !vertical && target.allowed && includePaintProof !== false ? nativeCaptureProof() : null,
         bg: themeBg(),
         isDark: paper.flap === CFG.paperDark
       });
@@ -2983,45 +3060,61 @@
      * underneath the outgoing snapshot. Does NOT persist progress, clear
      * restoreRatio, or emit onPageTurnCommitted / onPagedPositionChanged.
      */
-    stageNativeTarget: function (page) {
-      if (!S.enabled || isVerticalScrollerActive()) return false;
-      var clamped = clamp(typeof page === 'number' ? page : S.index, 0, Math.max(0, S.total - 1));
-      jumpTo(clamped, false);
+    stageNativeTarget: function (page, expectedRevision, sequence, fromPage) {
+      if (!S.enabled || isVerticalScrollerActive() || S.nativeStage ||
+          expectedRevision !== S.layoutRevision || fromPage !== S.index ||
+          !Number.isSafeInteger(sequence) || sequence <= S.lastNativeSequence ||
+          !Number.isInteger(page) || page < 0 || page >= S.total || page === fromPage) return false;
+      S.lastNativeSequence = sequence;
+      S.nativeStage = { page: page, from: fromPage, revision: expectedRevision, sequence: sequence };
+      jumpTo(page, false);
       return true;
     },
 
-    /**
-     * Commits a staged native turn exactly once. Rejects stale layoutRevision
-     * calls so an obsolete turn can never overwrite a reflowed chapter.
-     */
-    commitNativeTarget: function (page, expectedRevision) {
-      if (!S.enabled || isVerticalScrollerActive()) return false;
-      if (expectedRevision != null && expectedRevision !== S.layoutRevision) return false;
-      var targetPage = clamp(typeof page === 'number' ? page : S.index, 0, Math.max(0, S.total - 1));
+    /** A staged turn can be consumed once; Instant may commit only from its stated origin. */
+    commitNativeTarget: function (page, expectedRevision, sequence, fromPage) {
+      if (!S.enabled || isVerticalScrollerActive() || expectedRevision !== S.layoutRevision ||
+          fromPage !== S.index || !Number.isSafeInteger(sequence) ||
+          !Number.isInteger(page) || page < 0 || page >= S.total || page === fromPage) return false;
+      var staged = S.nativeStage;
+      if (staged) {
+        if (staged.sequence !== sequence || staged.page !== page ||
+            staged.revision !== expectedRevision || staged.from !== fromPage) return false;
+      } else {
+        if (sequence <= S.lastNativeSequence) return false;
+        S.lastNativeSequence = sequence;
+      }
+      S.nativeStage = null;
       S.restoreRatio = null;
-      S.index = targetPage;
+      S.index = page;
       userPageNavigation();
       jumpTo(S.index, false);
       hideStage();
       S.turn = null;
+      // Late layout must follow the destination, not the origin's retained text anchor.
+      S.viewportAnchor = findVisibleAnchor();
       callBridge('onPageTurnCommitted');
       if (global.lexiRepaintWordHighlight) global.lexiRepaintWordHighlight();
       if (!flushPendingLayout()) notifyPageState();
       return true;
     },
 
-    /**
-     * Restores the live strip to `page` after a cancelled/failed native turn.
-     * Emits zero commit events, zero haptics, and keeps restoreRatio intact.
-     */
-    cancelNativeTarget: function (page) {
-      if (!S.enabled || isVerticalScrollerActive()) return false;
-      var restorePage = clamp(typeof page === 'number' ? page : S.index, 0, Math.max(0, S.total - 1));
-      jumpTo(restorePage, false);
+    /** Restore only the transaction that owns the staging transform. */
+    cancelNativeTarget: function (page, sequence) {
+      var staged = S.nativeStage;
+      if (!S.enabled || isVerticalScrollerActive() || !staged ||
+          staged.sequence !== sequence || staged.from !== page) return false;
+      S.nativeStage = null;
+      jumpTo(S.index, false);
       hideStage();
       S.turn = null;
       flushPendingLayout();
       return true;
+    },
+
+    /** Capture proof contains geometry and colors only, never publication text. */
+    getNativeCaptureProof: function (includeBoxes) {
+      return JSON.stringify(nativeCaptureProof(includeBoxes));
     },
 
     geometry: function (dir, progress, fingerYRatio) {
@@ -3288,7 +3381,7 @@
         // chapter geometry. In particular, creating clones must not cancel
         // the animation that created them.
         if (S.enabled && document.body && document.body.contains(t)) {
-          if (!S.turn && !S.holdingChapter && S.restoreRatio == null) S.styleAnchor = S.viewportAnchor;
+          if (!S.turn && !S.holdingChapter && !S.nativeStage && S.restoreRatio == null) S.styleAnchor = S.viewportAnchor;
           API.recalc();
         }
       }
@@ -3300,7 +3393,7 @@
         document.fonts.ready.then(function () {
           if (S.enabled) {
             S.neighborLayoutDirty = true;
-            if (!S.turn && !S.holdingChapter && S.restoreRatio == null) S.styleAnchor = S.viewportAnchor;
+            if (!S.turn && !S.holdingChapter && !S.nativeStage && S.restoreRatio == null) S.styleAnchor = S.viewportAnchor;
             API.recalc();
           }
         });

@@ -62,6 +62,40 @@ class PageTurnCompositorModelTest {
     }
 
     @Test
+    fun `paint proof rejects observed 110 to 26 px flattening and accepts sparse valid page`() {
+        val proof = com.example.ui.components.SnapshotPaintProof(
+            5, 8, 2L, "9", 294.0, 640.0,
+            listOf(com.example.ui.components.SnapshotPaintBox(0.07, 0.93, 0.07, 0.23, 0x202018))
+        )
+        val paper = 0xfff0e6d3.toInt()
+        val box = 0xff202018.toInt()
+        fun pixels(height: Int): (Int, Int) -> Int = { x, y ->
+            if (x in 10..283 && y in 40 until 40 + height) box else paper
+        }
+        assertTrue(proof.matchesPixels(294, 640, paper, pixels(110)))
+        assertFalse(proof.matchesPixels(294, 640, paper, pixels(26)))
+        assertFalse(proof.matchesPixels(294, 640, paper) { _, _ -> 0 })
+        assertFalse(proof.fits(294, 200))
+        assertTrue(proof.copy(boxes = emptyList()).matchesPixels(294, 640, paper) { _, _ -> paper })
+    }
+
+    @Test
+    fun `capture geometry fallback records instant not selected animation`() {
+        val coord = PageTurnCoordinator()
+        val req = makeRequest(coord, style = PageTurnStyle.CURL_SHADOW)
+        assertTrue(coord.beginTurn(req))
+        val events = coord.completeCaptureFallback(req.identity, 130L, EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH)
+        assertEquals(1, events.filterIsInstance<TurnTransitionEvent.CommitDestination>().size)
+        val rec = events.filterIsInstance<TurnTransitionEvent.RecordTelemetry>().single().record
+        assertEquals(PageTurnStyle.CURL_SHADOW, rec.selectedStyle)
+        assertEquals(PageTurnStyle.NONE, rec.effectiveStyle)
+        assertEquals(EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH, rec.reason)
+        assertEquals(TurnBackend.NATIVE_INSTANT, rec.backend)
+        assertEquals(TurnOutcome.COMMITTED, rec.outcome)
+        assertTrue(coord.completeCaptureFallback(req.identity, 140L, EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH).isEmpty())
+    }
+
+    @Test
     fun `same chapter curl commits once and records matching selected and effective style`() {
         val coord = PageTurnCoordinator()
         val req = makeRequest(coord, style = PageTurnStyle.CURL_SHADOW, interactive = true)

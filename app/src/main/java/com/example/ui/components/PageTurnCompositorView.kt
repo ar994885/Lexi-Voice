@@ -5,6 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.HardwareRenderer
+import android.graphics.PixelFormat
+import android.graphics.RenderNode
+import android.media.ImageReader
+import android.os.Build
+import android.util.Log
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -24,9 +30,50 @@ internal sealed class SnapshotCaptureResult {
 
 internal interface ViewportSnapshotCapturer {
     fun capture(view: View, paperColor: Int, slot: SnapshotSlot): SnapshotCaptureResult
+    fun captureVerified(view: View, paperColor: Int, slot: SnapshotSlot, proof: SnapshotPaintProof?): SnapshotCaptureResult =
+        capture(view, paperColor, slot)
     fun getCached(slot: SnapshotSlot): Bitmap?
     fun recycleAll()
     fun stats(): SnapshotPoolStats
+}
+
+internal data class SnapshotPaintBox(val left: Double, val right: Double, val top: Double, val bottom: Double, val rgb: Int)
+internal data class SnapshotPaintProof(
+    val page: Int, val revision: Int, val sequence: Long, val token: String,
+    val width: Double, val height: Double, val boxes: List<SnapshotPaintBox>, val positioned: Boolean = true
+) {
+    fun fits(widthPx: Int, heightPx: Int): Boolean =
+        positioned && width > 0 && height > 0 && widthPx > 0 && heightPx > 0 &&
+            kotlin.math.abs(widthPx / width - heightPx / height) <= 0.06 * (widthPx / width)
+
+    /** A flattened colored block paints near-paper where the DOM says its opaque background exists. */
+    fun matches(bitmap: Bitmap, paperColor: Int): Boolean =
+        !bitmap.isRecycled && matchesPixels(bitmap.width, bitmap.height, paperColor, bitmap::getPixel)
+
+    fun matchesPixels(widthPx: Int, heightPx: Int, paperColor: Int, pixelAt: (Int, Int) -> Int): Boolean {
+        if (!fits(widthPx, heightPx)) return false
+        fun distance(a: Int, b: Int): Int = maxOf(
+            kotlin.math.abs(((a ushr 16) and 255) - ((b ushr 16) and 255)),
+            kotlin.math.abs(((a ushr 8) and 255) - ((b ushr 8) and 255)),
+            kotlin.math.abs((a and 255) - (b and 255))
+        )
+        for (box in boxes) {
+            if (distance(box.rgb, paperColor) < 95) continue
+            var emptyRows = 0
+            for (fy in doubleArrayOf(0.18, 0.45, 0.72, 0.90)) {
+                val y = ((box.top + (box.bottom - box.top) * fy) * heightPx).toInt().coerceIn(0, heightPx - 1)
+                var nearPaper = 0
+                for (fx in doubleArrayOf(0.0, 0.2, 0.5, 0.8, 1.0)) {
+                    val x = ((box.left + (box.right - box.left) * fx) * widthPx).toInt().coerceIn(0, widthPx - 1)
+                    val pixel = pixelAt(x, y)
+                    if ((pixel ushr 24) < 128 || distance(pixel, paperColor) < 35) nearPaper++
+                }
+                if (nearPaper >= 4) emptyRows++
+            }
+            if (emptyRows >= 2) return false
+        }
+        return true
+    }
 }
 
 internal enum class SnapshotSlot {
@@ -117,25 +164,21 @@ internal class WebViewViewportSnapshotCapturer(
 ) : ViewportSnapshotCapturer {
     private val sampleBuffer = IntArray(64)
 
-    override fun capture(view: View, paperColor: Int, slot: SnapshotSlot): SnapshotCaptureResult {
+    override fun capture(view: View, paperColor: Int, slot: SnapshotSlot): SnapshotCaptureResult =
+        captureVerified(view, paperColor, slot, null)
+
+    override fun captureVerified(view: View, paperColor: Int, slot: SnapshotSlot, proof: SnapshotPaintProof?): SnapshotCaptureResult {
         val w = view.width
         val h = view.height
         if (w <= 0 || h <= 0 || !view.isAttachedToWindow) {
             return SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_UNSUPPORTED)
         }
+        if (proof != null && !proof.fits(w, h)) {
+            return SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH)
+        }
         val bitmap = pool.acquire(slot, w, h)
             ?: return SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_FAILED)
-        return try {
-            bitmap.eraseColor(paperColor)
-            val canvas = Canvas(bitmap)
-            // Keep view coordinates aligned with the visible viewport even if a native scroll exists.
-            val scrollX = view.scrollX
-            val scrollY = view.scrollY
-            if (scrollX != 0 || scrollY != 0) {
-                canvas.translate(-scrollX.toFloat(), -scrollY.toFloat())
-            }
-            view.draw(canvas)
-            // Validate captured pixels using a bounded 8x8 stride sample.
+        fun valid(): Boolean {
             var idx = 0
             for (sy in 0 until 8) {
                 val py = ((sy + 0.5f) * h / 8f).toInt().coerceIn(0, h - 1)
@@ -144,13 +187,84 @@ internal class WebViewViewportSnapshotCapturer(
                     sampleBuffer[idx++] = bitmap.getPixel(px, py)
                 }
             }
-            if (!hasVisibleSampleAlpha(sampleBuffer)) {
-                SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_BLANK)
-            } else {
+            return hasVisibleSampleAlpha(sampleBuffer) && (proof == null || proof.matches(bitmap, paperColor))
+        }
+        return try {
+            // Do not prefill opaque paper before checking that anything was painted.
+            bitmap.eraseColor(Color.TRANSPARENT)
+            val canvas = Canvas(bitmap)
+            canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+            view.draw(canvas)
+            if (valid()) {
                 SnapshotCaptureResult.Success(bitmap)
+            } else if (Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated &&
+                captureHardware(view, bitmap) && valid()) {
+                Log.d("LexiReaderRender", "native snapshot recovered with hardware raster")
+                SnapshotCaptureResult.Success(bitmap)
+            } else {
+                Log.w("LexiReaderRender", "native snapshot rejected: paint geometry mismatch")
+                SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_GEOMETRY_MISMATCH)
             }
         } catch (_: Throwable) {
             SnapshotCaptureResult.Failure(EffectiveTurnReason.CAPTURE_FAILED)
+        }
+    }
+
+    // Only a recovery path for a software raster that demonstrably disagrees with the DOM.
+    // A hardware RecordingCanvas avoids reusing software-painted multicolumn fragments.
+    @android.annotation.TargetApi(29)
+    private fun captureHardware(view: View, target: Bitmap): Boolean {
+        val width = target.width
+        val height = target.height
+        var reader: ImageReader? = null
+        var renderer: HardwareRenderer? = null
+        return try {
+            val images = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            reader = images
+            val hw = HardwareRenderer()
+            renderer = hw
+            hw.setOpaque(false)
+            hw.setSurface(images.surface)
+            val node = RenderNode("LexiViewportCapture")
+            node.setPosition(0, 0, width, height)
+            val canvas = node.beginRecording(width, height)
+            try {
+                canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+                view.draw(canvas)
+            } finally {
+                node.endRecording()
+            }
+            hw.setContentRoot(node)
+            val sync = hw.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+            val errors = HardwareRenderer.SYNC_FRAME_DROPPED or HardwareRenderer.SYNC_CONTEXT_IS_STOPPED or
+                HardwareRenderer.SYNC_LOST_SURFACE_REWARD_IF_FOUND
+            if (sync and errors != 0) return false
+            val image = images.acquireLatestImage() ?: return false
+            image.use {
+                val plane = it.planes.singleOrNull() ?: return false
+                if (plane.pixelStride != 4) return false
+                val bytes = plane.buffer
+                val row = ByteArray(width * 4)
+                val colors = IntArray(width)
+                for (y in 0 until height) {
+                    val offset = y * plane.rowStride
+                    if (offset + row.size > bytes.limit()) return false
+                    bytes.position(offset)
+                    bytes.get(row)
+                    for (x in 0 until width) {
+                        val i = x * 4
+                        colors[x] = Color.argb(row[i + 3].toInt() and 255,
+                            row[i].toInt() and 255, row[i + 1].toInt() and 255, row[i + 2].toInt() and 255)
+                    }
+                    target.setPixels(colors, 0, width, 0, y, width, 1)
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            renderer?.destroy()
+            reader?.close()
         }
     }
 
@@ -341,6 +455,9 @@ internal class PageTurnCompositorView(context: Context) : View(context) {
         val outBmp = outgoingBitmap ?: return
         if (outBmp.isRecycled) return
 
+        // Never geometrically stretch a viewport snapshot. A size change must be
+        // interrupted by the owner, or use the actual retained WebView instead.
+        if (outBmp.width != width || outBmp.height != height) return
         dstRect.set(0f, 0f, w, h)
         if (holdingOutgoingOnly) {
             canvas.drawColor(paperColor)
@@ -348,8 +465,12 @@ internal class PageTurnCompositorView(context: Context) : View(context) {
             return
         }
         val inBmp = incomingBitmap ?: return
-        if (inBmp.isRecycled) return
+        if (inBmp.isRecycled || inBmp.width != width || inBmp.height != height) return
 
+        if (progress <= 0f || progress >= 1f) {
+            canvas.drawBitmap(if (progress >= 1f) inBmp else outBmp, null, dstRect, bitmapPaint)
+            return
+        }
         when (style) {
             PageTurnStyle.CURL_SHADOW -> drawCurl(canvas, outBmp, inBmp, w, h)
             PageTurnStyle.SLIDE -> drawSlide(canvas, outBmp, inBmp, w, h)

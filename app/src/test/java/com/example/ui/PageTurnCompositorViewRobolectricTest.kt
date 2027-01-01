@@ -92,6 +92,31 @@ class PageTurnCompositorViewRobolectricTest {
     }
 
     @Test
+    fun `stable footnote geometry passes but flattened snapshot is rejected`() {
+        val proof = com.example.ui.components.SnapshotPaintProof(
+            page = 5, revision = 8, sequence = 2L, token = "9", width = 294.0, height = 640.0,
+            boxes = listOf(com.example.ui.components.SnapshotPaintBox(
+                0.07, 0.93, 0.07, 0.23, 0x202018
+            ))
+        )
+        val paper = Color.rgb(240, 230, 211)
+        val bitmap = Bitmap.createBitmap(294, 640, Bitmap.Config.ARGB_8888)
+        // Simulate the observed block on a normal page, then a 4.2x squashed raster.
+        val box = Color.rgb(32, 32, 24)
+        fun paint(height: Int) {
+            bitmap.eraseColor(paper)
+            val row = IntArray(274) { box }
+            for (y in 40 until 40 + height) bitmap.setPixels(row, 0, 274, 10, y, 274, 1)
+        }
+        paint(110)
+        assertTrue(proof.matches(bitmap, paper))
+        paint(26)
+        assertTrue(!proof.matches(bitmap, paper))
+        assertTrue(!proof.fits(294, 200))
+        bitmap.recycle()
+    }
+
+    @Test
     fun `chapter surface preserves held compositor overlay across candidate load and clears on dispose`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         var destroyed = 0
@@ -358,9 +383,11 @@ class PageTurnCompositorViewRobolectricTest {
         callbacks[0]?.onReceiveValue(
             "\"{\\\"allowed\\\":true,\\\"targetKind\\\":\\\"same-chapter\\\",\\\"targetPageIndex\\\":2,\\\"page\\\":1,\\\"total\\\":5,\\\"layoutRevision\\\":4,\\\"isRtl\\\":false,\\\"isVertical\\\":false,\\\"hasPrev\\\":true,\\\"hasNext\\\":true,\\\"documentToken\\\":\\\"9\\\"}\""
         )
-        assertEquals(1, evaluated.count { it.contains("commitNativeTarget(2, 4)") })
+        assertEquals(1, evaluated.count { it.contains("commitNativeTarget(2, 4, 1, 1)") })
         assertEquals(0, telemetry.size)
+        assertTrue(controller.hasPendingOrActiveTurn)
         callbacks[1]?.onReceiveValue("true")
+        assertTrue(!controller.hasPendingOrActiveTurn)
         assertEquals(1, telemetry.size)
         assertEquals(com.example.ui.components.TurnOutcome.COMMITTED, telemetry.single().outcome)
         assertEquals(PageTurnStyle.NONE, telemetry.single().effectiveStyle)
@@ -389,7 +416,7 @@ class PageTurnCompositorViewRobolectricTest {
         callbacks[0]?.onReceiveValue(
             "\"{\\\"allowed\\\":true,\\\"targetKind\\\":\\\"same-chapter\\\",\\\"targetPageIndex\\\":0,\\\"page\\\":1,\\\"total\\\":5,\\\"layoutRevision\\\":4,\\\"isRtl\\\":false,\\\"isVertical\\\":false,\\\"hasPrev\\\":true,\\\"hasNext\\\":true,\\\"documentToken\\\":\\\"9\\\"}\""
         )
-        assertEquals(1, evaluated.count { it.contains("commitNativeTarget(0, 4)") })
+        assertEquals(1, evaluated.count { it.contains("commitNativeTarget(0, 4, 2, 1)") })
         callbacks[1]?.onReceiveValue("false")
         assertEquals(1, telemetry.size)
         assertEquals(com.example.ui.components.TurnOutcome.ERROR, telemetry.single().outcome)
@@ -456,15 +483,18 @@ class PageTurnCompositorViewRobolectricTest {
         callbacks[0]?.onReceiveValue(
             "\"{\\\"allowed\\\":true,\\\"targetKind\\\":\\\"same-chapter\\\",\\\"targetPageIndex\\\":2,\\\"page\\\":1,\\\"total\\\":5,\\\"layoutRevision\\\":2,\\\"isRtl\\\":false,\\\"isVertical\\\":false,\\\"hasPrev\\\":true,\\\"hasNext\\\":true,\\\"documentToken\\\":\\\"12\\\"}\""
         )
-        assertTrue(evaluated.any { it.contains("stageNativeTarget(2)") })
+        assertTrue(evaluated.any { it.contains("stageNativeTarget(2, 2, 1, 1)") })
         callbacks[1]?.onReceiveValue("false")
-
+        assertTrue(controller.hasPendingOrActiveTurn)
+        assertEquals(0, telemetry.size)
+        assertTrue(evaluated.any { it.contains("cancelNativeTarget(1, 1)") })
+        callbacks[2]?.onReceiveValue("false")
         assertTrue(!controller.hasPendingOrActiveTurn)
         assertEquals(View.GONE, compositor.visibility)
         assertEquals(1, telemetry.size)
         assertEquals(com.example.ui.components.TurnOutcome.ERROR, telemetry.single().outcome)
         assertEquals(com.example.ui.components.EffectiveTurnReason.TARGET_NOT_READY, telemetry.single().reason)
-        assertTrue(evaluated.any { it.contains("cancelNativeTarget(1)") })
+        assertTrue(evaluated.any { it.contains("cancelNativeTarget(1, 1)") })
         bmp.recycle()
     }
 

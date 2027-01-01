@@ -33,6 +33,7 @@ enum class EffectiveTurnReason {
     CAPTURE_UNSUPPORTED,
     CAPTURE_FAILED,
     CAPTURE_BLANK,
+    CAPTURE_GEOMETRY_MISMATCH,
     TARGET_NOT_READY,
     SURFACE_TIMEOUT,
     STALE_IDENTITY,
@@ -236,6 +237,21 @@ internal class PageTurnCoordinator(
         return emptyList()
     }
 
+    fun onBoundaryWithoutSnapshot(identity: TurnIdentity): Boolean {
+        val turn = activeTurn ?: return false
+        if (!isCurrent(identity) || phase != TurnPhase.PREPARING ||
+            turn.targetKind == TurnTargetKind.SAME_CHAPTER) return false
+        phase = TurnPhase.WAITING_FOR_CHAPTER_SURFACE
+        return true
+    }
+
+    /** Explicit, non-animated safety path; never report the selected animation as exercised. */
+    fun completeCaptureFallback(identity: TurnIdentity, nowMs: Long, reason: EffectiveTurnReason): List<TurnTransitionEvent> {
+        val turn = activeTurn ?: return emptyList()
+        if (!isCurrent(identity)) return emptyList()
+        return finishTurn(turn, nowMs, true, reason, TurnBackend.NATIVE_INSTANT, PageTurnStyle.NONE)
+    }
+
     fun onChapterSurfaceReady(identity: TurnIdentity, nowMs: Long): Boolean {
         val turn = activeTurn ?: return false
         if (!isCurrent(identity) || phase != TurnPhase.WAITING_FOR_CHAPTER_SURFACE) return false
@@ -392,7 +408,8 @@ internal class PageTurnCoordinator(
         nowMs: Long,
         commit: Boolean,
         reason: EffectiveTurnReason,
-        backend: TurnBackend
+        backend: TurnBackend,
+        effectiveStyle: PageTurnStyle = turn.selectedStyle
     ): List<TurnTransitionEvent> {
         val captureEnd = turn.incomingCapturedAtMs ?: turn.outgoingCapturedAtMs
         val captureMs = if (captureEnd != null) max(0L, captureEnd - turn.startedAtMs) else 0L
@@ -401,7 +418,7 @@ internal class PageTurnCoordinator(
         val totalMs = max(0L, nowMs - turn.startedAtMs)
         val record = TurnTelemetryRecord(
             selectedStyle = turn.selectedStyle,
-            effectiveStyle = turn.selectedStyle,
+            effectiveStyle = effectiveStyle,
             outcome = if (commit) TurnOutcome.COMMITTED else TurnOutcome.CANCELLED,
             reason = reason,
             backend = backend,
