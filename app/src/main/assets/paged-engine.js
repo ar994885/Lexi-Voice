@@ -1287,7 +1287,7 @@
     var marker = document.head && document.head.querySelector('meta[name="lexi-chapter-load"]');
     var proof = { page: S.nativeStage ? S.nativeStage.page : S.index,
       revision: S.layoutRevision, sequence: S.nativeStage ? S.nativeStage.sequence : 0,
-      token: marker ? marker.getAttribute('content') : '', width: w, height: h, positioned: true, boxes: [] };
+      token: marker ? marker.getAttribute('content') : '', width: w, height: h, positioned: true, boxes: [], textAnchors: [] };
     if (!document.body || !global.getComputedStyle || w <= 0 || h <= 0) return proof;
     if (!isVerticalScrollerActive()) {
       var actual = document.body.style.getPropertyValue('transform');
@@ -1344,6 +1344,63 @@
         var inset = Math.min(9, (right-left)*0.08);
         proof.boxes.push({l:(left+inset)/w, r:(right-inset)/w, t:(top+4)/h, b:(bottom-4)/h,
           rgb: (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]});
+      }
+    }
+    // Text-only pages previously had no pixel geometry evidence at all. For
+    // ordinary left-to-right paragraphs, retain only normalized line-start
+    // bounds and foreground color, never the text. Group text fragments on
+    // the same line so inline sentence spans cannot create false left edges.
+    // This is a bounded, conservative corroborating probe, not OCR.
+    if (!isRtlRoot() && !isVerticalScrollerActive() && document.createRange && document.createTreeWalker) {
+      var paras = document.body.querySelectorAll('p');
+      var candidates = [];
+      var processedNodes = 0;
+      for (var pi = 0; pi < Math.min(paras.length, 3000) && candidates.length < 24 && processedNodes < 96; pi++) {
+        var para = paras[pi];
+        var pr = para.getClientRects ? para.getClientRects() : [];
+        if (!Array.prototype.some.call(pr, visibleRect)) continue;
+        var ps = global.getComputedStyle(para);
+        if (ps.direction === 'rtl' || ps.visibility === 'hidden' ||
+            ps.textAlign === 'right' || ps.textAlign === 'center') continue;
+        var lines = [];
+        var walker = document.createTreeWalker(para, 4 /* SHOW_TEXT */);
+        var tn;
+        while (processedNodes < 96 && (tn = walker.nextNode())) {
+          processedNodes++;
+          if (!tn.nodeValue || !tn.nodeValue.trim()) continue;
+          var range = document.createRange();
+          range.selectNodeContents(tn);
+          var fragments = range.getClientRects();
+          var ns = global.getComputedStyle(tn.parentElement || para);
+          var ink = opaqueRgb(ns.color);
+          for (var fi = 0; fi < fragments.length; fi++) {
+            var fr = fragments[fi];
+            if (!visibleRect(fr) || fr.left < 0 || fr.right > w + 0.5 ||
+                fr.top < 0 || fr.bottom > h || fr.bottom - fr.top < 8) continue;
+            var line = lines.find(function(a) {
+              return Math.abs(a.top - fr.top) < 3 && Math.abs(a.bottom - fr.bottom) < 3;
+            });
+            if (!line) {
+              line = {left: fr.left, right: fr.right, top: fr.top, bottom: fr.bottom, ink: ink};
+              lines.push(line);
+            } else {
+              if (fr.left < line.left) { line.left = fr.left; line.ink = ink; }
+              line.right = Math.max(line.right, fr.right);
+            }
+          }
+        }
+        lines.forEach(function(line) {
+          if (line.ink && line.left >= 6 && line.left < w * 0.35 &&
+              line.right - line.left >= w * 0.22) candidates.push(line);
+        });
+      }
+      candidates.sort(function(a,b) { return a.top-b.top; });
+      // Sample across the viewport, not just the first paragraph.
+      var count = Math.min(8, candidates.length);
+      for (var ai = 0; ai < count; ai++) {
+        var line = candidates[Math.floor(ai * candidates.length / count)];
+        proof.textAnchors.push({l:line.left/w, t:line.top/h, b:line.bottom/h,
+          rgb:(line.ink[0]<<16)|(line.ink[1]<<8)|line.ink[2]});
       }
     }
     return proof;

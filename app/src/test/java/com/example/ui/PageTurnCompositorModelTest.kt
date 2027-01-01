@@ -80,6 +80,33 @@ class PageTurnCompositorModelTest {
     }
 
     @Test
+    fun `text anchors reject consistent shifted raster and retain aligned sparse pages`() {
+        val width = 588
+        val height = 1200
+        val paper = 0xfff0e6d3.toInt()
+        val ink = 0xff38322b.toInt()
+        // Reproduce the phone evidence: same paragraph, x=22 -> x=43 and
+        // otherwise opaque paper/ink, with no colored boxes for the old guard.
+        val anchors = listOf(210, 280, 480, 550, 700, 840).map { y ->
+            com.example.ui.components.SnapshotTextAnchor(22.0 / width, y.toDouble() / height,
+                (y + 24.0) / height, ink)
+        }
+        val proof = com.example.ui.components.SnapshotPaintProof(
+            0, 2, 1, "8", width.toDouble(), height.toDouble(), emptyList(), textAnchors = anchors)
+        fun raster(dx: (Int) -> Int): (Int, Int) -> Int = { x, y ->
+            val line = anchors.indexOfFirst { y in (it.top * height).toInt()+4..(it.bottom * height).toInt()-4 }
+            if (line >= 0 && x in (22 + dx(line))..(320 + dx(line)) && (x - 22 - dx(line)) % 10 < 4) ink else paper
+        }
+        assertTrue(proof.matchesPixels(width, height, paper, raster { 0 }))
+        assertTrue(proof.matchesPixels(width, height, paper, raster { 5 }))
+        assertFalse(proof.matchesPixels(width, height, paper, raster { 21 }))
+        assertTrue(proof.matchesPixels(width, height, paper, raster { if (it == 2) 21 else 0 }))
+        // Don't reject a real blank/sparse page, or infer motion from one line.
+        assertTrue(proof.copy(textAnchors = anchors.take(2)).matchesPixels(width, height, paper, raster { 21 }))
+        assertTrue(proof.matchesPixels(width, height, paper) { _, _ -> paper })
+    }
+
+    @Test
     fun `capture geometry fallback records instant not selected animation`() {
         val coord = PageTurnCoordinator()
         val req = makeRequest(coord, style = PageTurnStyle.CURL_SHADOW)

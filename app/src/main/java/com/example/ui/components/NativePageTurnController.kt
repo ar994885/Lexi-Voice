@@ -678,8 +678,17 @@ internal class NativePageTurnController(
                     add(SnapshotPaintBox(l, r, t, bottom, b.optInt("rgb")))
             }
         }
+        val anchorArray = obj.optJSONArray("textAnchors")
+        val anchors = buildList {
+            for (i in 0 until minOf(anchorArray?.length() ?: 0, 8)) {
+                val a = anchorArray?.optJSONObject(i) ?: continue
+                val l = a.optDouble("l"); val t = a.optDouble("t"); val b = a.optDouble("b")
+                if (l in 0.0..1.0 && t in 0.0..1.0 && b in 0.0..1.0 && b > t)
+                    add(SnapshotTextAnchor(l, t, b, a.optInt("rgb")))
+            }
+        }
         return SnapshotPaintProof(obj.optInt("page", -1), obj.optInt("revision", -1),
-            obj.optLong("sequence", -1L), obj.optString("token"), width, height, boxes, obj.optBoolean("positioned", false))
+            obj.optLong("sequence", -1L), obj.optString("token"), width, height, boxes, obj.optBoolean("positioned", false), anchors)
     }
 
     private fun readCaptureProof(webView: WebView, includeBoxes: Boolean = true, callback: (SnapshotPaintProof?) -> Unit) {

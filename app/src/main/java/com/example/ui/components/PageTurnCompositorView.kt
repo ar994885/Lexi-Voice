@@ -38,9 +38,11 @@ internal interface ViewportSnapshotCapturer {
 }
 
 internal data class SnapshotPaintBox(val left: Double, val right: Double, val top: Double, val bottom: Double, val rgb: Int)
+internal data class SnapshotTextAnchor(val left: Double, val top: Double, val bottom: Double, val rgb: Int)
 internal data class SnapshotPaintProof(
     val page: Int, val revision: Int, val sequence: Long, val token: String,
-    val width: Double, val height: Double, val boxes: List<SnapshotPaintBox>, val positioned: Boolean = true
+    val width: Double, val height: Double, val boxes: List<SnapshotPaintBox>, val positioned: Boolean = true,
+    val textAnchors: List<SnapshotTextAnchor> = emptyList()
 ) {
     fun fits(widthPx: Int, heightPx: Int): Boolean =
         positioned && width > 0 && height > 0 && widthPx > 0 && heightPx > 0 &&
@@ -72,6 +74,43 @@ internal data class SnapshotPaintProof(
             }
             if (emptyRows >= 2) return false
         }
+        // A capture may be opaque and have correct box heights, yet re-rasterize
+        // every line several percent away from its DOM position. Detect only
+        // repeated, directional displacement on well-contrasted ordinary text.
+        // Unmeasurable/sparse lines are inconclusive, not grounds for fallback.
+        var measured = 0
+        var leftDrifts = 0
+        var rightDrifts = 0
+        val searchPx = (widthPx * 0.065).toInt().coerceAtLeast(8)
+        val tolerancePx = (widthPx * 0.018).toInt().coerceAtLeast(4)
+        val xStep = (widthPx / 588).coerceAtLeast(1)
+        for (anchor in textAnchors.take(8)) {
+            if (distance(anchor.rgb, paperColor) < 120) continue
+            val expected = (anchor.left * widthPx).toInt()
+            val top = (anchor.top * heightPx).toInt().coerceIn(0, heightPx - 1)
+            val bottom = (anchor.bottom * heightPx).toInt().coerceIn(0, heightPx - 1)
+            val span = bottom - top
+            if (span < 8) continue
+            val y0 = top + span / 5
+            val y1 = bottom - span / 5
+            val yStep = (span / 10).coerceAtLeast(1)
+            var firstInk: Int? = null
+            for (x in (expected - searchPx).coerceAtLeast(0)..(expected + searchPx).coerceAtMost(widthPx - 1) step xStep) {
+                var inkHits = 0
+                for (y in y0..y1 step yStep) {
+                    val pixel = pixelAt(x, y)
+                    if ((pixel ushr 24) >= 128 && distance(pixel, anchor.rgb) < 105 &&
+                        distance(pixel, paperColor) > 100) inkHits++
+                }
+                if (inkHits >= 2) { firstInk = x; break }
+            }
+            val actual = firstInk ?: continue
+            measured++
+            if (actual - expected > tolerancePx) rightDrifts++
+            if (expected - actual > tolerancePx) leftDrifts++
+        }
+        val consistentDrifts = maxOf(leftDrifts, rightDrifts)
+        if (measured >= 3 && consistentDrifts >= 3 && consistentDrifts * 4 >= measured * 3) return false
         return true
     }
 }
