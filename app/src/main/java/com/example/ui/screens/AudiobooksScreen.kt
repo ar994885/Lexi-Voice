@@ -77,6 +77,7 @@ import com.example.overlay.FloatingOverlayState
 import com.example.overlay.UnifiedOverlaySource
 import com.example.ui.AudiobooksViewModel
 import com.example.ui.components.LexiCard
+import com.example.ui.components.LexiPullToRefreshBox
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSectionHeader
 import java.util.Locale
@@ -354,14 +355,20 @@ fun AudiobooksScreen(
                 }
             }
 
-            if (audiobooks.isEmpty()) {
-                ListenEmptyState(
-                    onImport = { openM4bLauncher.launch(arrayOf("audio/*", "*/*")) },
-                    onScan = { viewModel.scanFoldersForM4b() },
-                    onCreateFromBook = onOpenStudio,
-                    onOpenQuickListen = onOpenQuickListen
-                )
-            } else {
+            LexiPullToRefreshBox(
+                isRefreshing = isScanning,
+                onRefresh = { viewModel.scanFoldersForM4b() },
+                modifier = Modifier.weight(1f),
+                testTag = "listen_pull_to_refresh"
+            ) {
+                if (audiobooks.isEmpty()) {
+                    ListenEmptyState(
+                        onImport = { openM4bLauncher.launch(arrayOf("audio/*", "*/*")) },
+                        onScan = { viewModel.scanFoldersForM4b() },
+                        onCreateFromBook = onOpenStudio,
+                        onOpenQuickListen = onOpenQuickListen
+                    )
+                } else {
                 LazyColumn(
                     contentPadding = PaddingValues(start = chromeSpace(8,16), end = chromeSpace(8,16), top = 8.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(chromeSpace(6,12)),
@@ -435,6 +442,7 @@ fun AudiobooksScreen(
                         Spacer(Modifier.height(4.dp))
                         QuickListenRow(onClick = onOpenQuickListen)
                     }
+                }
                 }
             }
         }

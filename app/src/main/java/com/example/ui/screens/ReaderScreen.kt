@@ -217,7 +217,8 @@ fun ReaderScreen(
     onOpenBookDetails: (Long) -> Unit = {},
     onExportEditedBook: (Long) -> Unit = {},
     onRegisterVolumeKeyHandler: (((Int) -> Boolean)?) -> Unit = {},
-    initialBookmarks:Boolean=false,
+    initialBookmarks: Boolean = false,
+    initialReaderTour: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -533,6 +534,10 @@ fun ReaderScreen(
     var webViewContainerSize by remember { mutableStateOf(IntSize.Zero) }
     var selectionPillSize by remember { mutableStateOf(IntSize.Zero) }
     var showQuickRuleDialog by remember { mutableStateOf(false) }
+    var showShareChapterSheet by remember { mutableStateOf(false) }
+    var activeReaderTourKey by remember(bookId, initialReaderTour) { mutableStateOf(initialReaderTour) }
+    val allLibraryBooks by remember { app.database.bookDao().observeAllVisibleBooks() }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
     // Seeds are delivered by the current open request. Including the
     // loaded book key handles a saved chapter whose index is also the loading
     // placeholder (0). Subsequent chapter navigation explicitly supplies zero.
@@ -863,7 +868,7 @@ fun ReaderScreen(
         uiState.book?.id == bookId && !showAppearanceSheet && !showMoreMenu && !showToolbarEditor && !showTtsSheet &&
         !showTocSheet && !showBookmarksSheet && !showImagesDrawer && !showNotesDrawer &&
         !showSearchSheet && !showEditedTermsSheet && !showCharacterCastSheet && !noteDraftOpen && noteTargetId == null &&
-        !showCustomCssDialog && !showCustomThemeDialog && !showQuickRuleDialog && !utilityState.blocksReading
+        !showCustomCssDialog && !showCustomThemeDialog && !showQuickRuleDialog && !showShareChapterSheet && !utilityState.blocksReading
     LaunchedEffect(readerSessionId,countReaderTime) {
         if (!countReaderTime) return@LaunchedEffect
         timeClock.checkpoint(android.os.SystemClock.uptimeMillis(),true)
@@ -1237,6 +1242,7 @@ fun ReaderScreen(
                 ExportChaptersActivity.launchForBook(context=context,title=book.title,author=book.author,
                     fileKey=book.fileKey,isDirectPath=book.isDirectPath,coverPath=book.coverPath)
             }
+            ReaderToolbarAction.SHARE_CHAPTER->{showMoreMenu=false;showShareChapterSheet=true}
             ReaderToolbarAction.BOOK_DETAILS->{freezeViewport();onOpenBookDetails(bookId)}
             ReaderToolbarAction.PERFORMANCE->{if(!showPerformanceHud)lastFrameSample.set(null);showPerformanceHud=!showPerformanceHud}
             ReaderToolbarAction.CUSTOMIZE->{autoScrollRequested=false;showToolbarEditor=true}
@@ -1284,6 +1290,7 @@ fun ReaderScreen(
             ReaderToolbarAction.READ_ALONG->"Read-along"
             ReaderToolbarAction.EXPORT_BOOK->"Export"
             ReaderToolbarAction.CREATE_AUDIO->"Create"
+            ReaderToolbarAction.SHARE_CHAPTER->"Share chap."
             ReaderToolbarAction.BOOK_DETAILS->"Details"
             ReaderToolbarAction.PERFORMANCE->"HUD"
             ReaderToolbarAction.CUSTOMIZE->"Toolbars"
@@ -1312,6 +1319,7 @@ fun ReaderScreen(
             ReaderToolbarAction.PRONUNCIATION->"Change speech only"
             ReaderToolbarAction.EXPORT_BOOK->"Save a separate copy; the original stays as it is"
             ReaderToolbarAction.CREATE_AUDIO->"MP3 chapters"
+            ReaderToolbarAction.SHARE_CHAPTER->"Share the full current chapter as text, .md, .txt, or .html"
             ReaderToolbarAction.PERFORMANCE->"Measured UI frame timings, not WebView compositor FPS"
             else->null
         }
@@ -1900,6 +1908,9 @@ fun ReaderScreen(
                                             com.example.ui.components.ReaderTermSelection(chapter,sentence,a,b,info.occurrenceIndex)
                                         else null
                                     }
+                                    if (activeReaderTourKey == com.example.data.prefs.FeatureTourId.EDIT_TERMS.key) {
+                                        activeReaderTourKey = ""
+                                    }
                                     showEditedTermsSheet=true
                                 }
                             },
@@ -1947,6 +1958,9 @@ fun ReaderScreen(
                                 }
                             },
                             onAddPronunciationRule = {
+                                if (activeReaderTourKey == com.example.data.prefs.FeatureTourId.PRONUNCIATION_RULES.key) {
+                                    activeReaderTourKey = ""
+                                }
                                 showQuickRuleDialog = true
                             },
                             onCopySelection = {
@@ -1967,6 +1981,10 @@ fun ReaderScreen(
                                     }
                                     context.startActivity(Intent.createChooser(sendIntent, "Share excerpt"))
                                 }
+                            },
+                            onShareChapter = {
+                                clearTextSelection()
+                                showShareChapterSheet = true
                             },
                             onDismiss = { clearTextSelection() }
                         )
@@ -2429,6 +2447,8 @@ fun ReaderScreen(
                 onExportReadingBackup=utilityActions.exportBackup,
                 onRestoreReadingBackup=utilityActions.restoreBackup,
                 onCustomizeToolbars={showAppearanceSheet=false;autoScrollRequested=false;showToolbarEditor=true},
+                isNaturalVerticalChapter = axisState.isNaturalVerticalChapter,
+                isFixedLayoutVertical = axisState.isFixedLayout && axisState.isNaturalVerticalChapter,
                 performanceHudEnabled = showPerformanceHud,
                 onTogglePerformanceHud = { if(!showPerformanceHud)lastFrameSample.set(null);showPerformanceHud = !showPerformanceHud },
                 onCopyBenchmark = { utilityActions.copyBenchmark(lastFrameSample.get()) },
@@ -2641,7 +2661,9 @@ fun ReaderScreen(
             ReaderControlSheet(
                 readerSettings = readerSettings,
                 onUpdateSettings = { transform -> viewModel.updateReaderSettings(bookId, transform) },
-                onDismiss = { showReaderControlSheet = false }
+                onDismiss = { showReaderControlSheet = false },
+                isNaturalVerticalChapter = axisState.isNaturalVerticalChapter,
+                isFixedLayoutVertical = axisState.isFixedLayout && axisState.isNaturalVerticalChapter
             )
         }
 
@@ -2726,11 +2748,14 @@ fun ReaderScreen(
 
         if (showQuickRuleDialog && uiState.book != null) {
             val currentBook = uiState.book!!
+            val ruleBooks = remember(currentBook, allLibraryBooks) {
+                (listOf(currentBook) + allLibraryBooks).distinctBy { it.id }
+            }
             PronunciationRuleEditorDialog(
                 existingRule = null,
                 defaultFindText = selectedWordForRule,
                 defaultBookId = currentBook.id,
-                availableBooks = listOf(currentBook),
+                availableBooks = ruleBooks,
                 onDismiss = { showQuickRuleDialog = false },
                 onSave = { findText, replaceWith, ruleScope, ruleBookId, matchCase, wholeWord, applyToAudio, applyToReaderText ->
                     scope.launch {
@@ -2751,6 +2776,71 @@ fun ReaderScreen(
                     }
                 }
             )
+        }
+
+        if (showShareChapterSheet) {
+            val payload = uiState.webChapterPayload
+            val chapterTitle = payload?.chapterTitle
+                ?.ifBlank { uiState.chapters.getOrNull(uiState.currentChapterIndex)?.title.orEmpty() }
+                .orEmpty()
+                .ifBlank { "Chapter ${uiState.currentChapterIndex + 1}" }
+            com.example.ui.components.ChapterShareSheet(
+                bookTitle = uiState.book?.title.orEmpty(),
+                chapterTitle = chapterTitle,
+                paragraphs = payload?.paragraphs.orEmpty(),
+                sentences = payload?.sentences.orEmpty(),
+                plainText = payload?.plainText.orEmpty(),
+                onDismiss = { showShareChapterSheet = false },
+                onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+            )
+        }
+
+        if (activeReaderTourKey.isNotBlank() && !showEditedTermsSheet && !showQuickRuleDialog) {
+            val isEditTour = activeReaderTourKey == com.example.data.prefs.FeatureTourId.EDIT_TERMS.key
+            val hasSelection = selectedWordForRule.isNotBlank()
+            val guideText = if (isEditTour) {
+                if (!hasSelection) "Step 1: Long-press any word or phrase in the chapter to select it."
+                else "Step 2: Tap Edit on the selection bar (or open ⋮ → Edit) to open Edit Terms."
+            } else {
+                if (!hasSelection) "Step 1: Long-press any word or phrase in the chapter to select it."
+                else "Step 2: Tap ⋮ on the selection bar, then choose Pronunciation rule."
+            }
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 72.dp)
+                        .fillMaxWidth()
+                        .widthIn(max = 520.dp)
+                        .testTag("reader_walkthrough_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = guideText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { activeReaderTourKey = "" },
+                            modifier = Modifier.testTag("reader_walkthrough_dismiss")
+                        ) {
+                            Text("Close")
+                        }
+                    }
+                }
+            }
         }
 
     }

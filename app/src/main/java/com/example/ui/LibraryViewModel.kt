@@ -151,6 +151,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val totalBookCount: StateFlow<Int> = libraryRepo.totalBookCount
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    val hasLoadedLibrary: StateFlow<Boolean> = libraryRepo.totalBookCount
+        .map { true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val scanProgress: StateFlow<ScanProgressState> = libraryRepo.scanProgress
 
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -189,7 +193,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            libraryRepo.syncAllFolders()
+            val prefs = app.preferencesRepository
+            val onboarding = prefs.getOnboardingStateOnce()
+            val hasExisting = onboarding.completedVersion >= com.example.data.prefs.ONBOARDING_SCHEMA_VERSION ||
+                app.hasExistingUserData()
+            if (com.example.data.prefs.shouldRunStartupBackgroundSync(onboarding, hasExisting)) {
+                libraryRepo.syncAllFolders()
+            }
         }
     }
 

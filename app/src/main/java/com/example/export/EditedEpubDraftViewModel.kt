@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.prefs.RememberedExportOptions
+import com.example.data.prefs.ResolvedEpubExportDefaults
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,6 +71,7 @@ class EditedEpubDraftViewModel : ViewModel() {
     /** Paths handed to an in-flight export so [onCleared] does not delete them early. */
     private val protectedTempPaths = mutableSetOf<String>()
     private var draftCacheDir: File? = null
+    private var appliedDefaultsBookKey: Pair<Long, String>? = null
 
     fun ensureInitialized(
         bookId: Long,
@@ -84,6 +87,7 @@ class EditedEpubDraftViewModel : ViewModel() {
         if (cur.initializedForBookId == bookId && cur.initializedForFileKey == fileKey) {
             return
         }
+        appliedDefaultsBookKey = null
         cur.customCoverTempPath?.let { deleteTempIfUnprotected(it) }
         _state.value = EditedEpubDraftState(
             initializedForBookId = bookId,
@@ -92,6 +96,39 @@ class EditedEpubDraftViewModel : ViewModel() {
             author = bookAuthor,
             language = bookLanguage
         )
+    }
+
+    /**
+     * Applies edition-validated remembered defaults once per newly opened book draft.
+     * Never carries over per-book metadata, custom cover files, step, or destinations.
+     */
+    fun applyRememberedDefaultsIfFresh(
+        bookId: Long,
+        fileKey: String,
+        defaults: ResolvedEpubExportDefaults
+    ) {
+        val key = bookId to fileKey
+        if (appliedDefaultsBookKey == key) return
+        val cur = _state.value
+        if (cur.initializedForBookId != bookId || cur.initializedForFileKey != fileKey) return
+        appliedDefaultsBookKey = key
+        _state.update {
+            it.copy(
+                applyRules = defaults.applyRules,
+                checkMode = EditedEpubCheckMode.normalize(defaults.checkMode),
+                showMoreDetails = defaults.showMoreDetails
+            )
+        }
+    }
+
+    fun resetReusableOptionsToDefaults() {
+        _state.update {
+            it.copy(
+                applyRules = true,
+                checkMode = EditedEpubCheckMode.BUILTIN,
+                showMoreDetails = false
+            )
+        }
     }
 
     fun setStep(step: Int) {
@@ -150,6 +187,28 @@ class EditedEpubDraftViewModel : ViewModel() {
 
     fun setDestinationError(error: String?) {
         _state.update { it.copy(destinationError = error) }
+    }
+
+    /**
+     * Resets only uncommitted draft fields back to Step 1 without cancelling or deleting any
+     * running or completed export in EditedBookExportCoordinator.
+     */
+    fun resetDraftForTourStartOver(
+        bookTitle: String,
+        bookAuthor: String,
+        bookLanguage: String
+    ) {
+        val cur = _state.value
+        cur.customCoverTempPath?.let { deleteTempIfUnprotected(it) }
+        _state.value = EditedEpubDraftState(
+            initializedForBookId = cur.initializedForBookId,
+            initializedForFileKey = cur.initializedForFileKey,
+            step = 1,
+            applyRules = true,
+            title = bookTitle,
+            author = bookAuthor,
+            language = bookLanguage
+        )
     }
 
     fun clearCustomCover() {

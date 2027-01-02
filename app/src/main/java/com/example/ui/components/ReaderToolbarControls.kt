@@ -66,6 +66,7 @@ fun ReaderToolbarAction.toolbarIcon():ImageVector=when(this){
     ReaderToolbarAction.READ_ALONG->Icons.Default.Headphones
     ReaderToolbarAction.EXPORT_BOOK->Icons.AutoMirrored.Filled.MenuBook
     ReaderToolbarAction.CREATE_AUDIO->Icons.Default.AudioFile
+    ReaderToolbarAction.SHARE_CHAPTER->Icons.Default.Share
     ReaderToolbarAction.BOOK_DETAILS->Icons.Default.Info
     ReaderToolbarAction.PERFORMANCE->Icons.Default.Tune
     ReaderToolbarAction.CUSTOMIZE->Icons.Default.Settings
@@ -92,6 +93,7 @@ fun ReaderToolbarAction.moreTag():String=when(this){
     ReaderToolbarAction.READ_ALONG->"reader_menu_open_audiobook"
     ReaderToolbarAction.EXPORT_BOOK->"reader_export_edited_epub_button"
     ReaderToolbarAction.CREATE_AUDIO->"reader_export_audio_button"
+    ReaderToolbarAction.SHARE_CHAPTER->"reader_menu_share_chapter"
     ReaderToolbarAction.OPTIONS->"reader_menu_settings"
     ReaderToolbarAction.BOOK_DETAILS->"reader_menu_book_details"
     ReaderToolbarAction.BACK_LIBRARY->"reader_menu_bookshelf"

@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
@@ -390,7 +391,9 @@ fun ReaderTypographySheet(
     onRunChapterTransitionBenchmark: () -> Unit = {},
     onExportReadingBackup: () -> Unit = {},
     onRestoreReadingBackup: () -> Unit = {},
-    onCustomizeToolbars: () -> Unit = {}
+    onCustomizeToolbars: () -> Unit = {},
+    isNaturalVerticalChapter: Boolean = false,
+    isFixedLayoutVertical: Boolean = false
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -462,7 +465,13 @@ fun ReaderTypographySheet(
                         // Mode and page-turn live at the top of the panel the reader opens most often.
                         // Switching does not reload the chapter: both surfaces restore from the same
                         // chapter-ratio, so the place survives the switch.
-                        ReadingModeSection(readerSettings = readerSettings, onUpdateSettings = onUpdateSettings)
+                        ReadingModeSection(
+                            readerSettings = readerSettings,
+                            onUpdateSettings = onUpdateSettings,
+                            showVerticalLayoutToggle = isNaturalVerticalChapter,
+                            isNaturalVerticalChapter = isNaturalVerticalChapter,
+                            isFixedLayoutVertical = isFixedLayoutVertical
+                        )
                         HorizontalDivider()
 
                         // Font Size Slider + Steppers (12sp..36sp)
@@ -1221,6 +1230,7 @@ fun TextSelectionActionBar(
     onCopySelection: () -> Unit = {},
     onSelectAll: () -> Unit = {},
     onShareSelection: () -> Unit = {},
+    onShareChapter: () -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     defaultHighlightColor: String = "#FFEB3B"
@@ -1409,22 +1419,30 @@ fun TextSelectionActionBar(
                             showMoreMenu = false
                             (onEditSelectedText ?: onAddPronunciationRule)()
                         }, modifier = Modifier.testTag("selection_more_edit"))
-                    }
-                    highlightSwatches.forEach { (hex, label) ->
                         DropdownMenuItem(
-                            text = { Text("Highlight · $label") },
+                            text = { Text("Pronunciation rule") },
                             leadingIcon = {
-                                Box(Modifier.size(20.dp).clip(CircleShape)
-                                    .background(Color(android.graphics.Color.parseColor(hex)))
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                                Icon(Icons.Default.RecordVoiceOver, contentDescription = null)
                             },
                             onClick = {
                                 showMoreMenu = false
-                                onHighlightColor(hex)
+                                onAddPronunciationRule()
                             },
-                            modifier = Modifier.testTag("selection_more_highlight_${label.lowercase()}")
+                            modifier = Modifier.testTag("selection_more_pronunciation_rule")
                         )
                     }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Share chap.") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Share, contentDescription = null)
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            onShareChapter()
+                        },
+                        modifier = Modifier.testTag("selection_more_share_chapter")
+                    )
                 }
             }
         }

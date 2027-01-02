@@ -11,6 +11,7 @@ enum class ReaderToolbarAction(val title:String) {
     MARKS("Bookmarks & highlights"), NOTES("Highlights & notes"), AUTO_SCROLL("Auto-scroll"),
     CAST("Character voices"), EDIT_TEXT("Edit book text"), PRONUNCIATION("Pronunciation rules"),
     READ_ALONG("Read-along audiobook"), EXPORT_BOOK("Export edited book"), CREATE_AUDIO("Create audiobook"),
+    SHARE_CHAPTER("Share chapter"),
     BOOK_DETAILS("Book details"), PERFORMANCE("Performance HUD"), CUSTOMIZE("Customize toolbars"),
     BACK_LIBRARY("Back to bookshelf")
 }

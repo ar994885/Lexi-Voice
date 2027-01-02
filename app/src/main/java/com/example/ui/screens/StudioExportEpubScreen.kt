@@ -8,7 +8,10 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -69,10 +72,24 @@ import com.example.ui.components.LexiCard
 import com.example.ui.components.LexiPrimaryButton
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSecondaryButton
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.mutableIntStateOf
+import com.example.data.prefs.ExportEpubTourDriver
+import com.example.data.prefs.ExportEpubTourPhase
+import com.example.data.prefs.ExportEpubTourSnapshot
+import com.example.data.prefs.ExportOptionsResolver
+import com.example.data.prefs.FeatureTourId
+import com.example.ui.components.FeatureTourReplayButton
+import com.example.ui.components.FeatureTourSpotlightOverlay
 import com.example.ui.components.LexiStepHeader
+import com.example.ui.components.rememberSpotlightTargetRegistry
+import com.example.ui.components.rememberTourActivation
+import com.example.ui.components.tourTarget
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * S13 — Export edited book, section 8.13.
@@ -83,6 +100,7 @@ import kotlinx.coroutines.launch
  * [LexiVoiceApplication.editedBookExportCoordinator] so leaving the screen or rotating
  * preserves progress, elapsed validation time, cancel-validation safety, and results.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudioExportEpubScreen(
     book: BookEntity,
@@ -110,16 +128,72 @@ fun StudioExportEpubScreen(
     val exportState by coordinator.state.collectAsStateWithLifecycle()
     val eligibleDisplayRuleCount by remember(book.id) { viewModel.observeEligibleExportDisplayRuleCount(book.id) }
         .collectAsStateWithLifecycle(initialValue = 0)
+    val bookEditedTerms by remember(book.id) { app.pronunciationRepository.observeTermRulesForBook(book.id) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    var showEditedTermsSheet by rememberSaveable { mutableStateOf(false) }
 
     var epubCheckReady by rememberSaveable { mutableStateOf(EpubCheckRunner.isAvailable(context)) }
     LaunchedEffect(Unit) {
         epubCheckReady = EpubCheckRunner.isAvailable(context)
     }
 
+    LaunchedEffect(book.id, book.fileKey) {
+        val remembered = withContext(Dispatchers.IO) {
+            app.preferencesRepository.getRememberedExportOptionsOnce()
+        }
+        val resolved = ExportOptionsResolver.resolveEpubDefaults(
+            remembered = remembered,
+            epubCheckSupportedInEdition = BuildConfig.EPUBCHECK
+        )
+        draftVm.applyRememberedDefaultsIfFresh(
+            bookId = book.id,
+            fileKey = book.fileKey,
+            defaults = resolved
+        )
+    }
+
     val isOtherBookActive = exportState.isActive && exportState.activeBookId != book.id
     val isThisBookState = exportState !is EditedBookExportUiState.Idle && exportState.activeBookId == book.id
 
     var isPreparingExport by remember { mutableStateOf(false) }
+    var epubTourReplay by remember { mutableIntStateOf(0) }
+
+    val tourActivation = rememberTourActivation(
+        tourId = FeatureTourId.EXPORT_EPUB,
+        replayRequest = epubTourReplay
+    )
+    val tourRegistry = rememberSpotlightTargetRegistry()
+    val currentTourSnapshot = remember(
+        draft.step,
+        eligibleDisplayRuleCount,
+        BuildConfig.EPUBCHECK,
+        draft.checkMode
+    ) {
+        ExportEpubTourSnapshot(
+            wizardStep = draft.step,
+            eligibleRuleCount = eligibleDisplayRuleCount,
+            epubCheckAvailable = BuildConfig.EPUBCHECK,
+            checkMode = draft.checkMode
+        )
+    }
+    var tourPhase by remember {
+        mutableStateOf(ExportEpubTourDriver.initialPhase(currentTourSnapshot))
+    }
+    var prevTourSnapshot by remember { mutableStateOf(currentTourSnapshot) }
+
+    LaunchedEffect(tourActivation.startGeneration) {
+        if (tourActivation.startGeneration > 0) {
+            tourPhase = ExportEpubTourDriver.initialPhase(currentTourSnapshot)
+            prevTourSnapshot = currentTourSnapshot
+        }
+    }
+
+    LaunchedEffect(currentTourSnapshot, tourActivation.isActive) {
+        if (tourActivation.isActive) {
+            tourPhase = ExportEpubTourDriver.reconcile(tourPhase, prevTourSnapshot, currentTourSnapshot)
+        }
+        prevTourSnapshot = currentTourSnapshot
+    }
 
     val coverPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -171,7 +245,9 @@ fun StudioExportEpubScreen(
         draftVm.setDestination(uriString = uriString, displayName = resolvedName, error = null)
 
         val submittedCoverPath = draft.customCoverTempPath
-        val applyRulesSnapshot = draft.applyRules
+        val hadEligibleRules = eligibleDisplayRuleCount > 0
+        val applyRulesSnapshot = draft.applyRules && hadEligibleRules
+        val showMoreSnapshot = draft.showMoreDetails
         val checkModeSnapshot = draft.checkMode
 
         isPreparingExport = true
@@ -229,7 +305,15 @@ fun StudioExportEpubScreen(
                 onFinished = { draftVm.releaseTempPath(submittedCoverPath) }
             )
             isPreparingExport = false
-            if (startedId == null) {
+            if (startedId != null) {
+                app.preferencesRepository.updateRememberedExportOptions { cur ->
+                    cur.copy(
+                        epubApplyRules = if (hadEligibleRules) applyRulesSnapshot else cur.epubApplyRules,
+                        epubCheckMode = checkModeSnapshot,
+                        epubShowMoreDetails = showMoreSnapshot
+                    )
+                }
+            } else {
                 draftVm.releaseTempPath(submittedCoverPath)
                 draftVm.setDestinationError(
                     "Another edited book export is already running. Wait for it to finish before starting a new one."
@@ -283,10 +367,17 @@ fun StudioExportEpubScreen(
         )
     }
 
+    Box(modifier = modifier.fillMaxSize()) {
     LexiScreenScaffold(
         title = "Export edited book",
         onBack = null,
-        modifier = modifier.testTag("epub_export_screen")
+        actions = {
+            FeatureTourReplayButton(
+                tourId = FeatureTourId.EXPORT_EPUB,
+                onClick = { epubTourReplay++ }
+            )
+        },
+        modifier = Modifier.testTag("epub_export_screen")
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -384,30 +475,36 @@ fun StudioExportEpubScreen(
 
             when (draft.step) {
                 1 -> {
-                    LexiCard {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            BookCoverImage(
-                                coverPath = book.coverPath,
-                                title = book.title,
-                                modifier = Modifier
-                                    .width(64.dp)
-                                    .height(96.dp)
-                                    .clip(MaterialTheme.shapes.extraSmall)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                                Text(
-                                    book.author,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_source_book_card")
+                    ) {
+                        LexiCard {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                BookCoverImage(
+                                    coverPath = book.coverPath,
+                                    title = book.title,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .height(96.dp)
+                                        .clip(MaterialTheme.shapes.extraSmall)
                                 )
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    "The original file is not changed. LexiVoice writes a separate copy.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                                    Text(
+                                        book.author,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "The original file is not changed. LexiVoice writes a separate copy.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -417,13 +514,16 @@ fun StudioExportEpubScreen(
                         onClick = { draftVm.setStep(2) },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_next_step")
                             .testTag("epub_next_step")
                     )
                 }
 
                 2 -> {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_apply_rules"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -447,8 +547,10 @@ fun StudioExportEpubScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     TextButton(
-                        onClick = { onOpenRules(book.id) },
-                        modifier = Modifier.testTag("epub_review_rules")
+                        onClick = { showEditedTermsSheet = true },
+                        modifier = Modifier
+                            .tourTarget(tourRegistry, "epub_review_rules")
+                            .testTag("epub_review_rules")
                     ) {
                         Text("Review rules")
                     }
@@ -456,23 +558,32 @@ fun StudioExportEpubScreen(
                     LexiPrimaryButton(
                         text = "Next: Details & cover",
                         onClick = { draftVm.setStep(3) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_step2_next")
+                            .testTag("epub_step2_next")
                     )
                 }
 
                 3 -> {
-                    Text(
-                        "Leave blank to keep the original.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    EpubMetaField("Title", draft.title, draftVm::updateTitle)
-                    EpubMetaField("Subtitle", draft.subtitle, draftVm::updateSubtitle)
-                    EpubMetaField("Author", draft.author, draftVm::updateAuthor)
-                    EpubMetaField("Language", draft.language, draftVm::updateLanguage)
-                    EpubMetaField("Series", draft.series, draftVm::updateSeries)
-                    EpubMetaField("Series index", draft.seriesIndex, draftVm::updateSeriesIndex)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_details_section")
+                    ) {
+                        Text(
+                            "Leave blank to keep the original.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        EpubMetaField("Title", draft.title, draftVm::updateTitle)
+                        EpubMetaField("Subtitle", draft.subtitle, draftVm::updateSubtitle)
+                        EpubMetaField("Author", draft.author, draftVm::updateAuthor)
+                        EpubMetaField("Language", draft.language, draftVm::updateLanguage)
+                        EpubMetaField("Series", draft.series, draftVm::updateSeries)
+                        EpubMetaField("Series index", draft.seriesIndex, draftVm::updateSeriesIndex)
+                    }
 
                     TextButton(
                         onClick = draftVm::toggleMoreDetails,
@@ -546,7 +657,9 @@ fun StudioExportEpubScreen(
                                     )
                                 },
                                 enabled = !draft.isCopyingCover,
-                                modifier = Modifier.testTag("epub_cover_pick")
+                                modifier = Modifier
+                                    .tourTarget(tourRegistry, "epub_cover_pick")
+                                    .testTag("epub_cover_pick")
                             ) {
                                 Text(
                                     when {
@@ -581,37 +694,45 @@ fun StudioExportEpubScreen(
                     LexiPrimaryButton(
                         text = "Next: Choose a check",
                         onClick = { draftVm.setStep(4) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_step3_next")
+                            .testTag("epub_step3_next")
                     )
                 }
 
                 4 -> {
-                    Text(
-                        "Checks run on the exported copy, never on your original.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    EpubCheckOption(
-                        selected = draft.checkMode == EditedEpubCheckMode.BUILTIN,
-                        title = "Built-in check",
-                        body = "Checks the file's structure. Runs on your device, no download.",
-                        onClick = { draftVm.setCheckMode(EditedEpubCheckMode.BUILTIN) },
-                        testTag = "epub_check_builtin"
-                    )
-                    if (BuildConfig.EPUBCHECK) {
-                        EpubCheckOption(
-                            selected = draft.checkMode == EditedEpubCheckMode.OFFICIAL,
-                            title = "Official EPUBCheck",
-                            body = if (epubCheckReady) {
-                                "Downloaded and ready. The exact version is shown after a check runs."
-                            } else {
-                                "Downloads the official validator (${EpubCheckRunner.downloadSizeLabel()}) once, then reuses it."
-                            },
-                            onClick = { draftVm.setCheckMode(EditedEpubCheckMode.OFFICIAL) },
-                            testTag = "epub_check_official"
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_check_options")
+                    ) {
+                        Text(
+                            "Checks run on the exported copy, never on your original.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
+                        Spacer(Modifier.height(8.dp))
+                        EpubCheckOption(
+                            selected = draft.checkMode == EditedEpubCheckMode.BUILTIN,
+                            title = "Built-in check",
+                            body = "Checks the file's structure. Runs on your device, no download.",
+                            onClick = { draftVm.setCheckMode(EditedEpubCheckMode.BUILTIN) },
+                            testTag = "epub_check_builtin"
+                        )
+                        if (BuildConfig.EPUBCHECK) {
+                            EpubCheckOption(
+                                selected = draft.checkMode == EditedEpubCheckMode.OFFICIAL,
+                                title = "Official EPUBCheck",
+                                body = if (epubCheckReady) {
+                                    "Downloaded and ready. The exact version is shown after a check runs."
+                                } else {
+                                    "Downloads the official validator (${EpubCheckRunner.downloadSizeLabel()}) once, then reuses it."
+                                },
+                                onClick = { draftVm.setCheckMode(EditedEpubCheckMode.OFFICIAL) },
+                                testTag = "epub_check_official"
+                            )
+                        }
                     if (BuildConfig.EPUBCHECK && draft.checkMode == EditedEpubCheckMode.OFFICIAL) {
                         if (epubCheckReady) {
                             TextButton(
@@ -684,16 +805,35 @@ fun StudioExportEpubScreen(
                         onClick = { draftVm.setCheckMode(EditedEpubCheckMode.SKIP) },
                         testTag = "epub_check_skip"
                     )
-                    Spacer(Modifier.height(16.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = {
+                            draftVm.resetReusableOptionsToDefaults()
+                            scope.launch { app.preferencesRepository.resetEpubExportOptions() }
+                        },
+                        modifier = Modifier.testTag("epub_reset_defaults_button")
+                    ) {
+                        Text("Reset export options to defaults")
+                    }
+                    Spacer(Modifier.height(10.dp))
                     LexiPrimaryButton(
                         text = "Next: Export",
                         onClick = { draftVm.setStep(5) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_step4_next")
+                            .testTag("epub_step4_next")
                     )
                 }
 
                 else -> {
                     // Step 5 — complete review, export, validation, and result.
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tourTarget(tourRegistry, "epub_review_summary")
+                    ) {
                     EpubSummaryRow("Source book", book.title)
                     EpubSummaryRow(
                         "Text replacements",
@@ -763,6 +903,7 @@ fun StudioExportEpubScreen(
                             "Choose save location (suggested: $defaultSuggestedName)"
                         }
                     )
+                    }
 
                     if (draft.checkMode == EditedEpubCheckMode.OFFICIAL && !epubCheckReady && BuildConfig.EPUBCHECK) {
                         TextButton(
@@ -790,23 +931,34 @@ fun StudioExportEpubScreen(
                         is EditedBookExportUiState.Validating -> {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(6.dp))
-                            Row(
+                            Text(
+                                text = "Checking… " + String.format(
+                                    Locale.US,
+                                    "%d:%02d",
+                                    bookState.elapsedSeconds / 60,
+                                    bookState.elapsedSeconds % 60
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("epub_checking")
+                            )
+                            Text(
+                                text = "The copy has already been written. Cancelling stops the check only.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = "Checking… " + String.format(
-                                        Locale.US,
-                                        "%d:%02d",
-                                        bookState.elapsedSeconds / 60,
-                                        bookState.elapsedSeconds % 60
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("epub_checking")
-                                )
+                                OutlinedButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.testTag("epub_validation_leave_running_button")
+                                ) {
+                                    Text("Leave export running")
+                                }
                                 TextButton(
                                     onClick = { coordinator.cancelValidation(bookState.taskId) },
                                     modifier = Modifier.testTag("epub_check_cancel")
@@ -814,11 +966,6 @@ fun StudioExportEpubScreen(
                                     Text("Cancel")
                                 }
                             }
-                            Text(
-                                text = "The copy has already been written. Cancelling stops the check only.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
 
                         is EditedBookExportUiState.Writing -> {
@@ -839,6 +986,13 @@ fun StudioExportEpubScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onBack,
+                                modifier = Modifier.testTag("epub_leave_running_button")
+                            ) {
+                                Text("Leave export running")
+                            }
                         }
 
                         is EditedBookExportUiState.Completed -> {
@@ -858,6 +1012,10 @@ fun StudioExportEpubScreen(
                                 onDone = {
                                     coordinator.acknowledgeResult(bookState.taskId)
                                     onBack()
+                                },
+                                onBackToDetails = {
+                                    coordinator.acknowledgeResult(bookState.taskId)
+                                    draftVm.setStep(3)
                                 }
                             )
                         }
@@ -879,6 +1037,10 @@ fun StudioExportEpubScreen(
                                 onDone = {
                                     coordinator.acknowledgeResult(bookState.taskId)
                                     onBack()
+                                },
+                                onBackToDetails = {
+                                    coordinator.acknowledgeResult(bookState.taskId)
+                                    draftVm.setStep(3)
                                 }
                             )
                         }
@@ -900,6 +1062,10 @@ fun StudioExportEpubScreen(
                                 onDone = {
                                     coordinator.acknowledgeResult(bookState.taskId)
                                     onBack()
+                                },
+                                onBackToDetails = {
+                                    coordinator.acknowledgeResult(bookState.taskId)
+                                    draftVm.setStep(3)
                                 }
                             )
                         }
@@ -914,6 +1080,7 @@ fun StudioExportEpubScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tourTarget(tourRegistry, "epub_export_button")
                                     .testTag("epub_export_button")
                             )
                             Spacer(Modifier.height(8.dp))
@@ -927,6 +1094,70 @@ fun StudioExportEpubScreen(
                 }
             }
         }
+    }
+
+    val tourStep = ExportEpubTourDriver.stepModel(tourPhase, currentTourSnapshot)
+    FeatureTourSpotlightOverlay(
+        tourId = FeatureTourId.EXPORT_EPUB,
+        visible = tourActivation.isActive,
+        step = tourStep,
+        registry = tourRegistry,
+        onNextStep = {
+            tourPhase = ExportEpubTourDriver.nextPhase(tourPhase)
+        },
+        onBackStep = {
+            val (prevPhase, targetStep) = ExportEpubTourDriver.backPhase(tourPhase)
+            tourPhase = prevPhase
+            if (targetStep != null) {
+                draftVm.setStep(targetStep)
+            }
+        },
+        onSkip = { tourActivation.completeAndDismiss() },
+        onContinueWithSettings = { tourActivation.completeAndDismiss() },
+        onStartOver = {
+            draftVm.resetDraftForTourStartOver(
+                bookTitle = book.title,
+                bookAuthor = book.author,
+                bookLanguage = book.language
+            )
+            tourPhase = ExportEpubTourPhase.SOURCE_BOOK
+        }
+    )
+
+    if (showEditedTermsSheet) {
+        com.example.ui.components.ReaderEditedTermsSheet(
+            terms = bookEditedTerms,
+            onSave = { edit ->
+                scope.launch {
+                    app.pronunciationRepository.saveEditedTermForBook(
+                        bookId = book.id,
+                        id = edit.id,
+                        original = edit.original,
+                        replacement = edit.replacement,
+                        termScope = edit.scope,
+                        matchCase = edit.matchCase,
+                        sentenceIndex = edit.anchor?.sentenceIndex ?: 0,
+                        startOffset = edit.anchor?.startOffset ?: 0,
+                        endOffset = edit.anchor?.endOffset ?: 0,
+                        chapterKey = edit.anchor?.chapterKey.orEmpty(),
+                        occurrenceIndex = edit.anchor?.occurrenceIndex ?: 0,
+                        enabled = edit.enabled,
+                        wholeWordOnly = edit.wholeWordOnly
+                    )
+                }
+            },
+            onDelete = { id ->
+                scope.launch { app.pronunciationRepository.deleteEditedTermForBook(book.id, id) }
+            },
+            onEnabled = { id, enabled ->
+                scope.launch { app.pronunciationRepository.setEditedTermEnabledForBook(book.id, id, enabled) }
+            },
+            onExportCopy = { showEditedTermsSheet = false },
+            onDismiss = { showEditedTermsSheet = false },
+            showExportCopyAction = false,
+            initialTab = 1
+        )
+    }
     }
 }
 

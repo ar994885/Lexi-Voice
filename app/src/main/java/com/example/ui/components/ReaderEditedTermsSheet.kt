@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,8 +19,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.db.PronunciationRuleEntity
+import com.example.data.prefs.EditTermsTourDriver
+import com.example.data.prefs.EditTermsTourPhase
+import com.example.data.prefs.EditTermsTourSnapshot
 import com.example.epub.ReaderParagraphEditAnchor
+import com.example.data.prefs.FeatureTourId
 import com.example.epub.ReaderParagraphEdits
 import kotlinx.coroutines.launch
 
@@ -63,11 +71,23 @@ fun ReaderEditedTermsSheet(
     onDelete: (Long) -> Unit,
     onEnabled: (Long, Boolean) -> Unit,
     onExportCopy: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showExportCopyAction: Boolean = true,
+    initialTab: Int = 0
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var query by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<PronunciationRuleEntity?>(null) }
+    var termsTourReplay by remember { mutableIntStateOf(0) }
+    var dialogSavedCount by remember { mutableIntStateOf(0) }
+    var dialogScopeOverride by remember { mutableStateOf<String?>(null) }
+
+    val tourActivation = rememberTourActivation(
+        tourId = FeatureTourId.EDIT_TERMS,
+        replayRequest = termsTourReplay
+    )
+    val tourRegistry = rememberSpotlightTargetRegistry()
+
     val paragraphs = remember(terms) { terms.filter(ReaderParagraphEdits::isParagraphRule) }
     val localEdits = remember(terms) { terms.filter { it.termScope != "BOOK" } }
     val bookEdits = remember(terms) { terms.filter { it.termScope == "BOOK" } }
@@ -109,12 +129,73 @@ fun ReaderEditedTermsSheet(
     var editing by remember(prefillText,selection,paragraphSelection) {
         mutableStateOf(if(prefillText.isNotBlank())selectionDraft else null)
     }
+    LaunchedEffect(editing) {
+        dialogScopeOverride = editing?.scope
+    }
+    val launchedFromSheet = remember(prefillText, selectionDraft) {
+        prefillText.isBlank() || selectionDraft == null
+    }
+    val activeDialogScope = dialogScopeOverride ?: editing?.scope.orEmpty()
+    val currentTourSnapshot = remember(
+        editing,
+        activeDialogScope,
+        prefillText,
+        selectionDraft,
+        entries.size,
+        selectedTab,
+        launchedFromSheet,
+        dialogSavedCount
+    ) {
+        EditTermsTourSnapshot(
+            isDialogOpen = editing != null,
+            isParagraphMode = editing?.scope == ReaderParagraphEdits.SCOPE,
+            isBookScope = activeDialogScope == "BOOK",
+            hasSelectedAction = prefillText.isNotBlank() && selectionDraft != null,
+            hasEntries = entries.isNotEmpty(),
+            selectedTab = selectedTab,
+            launchedFromSheet = launchedFromSheet,
+            dialogSavedCount = dialogSavedCount
+        )
+    }
+    var tourPhase by remember {
+        mutableStateOf(EditTermsTourDriver.initialPhase(currentTourSnapshot))
+    }
+    var prevTourSnapshot by remember { mutableStateOf(currentTourSnapshot) }
+
+    LaunchedEffect(tourActivation.startGeneration) {
+        if (tourActivation.startGeneration > 0) {
+            tourPhase = EditTermsTourDriver.initialPhase(currentTourSnapshot)
+            prevTourSnapshot = currentTourSnapshot
+        }
+    }
+    LaunchedEffect(currentTourSnapshot, tourActivation.isActive) {
+        if (tourActivation.isActive) {
+            tourPhase = EditTermsTourDriver.reconcile(tourPhase, prevTourSnapshot, currentTourSnapshot)
+        }
+        prevTourSnapshot = currentTourSnapshot
+    }
+    val currentTourStep = EditTermsTourDriver.stepModel(tourPhase, currentTourSnapshot)
+
     // Selection opens the same editor directly. The library of edits is for
     // the Manage action; it does not flash behind the edit dialog.
     if(prefillText.isBlank() || editing==null) ModalBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.90f).padding(horizontal = 16.dp)) {
-            Text("Edit book text", style = MaterialTheme.typography.headlineSmall)
+        Box(Modifier.fillMaxWidth().fillMaxHeight(.90f)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Edit book text",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                FeatureTourReplayButton(
+                    tourId = FeatureTourId.EDIT_TERMS,
+                    onClick = { termsTourReplay++ }
+                )
+            }
             Text("For this book only. Reader and EPUB export use these edits; original files, TTS and cast remain unchanged.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 6.dp))
@@ -122,11 +203,13 @@ fun ReaderEditedTermsSheet(
                 labels = listOf("Selected text (${localEdits.size})", "This book (${bookEdits.size})"),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
-                modifier = Modifier.padding(vertical = 8.dp)
+                modifier = Modifier
+                    .padding(vertical = 8.dp)
+                    .tourTarget(tourRegistry, "edited_terms_tabs")
             )
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
-                    Column {
+                    Column(modifier = Modifier.tourTarget(tourRegistry, "edited_terms_primary_action")) {
                         if (prefillText.isNotBlank()) {
                             if(selectionDraft!=null) Button(onClick={selectedTab=0;editing=selectionDraft},
                                 shape = MaterialTheme.shapes.small,
@@ -153,12 +236,48 @@ fun ReaderEditedTermsSheet(
                 }
                 if (entries.isEmpty()) {
                     item {
-                        Text(if(query.isNotBlank())"No matching edits." else if(selectedTab==0)"No location-specific edits yet." else "No book-wide edits yet.",
-                            style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier=Modifier.padding(vertical=16.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp)
+                                .testTag("edited_terms_empty_state"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = if (query.isNotBlank()) "No matching edits."
+                                else if (terms.isEmpty()) "No terms edited yet"
+                                else if (selectedTab == 0) "No location-specific edits yet."
+                                else "No book-wide edits yet.",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (query.isBlank()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = {
+                                            selectedTab = 1
+                                            editing = ReaderEditDraft(original = "", replacement = "", scope = "BOOK", matchCase = false)
+                                        },
+                                        shape = MaterialTheme.shapes.small,
+                                        modifier = Modifier.testTag("edited_terms_empty_add_button")
+                                    ) {
+                                        Text("Add term")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDismiss,
+                                        shape = MaterialTheme.shapes.small,
+                                        modifier = Modifier.testTag("edited_terms_empty_back_button")
+                                    ) {
+                                        Text("Back")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                items(entries,key={it.id}) { rule ->
+                items(entries.size,key={entries[it].id}) { idx ->
+                    val rule = entries[idx]
                     val conflict=!rule.isEnabled && ReaderParagraphEdits.isLocationRule(rule) && localEdits.any { other ->
                         other.id!=rule.id&&other.isEnabled&&ReaderParagraphEdits.isLocationRule(other)&&
                             other.chapterKey==rule.chapterKey&&other.occurrenceIndex==rule.occurrenceIndex&&
@@ -169,7 +288,9 @@ fun ReaderEditedTermsSheet(
                     val foreground = if (rule.isEnabled) colors.onPrimaryContainer else colors.onSurface
                     val supporting = if (rule.isEnabled) colors.onPrimaryContainer else colors.onSurfaceVariant
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (idx == 0) Modifier.tourTarget(tourRegistry, "edited_terms_list_area") else Modifier),
                         shape = MaterialTheme.shapes.small,
                         color = if (rule.isEnabled) colors.primaryContainer else colors.surface,
                         contentColor = foreground,
@@ -226,20 +347,112 @@ fun ReaderEditedTermsSheet(
             }
             Spacer(Modifier.height(8.dp))
             HorizontalDivider()
-            Button(onClick=onExportCopy,shape=MaterialTheme.shapes.small,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp).testTag("reader_edit_export_copy")){
-                Text("Export edited EPUB copy")
+            if (showExportCopyAction) {
+                Button(
+                    onClick = onExportCopy,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .tourTarget(tourRegistry, "reader_edit_export_copy")
+                        .testTag("reader_edit_export_copy")
+                ) {
+                    Text("Export edited EPUB copy")
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .testTag("edited_terms_back_button")
+                ) {
+                    Text("Back")
+                }
             }
             Spacer(Modifier.height(8.dp))
         }
+        FeatureTourSpotlightOverlay(
+            tourId = FeatureTourId.EDIT_TERMS,
+            visible = tourActivation.isActive && editing == null && deleting == null,
+            step = currentTourStep,
+            registry = tourRegistry,
+            onNextStep = {
+                tourPhase = EditTermsTourDriver.nextPhase(tourPhase, currentTourSnapshot)
+            },
+            onBackStep = {
+                tourPhase = EditTermsTourDriver.backPhase(tourPhase, currentTourSnapshot)
+            },
+            onSkip = { tourActivation.completeAndDismiss() },
+            onContinueWithSettings = { tourActivation.completeAndDismiss() },
+            onStartOver = {
+                query = ""
+                selectedTab = 0
+                editing = if (!launchedFromSheet && selectionDraft != null) selectionDraft else null
+                tourPhase = EditTermsTourDriver.initialPhase(
+                    currentTourSnapshot.copy(
+                        isDialogOpen = !launchedFromSheet && selectionDraft != null,
+                        selectedTab = 0
+                    )
+                )
+            }
+        )
+        }
     }
     editing?.let { draft ->
-        ReaderEditDialog(draft,onDismiss={editing=null;if(prefillText.isNotBlank())onDismiss()},
-            onSave={onSave(it);selectedTab=if(it.scope=="BOOK")1 else 0;editing=null;if(prefillText.isNotBlank())onDismiss()},
-            onExpand=if(draft.id==0L && draft.scope!=ReaderParagraphEdits.SCOPE && paragraphDraft!=null) {
-                { editing=paragraphDraft }
-            }else null,
-            onNarrow=if(draft.id==0L && draft.scope==ReaderParagraphEdits.SCOPE &&
-                selectionDraft!=null&&selectionDraft.scope!=ReaderParagraphEdits.SCOPE){ {editing=selectionDraft} }else null)
+        ReaderEditDialog(
+            draft = draft,
+            onDismiss = { editing = null; if (prefillText.isNotBlank()) onDismiss() },
+            onSave = {
+                dialogSavedCount++
+                onSave(it)
+                selectedTab = if (it.scope == "BOOK") 1 else 0
+                editing = null
+                if (prefillText.isNotBlank()) onDismiss()
+            },
+            onExpand = if (draft.id == 0L && draft.scope != ReaderParagraphEdits.SCOPE && paragraphDraft != null) {
+                { editing = paragraphDraft }
+            } else null,
+            onNarrow = if (draft.id == 0L && draft.scope == ReaderParagraphEdits.SCOPE &&
+                selectionDraft != null && selectionDraft.scope != ReaderParagraphEdits.SCOPE
+            ) { { editing = selectionDraft } } else null,
+            onReplayTour = { termsTourReplay++ },
+            onScopeChanged = { dialogScopeOverride = it },
+            tourOverlayContent = { dialogRegistry ->
+                FeatureTourSpotlightOverlay(
+                    tourId = FeatureTourId.EDIT_TERMS,
+                    visible = tourActivation.isActive && deleting == null,
+                    step = currentTourStep,
+                    registry = dialogRegistry,
+                    onNextStep = {
+                        tourPhase = EditTermsTourDriver.nextPhase(tourPhase, currentTourSnapshot)
+                    },
+                    onBackStep = {
+                        tourPhase = EditTermsTourDriver.backPhase(tourPhase, currentTourSnapshot)
+                    },
+                    onSkip = { tourActivation.completeAndDismiss() },
+                    onContinueWithSettings = { tourActivation.completeAndDismiss() },
+                    onStartOver = {
+                        query = ""
+                        selectedTab = 0
+                        if (launchedFromSheet) {
+                            editing = null
+                            tourPhase = EditTermsTourPhase.SHEET_TABS
+                        } else {
+                            editing = selectionDraft?.copy()
+                            dialogScopeOverride = selectionDraft?.scope
+                            tourPhase = EditTermsTourDriver.initialPhase(
+                                currentTourSnapshot.copy(
+                                    isDialogOpen = editing != null,
+                                    isBookScope = selectionDraft?.scope == "BOOK"
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+        )
     }
     deleting?.let { rule ->
         AlertDialog(onDismissRequest={deleting=null},title={Text("Remove this edit?")},
@@ -251,8 +464,17 @@ fun ReaderEditedTermsSheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReaderEditDialog(draft: ReaderEditDraft,onDismiss:()->Unit,onSave:(ReaderEditDraft)->Unit,
-    onExpand:(()->Unit)?=null,onNarrow:(()->Unit)?=null) {
+private fun ReaderEditDialog(
+    draft: ReaderEditDraft,
+    onDismiss: () -> Unit,
+    onSave: (ReaderEditDraft) -> Unit,
+    onExpand: (() -> Unit)? = null,
+    onNarrow: (() -> Unit)? = null,
+    onReplayTour: (() -> Unit)? = null,
+    onScopeChanged: (String) -> Unit = {},
+    tourRegistry: SpotlightTargetRegistry? = null,
+    tourOverlayContent: @Composable (SpotlightTargetRegistry) -> Unit = {}
+) {
     val paragraph=draft.scope==ReaderParagraphEdits.SCOPE
     val clipboard=LocalClipboardManager.current
     var original by remember(draft) { mutableStateOf(draft.original) }
@@ -263,64 +485,185 @@ private fun ReaderEditDialog(draft: ReaderEditDraft,onDismiss:()->Unit,onSave:(R
     var pasteError by remember(draft){mutableStateOf(false)}
     val canSave=original.isNotBlank() && replacement.length<=ReaderParagraphEdits.MAX_LENGTH && (!paragraph || replacement.isNotBlank()) &&
         (scope=="BOOK" || draft.anchor?.valid==true || draft.id>0L&&scope=="WORD")
-    AlertDialog(onDismissRequest=onDismiss,
-        title={Text("Edit book text")},
-        text={
-            Column(Modifier.heightIn(max=440.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                if(!paragraph){
-                    Text("Apply to",style=MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp), verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        LexiChoiceChip(selected=scope!="BOOK",enabled=draft.anchor?.valid==true && (draft.id==0L || draft.scope!="BOOK"),
-                            onClick={scope=draft.anchor?.locationScope ?: "WORD";original=draft.original},label="Selected text",
-                            modifier=Modifier.testTag("edited_term_scope_word"))
-                        LexiChoiceChip(selected=scope=="BOOK",enabled=draft.id==0L || draft.scope=="BOOK",onClick={scope="BOOK"},label="This book",
-                            modifier=Modifier.testTag("edited_term_scope_book"))
-                    }
-                }else Text("Selected text · whole paragraph",style=MaterialTheme.typography.labelLarge)
-                if(onExpand!=null && scope!="BOOK")TextButton(onClick=onExpand,modifier=Modifier.testTag("edited_paragraph_selected")){Text("Expand to whole paragraph")}
-                if(onNarrow!=null)TextButton(onClick=onNarrow){Text("Use original selection")}
-                if(paragraph || scope!="BOOK")Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
-                    Text("Original (untouched)",style=MaterialTheme.typography.labelMedium)
-                    TextButton(onClick={clipboard.setText(AnnotatedString(original))}){Text("Copy original")}
-                }
-                OutlinedTextField(value=original,onValueChange={original=it},readOnly=paragraph || scope!="BOOK",
-                    label={Text("Original text")},modifier=Modifier.fillMaxWidth().testTag("edited_term_original"),maxLines=5)
-                if(paragraph || scope!="BOOK")Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text("Modified text",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
-                    TextButton(onClick={
-                        clipboard.getText()?.text?.let { text ->
-                            pasteError=text.length>ReaderParagraphEdits.MAX_LENGTH
-                            if(!pasteError)replacement=text
+    val dialogRegistry = tourRegistry ?: rememberSpotlightTargetRegistry()
+
+    LaunchedEffect(scope) {
+        onScopeChanged(scope)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = AlertDialogDefaults.shape,
+                color = AlertDialogDefaults.containerColor,
+                tonalElevation = AlertDialogDefaults.TonalElevation,
+                modifier = Modifier
+                    .padding(24.dp)
+                    .widthIn(min = 280.dp, max = 520.dp)
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                Column(modifier = Modifier.padding(24.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "Edit book text",
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onReplayTour != null) {
+                            FeatureTourReplayButton(tourId = FeatureTourId.EDIT_TERMS, onClick = onReplayTour)
                         }
-                    }){Text("Paste")}
-                    TextButton(onClick={replacement=original;pasteError=false}){Text("Reset")}
-                }
-                OutlinedTextField(value=replacement,onValueChange={
-                    pasteError=it.length>ReaderParagraphEdits.MAX_LENGTH
-                    if(!pasteError)replacement=it
-                },
-                    label={Text("Replacement text")},modifier=Modifier.fillMaxWidth().testTag("edited_term_replacement"),minLines=if(paragraph)4 else 2,maxLines=8)
-                if(pasteError)Text("The edit limit is ${ReaderParagraphEdits.MAX_LENGTH} characters. The original draft is unchanged.",
-                    style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.error)
-                if(paragraph) Text("Only this source paragraph changes. Existing formatting tags are retained; new text uses the style at the edit boundary. Audio and original sentence IDs stay intact, so visual timing may differ if the text changes substantially.",
-                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                else {
-                    if(scope=="BOOK") Row(verticalAlignment=Alignment.CenterVertically) {
-                        Checkbox(checked=matchCase,onCheckedChange={matchCase=it},colors=CheckboxDefaults.colors(uncheckedColor=MaterialTheme.colorScheme.outline),modifier=Modifier.testTag("edited_term_match_case"))
-                        Text("Match case")
                     }
-                    if(scope=="BOOK") Row(verticalAlignment=Alignment.CenterVertically) {
-                        Checkbox(checked=wholeWordOnly,onCheckedChange={wholeWordOnly=it},colors=CheckboxDefaults.colors(uncheckedColor=MaterialTheme.colorScheme.outline))
-                        Text("Whole word only")
+                    Spacer(Modifier.height(16.dp))
+                    Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (!paragraph) {
+                            Column(modifier = Modifier.tourTarget(dialogRegistry, "edited_term_scope_section")) {
+                                Text("Apply to", style = MaterialTheme.typography.labelLarge)
+                                Spacer(Modifier.height(6.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    LexiChoiceChip(
+                                        selected = scope != "BOOK",
+                                        enabled = draft.anchor?.valid == true && (draft.id == 0L || draft.scope != "BOOK"),
+                                        onClick = { scope = draft.anchor?.locationScope ?: "WORD"; original = draft.original },
+                                        label = "Selected text",
+                                        modifier = Modifier.testTag("edited_term_scope_word")
+                                    )
+                                    LexiChoiceChip(
+                                        selected = scope == "BOOK",
+                                        enabled = draft.id == 0L || draft.scope == "BOOK",
+                                        onClick = { scope = "BOOK" },
+                                        label = "This book",
+                                        modifier = Modifier.testTag("edited_term_scope_book")
+                                    )
+                                }
+                            }
+                        } else Text("Selected text · whole paragraph", style = MaterialTheme.typography.labelLarge)
+                        if (onExpand != null && scope != "BOOK") TextButton(onClick = onExpand, modifier = Modifier.testTag("edited_paragraph_selected")) { Text("Expand to whole paragraph") }
+                        if (onNarrow != null) TextButton(onClick = onNarrow) { Text("Use original selection") }
+                        if (paragraph || scope != "BOOK") Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Original (untouched)", style = MaterialTheme.typography.labelMedium)
+                            TextButton(onClick = { clipboard.setText(AnnotatedString(original)) }) { Text("Copy original") }
+                        }
+                        OutlinedTextField(
+                            value = original,
+                            onValueChange = { original = it },
+                            readOnly = paragraph || scope != "BOOK",
+                            label = { Text("Original text") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tourTarget(dialogRegistry, "edited_term_original")
+                                .testTag("edited_term_original"),
+                            maxLines = 5
+                        )
+                        if (paragraph || scope != "BOOK") Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Modified text", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                            TextButton(onClick = {
+                                clipboard.getText()?.text?.let { text ->
+                                    pasteError = text.length > ReaderParagraphEdits.MAX_LENGTH
+                                    if (!pasteError) replacement = text
+                                }
+                            }) { Text("Paste") }
+                            TextButton(onClick = { replacement = original; pasteError = false }) { Text("Reset") }
+                        }
+                        OutlinedTextField(
+                            value = replacement,
+                            onValueChange = {
+                                pasteError = it.length > ReaderParagraphEdits.MAX_LENGTH
+                                if (!pasteError) replacement = it
+                            },
+                            label = { Text("Replacement text") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tourTarget(dialogRegistry, "edited_term_replacement")
+                                .testTag("edited_term_replacement"),
+                            minLines = if (paragraph) 4 else 2,
+                            maxLines = 8
+                        )
+                        if (pasteError) Text("The edit limit is ${ReaderParagraphEdits.MAX_LENGTH} characters. The original draft is unchanged.",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        if (paragraph) Text("Only this source paragraph changes. Existing formatting tags are retained; new text uses the style at the edit boundary. Audio and original sentence IDs stay intact, so visual timing may differ if the text changes substantially.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else {
+                            if (scope == "BOOK") {
+                                Column(modifier = Modifier.tourTarget(dialogRegistry, "edited_term_match_options")) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = matchCase,
+                                            onCheckedChange = { matchCase = it },
+                                            colors = CheckboxDefaults.colors(uncheckedColor = MaterialTheme.colorScheme.outline),
+                                            modifier = Modifier.testTag("edited_term_match_case")
+                                        )
+                                        Text("Match case")
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(
+                                            checked = wholeWordOnly,
+                                            onCheckedChange = { wholeWordOnly = it },
+                                            colors = CheckboxDefaults.colors(uncheckedColor = MaterialTheme.colorScheme.outline)
+                                        )
+                                        Text("Whole word only")
+                                    }
+                                }
+                            }
+                            Text(
+                                if (scope != "BOOK") "Only this location changes. Other matches use book-wide rules." else "Every matching occurrence in this book changes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    Text(if(scope!="BOOK")"Only this location changes. Other matches use book-wide rules." else "Every matching occurrence in this book changes.",
-                        style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = onDismiss) { Text("Cancel") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            shape = MaterialTheme.shapes.small,
+                            enabled = canSave,
+                            onClick = {
+                                onSave(
+                                    draft.copy(
+                                        original = if (scope == ReaderParagraphEdits.RANGE_SCOPE) draft.anchor?.originalParagraph ?: original else original,
+                                        replacement = replacement,
+                                        scope = scope,
+                                        matchCase = matchCase,
+                                        anchor = if (scope == "BOOK") null else draft.anchor,
+                                        wholeWordOnly = wholeWordOnly
+                                    )
+                                )
+                            },
+                            modifier = Modifier
+                                .tourTarget(dialogRegistry, "edited_term_save")
+                                .testTag("edited_term_save")
+                        ) { Text("Save") }
+                    }
                 }
             }
-        },
-        confirmButton={Button(shape=MaterialTheme.shapes.small,enabled=canSave,onClick={onSave(draft.copy(original=if(scope==ReaderParagraphEdits.RANGE_SCOPE)draft.anchor?.originalParagraph ?: original else original,replacement=replacement,scope=scope,
-            matchCase=matchCase,anchor=if(scope=="BOOK")null else draft.anchor,wholeWordOnly=wholeWordOnly))},modifier=Modifier.testTag("edited_term_save")){Text("Save")}},
-        dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+            tourOverlayContent(dialogRegistry)
+        }
+    }
 }
 
 /**

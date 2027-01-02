@@ -19,6 +19,12 @@ class FolderSyncWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? LexiVoiceApplication ?: return Result.failure()
         return try {
+            val onboarding = app.preferencesRepository.getOnboardingStateOnce()
+            val hasExisting = onboarding.completedVersion >= com.example.data.prefs.ONBOARDING_SCHEMA_VERSION ||
+                app.hasExistingUserData()
+            if (!com.example.data.prefs.shouldRunStartupBackgroundSync(onboarding, hasExisting)) {
+                return Result.success()
+            }
             app.libraryRepository.syncAllFolders()
             app.audiobookRepository.scanFoldersForM4b()
             Result.success()

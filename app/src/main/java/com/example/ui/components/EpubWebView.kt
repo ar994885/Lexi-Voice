@@ -160,6 +160,9 @@ private class LexiBookWebView(context: Context) : WebView(context) {
     var isPagedMode: Boolean = false
     var isLogicalScrollerX: Boolean = false
     var logicalAxis: ReaderDocumentAxis = ReaderDocumentAxis.HORIZONTAL_LTR
+    var lastNaturalAxis: ReaderDocumentAxis = ReaderDocumentAxis.HORIZONTAL_LTR
+    var lastHorizontalOverrideActive: Boolean = false
+    var lastIsFixedLayout: Boolean = false
     var logicalScrollState: LogicalScrollState? = null
     var pendingAxisState: ReaderAxisState? = null
     var pendingLogicalState: LogicalScrollState? = null
@@ -715,6 +718,7 @@ private class LexiWebJsBridge(
     private val onFootnoteBacklinkClickedCallback: (String) -> Unit,
     private val onHighlightTappedCallback: (Long) -> Unit,
     private val onRendererAxisChangedCallback: (String, String, Long) -> Unit = { _, _, _ -> },
+    private val onChapterAxisInfoCallback: (String, String, Boolean, Boolean, Long) -> Unit = { _, _, _, _, _ -> },
     private val onLogicalScrollChangedCallback: (LogicalScrollState, Long) -> Unit = { _, _ -> }
 ) {
     @JavascriptInterface
@@ -832,6 +836,18 @@ private class LexiWebJsBridge(
         if (!isAliveProvider()) return
         val token = documentToken.toLongOrNull() ?: return
         onRendererAxisChangedCallback(axis, renderer, token)
+    }
+    @JavascriptInterface
+    fun onChapterAxisInfo(
+        naturalAxis: String,
+        effectiveAxis: String,
+        overrideActive: Boolean,
+        isFixedLayout: Boolean,
+        documentToken: String
+    ) {
+        if (!isAliveProvider()) return
+        val token = documentToken.toLongOrNull() ?: return
+        onChapterAxisInfoCallback(naturalAxis, effectiveAxis, overrideActive, isFixedLayout, token)
     }
     @JavascriptInterface
     fun onLogicalScrollChanged(
@@ -1420,7 +1436,36 @@ post {
     if (isRequested(this@apply) && chapterLoadToken == token) {
         val resolved = ReaderAxisState.resolve(
             preferredMode = latestSettings.readingMode,
-            axis = ReaderDocumentAxis.fromJs(axisRaw)
+            axis = ReaderDocumentAxis.fromJs(axisRaw),
+            naturalAxis = lastNaturalAxis,
+            horizontalOverrideActive = lastHorizontalOverrideActive,
+            isFixedLayout = lastIsFixedLayout
+        )
+        isLogicalScrollerX = resolved.isLogicalScrollerX
+        logicalAxis = resolved.axis
+        if (!resolved.isLogicalScrollerX) logicalScrollState = null
+        if (token != initializedChapterToken) {
+            pendingAxisState = resolved
+        } else {
+            latestOnAxisStateChanged(resolved)
+        }
+    }
+}
+},
+onChapterAxisInfoCallback = { naturalRaw, effectiveRaw, overrideActive, isFixed, token ->
+post {
+    if (isRequested(this@apply) && chapterLoadToken == token) {
+        val natural = ReaderDocumentAxis.fromJs(naturalRaw)
+        val effective = ReaderDocumentAxis.fromJs(effectiveRaw)
+        lastNaturalAxis = natural
+        lastHorizontalOverrideActive = overrideActive
+        lastIsFixedLayout = isFixed
+        val resolved = ReaderAxisState.resolve(
+            preferredMode = latestSettings.readingMode,
+            axis = effective,
+            naturalAxis = natural,
+            horizontalOverrideActive = overrideActive,
+            isFixedLayout = isFixed
         )
         isLogicalScrollerX = resolved.isLogicalScrollerX
         logicalAxis = resolved.axis
@@ -1846,36 +1891,56 @@ internal fun buildFontFaceInjectionScript(customFontName: String = "", roleFonts
  * a deliberate style change. No delayed callback that can override later user navigation. */
 internal fun buildScrollTypographyUpdateScript(update: String): String = """
     (function(){
-      var anchor = null, oldTop = 0, textRange = null;
+      var anchor = null, oldTop = 0, textRange = null, verticalSentenceIdx = -1;
       try {
-        var selection = window.getSelection && window.getSelection();
-        if (!selection || selection.isCollapsed) {
-          var nodes = document.body ? document.body.querySelectorAll('.lexi-s[data-idx]') : [];
-          for (var i = 0; i < nodes.length && !anchor; i++) {
-            var rects = nodes[i].getClientRects();
-            for (var j = 0; j < rects.length; j++) {
-              var r = rects[j];
-              if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= r.left) continue;
-              anchor = nodes[i]; oldTop = r.top;
-              if (document.caretRangeFromPoint) {
-                var caret = document.caretRangeFromPoint(Math.max(1,r.left+2), Math.max(1,(r.top+r.bottom)/2));
-                if (caret && anchor.contains(caret.startContainer)) {
-                  textRange = caret.cloneRange();
-                  if (textRange.startContainer.nodeType === 3 && textRange.startOffset < textRange.startContainer.length)
-                    textRange.setEnd(textRange.startContainer,textRange.startOffset+1);
+        var vcBefore = window.LexiCompat && window.LexiCompat.vertical;
+        if (vcBefore && vcBefore.isActive && vcBefore.isActive()) {
+          verticalSentenceIdx = vcBefore.getVisibleSentenceIndex ? vcBefore.getVisibleSentenceIndex() : -1;
+          if (verticalSentenceIdx >= 0) {
+            anchor = document.querySelector('.lexi-s[data-idx="' + verticalSentenceIdx + '"]');
+          }
+        } else {
+          var selection = window.getSelection && window.getSelection();
+          if (!selection || selection.isCollapsed) {
+            var nodes = document.body ? document.body.querySelectorAll('.lexi-s[data-idx]') : [];
+            for (var i = 0; i < nodes.length && !anchor; i++) {
+              var rects = nodes[i].getClientRects();
+              for (var j = 0; j < rects.length; j++) {
+                var r = rects[j];
+                if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= r.left) continue;
+                anchor = nodes[i]; oldTop = r.top;
+                if (document.caretRangeFromPoint) {
+                  var caret = document.caretRangeFromPoint(Math.max(1,r.left+2), Math.max(1,(r.top+r.bottom)/2));
+                  if (caret && anchor.contains(caret.startContainer)) {
+                    textRange = caret.cloneRange();
+                    if (textRange.startContainer.nodeType === 3 && textRange.startOffset < textRange.startContainer.length)
+                      textRange.setEnd(textRange.startContainer,textRange.startOffset+1);
+                  }
                 }
+                break;
               }
-              break;
             }
           }
         }
       } catch (e) {}
       $update
       try {
-        if (anchor && document.body.contains(anchor)) {
-          var next = textRange ? textRange.getBoundingClientRect() : anchor.getBoundingClientRect();
-          if (next && isFinite(next.top) && Math.abs(next.top-oldTop) >= 1)
-            window.scrollBy(0,next.top-oldTop);
+        var vcAfter = window.LexiCompat && window.LexiCompat.vertical;
+        if (vcAfter && vcAfter.isActive && vcAfter.isActive()) {
+          var idxNow = verticalSentenceIdx >= 0 ? verticalSentenceIdx
+            : (anchor && anchor.getAttribute ? parseInt(anchor.getAttribute('data-idx'), 10) : -1);
+          if (isFinite(idxNow) && idxNow >= 0) {
+            vcAfter.revealSentence(idxNow, 'instant');
+          }
+        } else if (anchor && document.body.contains(anchor)) {
+          if (verticalSentenceIdx >= 0) {
+            try { document.documentElement.scrollLeft = 0; if (document.body) document.body.scrollLeft = 0; } catch (e0) {}
+            anchor.scrollIntoView({ behavior: 'instant', block: 'start' });
+          } else {
+            var next = textRange ? textRange.getBoundingClientRect() : anchor.getBoundingClientRect();
+            if (next && isFinite(next.top) && Math.abs(next.top-oldTop) >= 1)
+              window.scrollBy(0,next.top-oldTop);
+          }
         }
       } catch (e) {}
     })();
@@ -2263,7 +2328,8 @@ internal fun buildThemeInjectionScript(
         overridePublisherColors = decor.overridePublisherColors,
         isPaged = condenseIsPaged,
         flowTocMarginLeftPx = margins.left,
-        flowTocMarginRightPx = margins.right
+        flowTocMarginRightPx = margins.right,
+        horizontalForVerticalChapters = settings.horizontalForVerticalChapters
     )
     val fullCss = escapeForJsSingleQuotedString("$rootLayoutCss\n$customScrollMarginCss\n$typographyOverrideCss\n$commonCss\n${effectiveAdvanced.css()}\n${effectiveAdvanced.condenseCss(isPaged = condenseIsPaged)}\n${typography.shadowCss()}\n$decorCss\n$aidsCss\n$annotationCss")
     val typographyConfigJson = buildTypographyAidsConfigJson(settings, effectiveAdvanced)
@@ -2632,7 +2698,8 @@ internal fun buildCompatibilityConfigJson(
     overridePublisherColors: Boolean,
     isPaged: Boolean,
     flowTocMarginLeftPx: Int = 20,
-    flowTocMarginRightPx: Int = 20
+    flowTocMarginRightPx: Int = 20,
+    horizontalForVerticalChapters: Boolean = true
 ): String = JSONObject()
     .put("bgHex", bgHex)
     .put("textHex", textHex)
@@ -2643,4 +2710,5 @@ internal fun buildCompatibilityConfigJson(
     .put("isPaged", isPaged)
     .put("flowTocMarginLeftPx", flowTocMarginLeftPx)
     .put("flowTocMarginRightPx", flowTocMarginRightPx)
+    .put("horizontalForVerticalChapters", horizontalForVerticalChapters)
     .toString()

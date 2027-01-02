@@ -494,4 +494,71 @@ class ExportChaptersDraftTest {
             tempCache.deleteRecursively()
         }
     }
+
+    @Test
+    fun readAlongSync_defaultsOnForEveryNewEpubSessionAndPreservesIntentionalOffWithinSession() {
+        val bookA = ExportDraftSourceKey.forEpub("book-sync-a", isDirectPath = true)
+        val bookB = ExportDraftSourceKey.forEpub("book-sync-b", isDirectPath = true)
+        val scratch = ExportDraftSourceKey.forScratchpad("Quick Read", "Sample text")
+        val tempCache = createTempDir(prefix = "export_sync_test_")
+        try {
+            val vm = ExportChaptersDraftViewModel()
+            vm.ensureInitialized(bookA, "Book A", "Author", null, tempCache)
+            assertTrue("New EPUB export session must default Read-along sync ON", vm.state.value.syncWithEpub)
+
+            // Turn Read-along sync intentionally OFF in current session and navigate across steps.
+            vm.setSyncWithEpub(false)
+            assertFalse(vm.state.value.syncWithEpub)
+            vm.setStep(4)
+            vm.setStep(2) // navigating back
+            vm.setStep(3)
+            vm.ensureInitialized(bookA, "Book A", "Author", null, tempCache) // same-session re-check / config survival
+            assertFalse("Intentional OFF must stay respected across Back/rotation in current session", vm.state.value.syncWithEpub)
+
+            // Opening a brand-new export session resets Read-along sync back to ON for EPUB.
+            vm.ensureInitialized(bookB, "Book B", "Author", null, tempCache)
+            assertTrue("Each new EPUB session must default Read-along sync ON even if previous session turned it OFF", vm.state.value.syncWithEpub)
+
+            // Scratchpad has no EPUB source so Read-along sync stays OFF.
+            vm.ensureInitialized(scratch, "Quick Read", "", null, tempCache)
+            assertFalse(vm.state.value.syncWithEpub)
+        } finally {
+            tempCache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resetUncommittedInputs_restoresStepOneDefaultsWithoutDroppingOwnedOrDismissedRuns() {
+        val key = ExportDraftSourceKey.forEpub("book-reset", isDirectPath = true)
+        var state = ExportDraftReducer.initialize(key, "Book Title", "Author", null)
+        state = ExportDraftReducer.applyLoadedChapters(
+            state,
+            listOf(chapter(0, title = "Ch 1"), chapter(1, title = "Ch 2"))
+        )
+        state = ExportDraftReducer.tapChapter(state, 0)
+        state = ExportDraftReducer.renameChapter(state, 1, "Custom Name")
+        state = state.copy(
+            step = 4,
+            syncWithEpub = false,
+            metaTitle = "Modified Title",
+            ownedRunId = "run-keep-1",
+            ownedRunTargetUri = "content://tree/keep",
+            ownedRunTargetName = "KeepFolder",
+            dismissedRunId = "run-old"
+        )
+
+        val reset = ExportDraftReducer.resetUncommittedInputs(
+            state = state,
+            defaultFolderUri = "content://tree/default",
+            defaultFolderName = "Default"
+        )
+        assertEquals(1, reset.step)
+        assertEquals(2, reset.selectedCount)
+        assertEquals("Ch 2", reset.chapters[1].exportTitle)
+        assertTrue(reset.syncWithEpub)
+        assertEquals("Book Title", reset.metaTitle)
+        assertEquals("content://tree/default", reset.selectedFolderUri)
+        assertEquals("run-keep-1", reset.ownedRunId)
+        assertEquals("run-old", reset.dismissedRunId)
+    }
 }

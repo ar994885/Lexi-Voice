@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.prefs.RememberedExportOptions
+import com.example.data.prefs.ResolvedAudioExportDefaults
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -405,6 +407,48 @@ object ExportDraftReducer {
             isCopyingCover = false
         )
 
+    /**
+     * Resets only uncommitted wizard inputs back to Step 1 (for tour "Start over"),
+     * leaving saved export runs, saved folders, and persisted history untouched.
+     * Read-along sync returns to ON for EPUB sources and OFF for scratchpad.
+     */
+    fun resetUncommittedInputs(
+        state: ExportDraftState,
+        defaultFolderUri: String = "",
+        defaultFolderName: String = ""
+    ): ExportDraftState {
+        val isEpub = state.sourceKey?.kind != ExportDraftSourceKind.SCRATCHPAD
+        return state.copy(
+            step = 1,
+            chapters = state.chapters.map {
+                it.copy(isSelected = true, exportTitle = it.originalTitle)
+            },
+            needsReconciliation = false,
+            reconciliationMessage = null,
+            missingSelectedCount = 0,
+            rangeSelectMode = false,
+            rangeAnchorPos = -1,
+            selectionVersion = state.selectionVersion + 1,
+            selectedFolderUri = defaultFolderUri,
+            selectedFolderName = defaultFolderName,
+            combineM4b = false,
+            keepMp3s = true,
+            syncWithEpub = isEpub,
+            metaTitle = state.sourceTitle,
+            metaAuthor = state.sourceAuthor,
+            metaAlbum = state.sourceTitle,
+            metaNarrator = "LexiVoice TTS",
+            metaYear = "2026",
+            metaGenre = "Audiobook",
+            coverMode = ExportCoverMode.BOOK_COVER,
+            customCoverTempPath = null,
+            customCoverDisplayUri = null,
+            customCoverError = null,
+            isCopyingCover = false,
+            submitError = null
+        )
+    }
+
     fun buildBatchConfig(
         state: ExportDraftState,
         voice: ExportVoiceParams
@@ -489,6 +533,7 @@ class ExportChaptersDraftViewModel : ViewModel() {
     private var draftCoverDir: File? = null
     private val submittedCoverPaths = HashSet<String>()
     private var lastSubmittedConfig: ExportBatchConfig? = null
+    private var appliedDefaultsSourceKey: ExportDraftSourceKey? = null
 
     fun ensureInitialized(
         sourceKey: ExportDraftSourceKey,
@@ -513,6 +558,7 @@ class ExportChaptersDraftViewModel : ViewModel() {
         coverGeneration++
         previewGeneration++
         lastSubmittedConfig = null
+        appliedDefaultsSourceKey = null
         _previewState.value = ExportPreviewUiState()
         _state.value = ExportDraftReducer.initialize(sourceKey, sourceTitle, sourceAuthor, coverPath)
     }
@@ -563,6 +609,59 @@ class ExportChaptersDraftViewModel : ViewModel() {
                 it
             }
         }
+    }
+
+    /**
+     * Applies validated reusable defaults exactly once per fresh draft source key.
+     * Preserves Read-along sync (which always defaults ON for EPUBs per Phase 2),
+     * per-book metadata, chapter selections, and any user edits made during this session.
+     */
+    fun applyRememberedDefaultsIfFresh(
+        expectedSourceKey: ExportDraftSourceKey,
+        defaults: ResolvedAudioExportDefaults
+    ) {
+        if (appliedDefaultsSourceKey == expectedSourceKey) return
+        val current = _state.value
+        if (current.sourceKey != expectedSourceKey) return
+        appliedDefaultsSourceKey = expectedSourceKey
+        _state.update { state ->
+            state.copy(
+                selectedFolderUri = state.selectedFolderUri.ifBlank { defaults.folderUri },
+                selectedFolderName = state.selectedFolderName.ifBlank { defaults.folderDisplayName },
+                coverMode = when {
+                    state.coverMode == ExportCoverMode.CUSTOM_IMAGE -> state.coverMode
+                    defaults.includeBookCover -> ExportCoverMode.BOOK_COVER
+                    else -> ExportCoverMode.NONE
+                },
+                metaNarrator = defaults.narrator,
+                metaGenre = defaults.genre
+            )
+        }
+    }
+
+    /**
+     * Resets reusable output options (folder selection, cover default, narrator, genre) back to
+     * sensible first-use defaults while keeping chapter selections and Read-along sync intact.
+     */
+    fun resetOutputOptionsToDefaults() {
+        val oldTemp = _state.value.customCoverTempPath
+        coverCopyJob?.cancel()
+        coverGeneration++
+        _state.update {
+            it.copy(
+                selectedFolderUri = "",
+                selectedFolderName = "",
+                coverMode = ExportCoverMode.BOOK_COVER,
+                customCoverTempPath = null,
+                customCoverDisplayUri = null,
+                customCoverError = null,
+                isCopyingCover = false,
+                metaNarrator = RememberedExportOptions.DEFAULT_AUDIO_NARRATOR,
+                metaGenre = RememberedExportOptions.DEFAULT_AUDIO_GENRE,
+                submitError = null
+            )
+        }
+        cleanupTempCoverIfUnsubmitted(oldTemp)
     }
 
     fun setStep(step: Int) {
@@ -1009,6 +1108,30 @@ class ExportChaptersDraftViewModel : ViewModel() {
         _state.update { it.copy(dismissedRunId = runId) }
     }
 
+    /**
+     * Resets only uncommitted wizard inputs back to Step 1 without touching persisted runs,
+     * saved folders, or already submitted exports.
+     */
+    fun resetDraftForTourStartOver(
+        defaultFolderUri: String = "",
+        defaultFolderName: String = ""
+    ) {
+        val current = _state.value
+        cleanupTempCoverIfUnsubmitted(current.customCoverTempPath)
+        coverCopyJob?.cancel()
+        previewJob?.cancel()
+        coverGeneration++
+        previewGeneration++
+        _previewState.value = ExportPreviewUiState()
+        _state.update {
+            ExportDraftReducer.resetUncommittedInputs(
+                state = it,
+                defaultFolderUri = defaultFolderUri,
+                defaultFolderName = defaultFolderName
+            )
+        }
+    }
+
     /** Resets the wizard cleanly for a brand-new export while keeping already-submitted covers alive and leaving global runner state untouched. */
     fun resetForCreateAnother(loader: suspend () -> List<SelectableExportChapter>) {
         val current = _state.value
@@ -1022,6 +1145,7 @@ class ExportChaptersDraftViewModel : ViewModel() {
         coverGeneration++
         previewGeneration++
         lastSubmittedConfig = null
+        appliedDefaultsSourceKey = null
         _previewState.value = ExportPreviewUiState()
         _state.value = ExportDraftReducer.initialize(
             sourceKey = key,

@@ -3,7 +3,12 @@ package com.example.ui.screens
 import com.example.ui.theme.chromeSpace
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.text.format.Formatter
+import androidx.documentfile.provider.DocumentFile
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +71,7 @@ import com.example.data.db.ShelfEntity
 import com.example.audiobook.VolumeProgressRules
 import com.example.ui.LibraryViewModel
 import com.example.ui.components.BookEditedTermsManagerSheet
+import com.example.ui.components.DelayedCenteredParticleLoader
 import com.example.ui.components.LexiEmptyState
 import com.example.ui.components.LexiPrimaryButton
 import com.example.ui.components.LexiScreenScaffold
@@ -221,14 +227,13 @@ fun BookScreen(
                 modifier = Modifier.padding(innerPadding)
             )
 
-            else -> Box(
+            else -> DelayedCenteredParticleLoader(
+                isLoading = true,
+                label = "Loading book details…",
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator()
-            }
+                    .padding(innerPadding)
+            )
         }
     }
 
@@ -335,7 +340,7 @@ fun BookScreen(
 }
 
 @Composable
-private fun BookContent(
+internal fun BookContent(
     book: BookEntity,
     readerProfile: com.example.data.db.ReaderBookProfile,
     onFavorite:(Boolean)->Unit,
@@ -363,6 +368,18 @@ private fun BookContent(
     contentPadding: PaddingValues
 ) {
     val context = LocalContext.current
+    var resolvedFileName by remember(book.fileKey, book.isDirectPath) {
+        mutableStateOf(
+            if (book.isDirectPath && !book.fileKey.startsWith("content://", ignoreCase = true)) {
+                resolveBookDisplayFileNameSync(context, book.fileKey, isDirectPath = true)
+            } else {
+                FILENAME_UNAVAILABLE
+            }
+        )
+    }
+    LaunchedEffect(book.fileKey, book.isDirectPath) {
+        resolvedFileName = resolveBookDisplayFileName(context, book.fileKey, book.isDirectPath)
+    }
     val percent = (book.progressPercent * 100f).roundToInt().coerceIn(0, 100)
     val chapter = (book.currentChapterIndex + 1).coerceAtMost(book.chapterCount.coerceAtLeast(1))
 
@@ -560,7 +577,7 @@ private fun BookContent(
                 BookDetailLine("Language", book.language.ifBlank { "Not set" })
                 BookDetailLine(
                     "File",
-                    Uri.decode(book.fileKey.substringAfterLast('/')).ifBlank { book.fileKey }
+                    resolvedFileName
                 )
                 BookDetailLine(
                     "Size",
@@ -629,10 +646,96 @@ private fun formatBookDuration(ms: Long): String {
     return if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
 }
 
+const val FILENAME_UNAVAILABLE = "Filename unavailable"
+
+/**
+ * Resolves the actual user-facing filename for a book's underlying file off the UI thread.
+ *
+ * For content URIs, queries [OpenableColumns.DISPLAY_NAME] via [android.content.ContentResolver] off the UI thread.
+ * For direct file paths, uses the actual filename from the file path, preserving the extension.
+ * If metadata is unavailable or query fails, returns "Filename unavailable" rather than an internal ID or book title.
+ */
+suspend fun resolveBookDisplayFileName(
+    context: android.content.Context,
+    fileKey: String,
+    isDirectPath: Boolean
+): String = withContext(Dispatchers.IO) {
+    resolveBookDisplayFileNameSync(context, fileKey, isDirectPath)
+}
+
+fun resolveBookDisplayFileNameSync(
+    context: android.content.Context,
+    fileKey: String,
+    isDirectPath: Boolean
+): String {
+    val cleanKey = fileKey.trim()
+    if (cleanKey.isEmpty()) return FILENAME_UNAVAILABLE
+
+    val isContentUri = cleanKey.startsWith("content://", ignoreCase = true) ||
+        (!isDirectPath && runCatching { Uri.parse(cleanKey).scheme.equals("content", ignoreCase = true) }.getOrDefault(false))
+
+    if (isContentUri) {
+        val uri = runCatching { Uri.parse(cleanKey) }.getOrNull() ?: return FILENAME_UNAVAILABLE
+        val fromResolver = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0 && cursor.moveToFirst()) {
+                    cursor.getString(index)?.trim()
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+
+        val fromDocFile = if (fromResolver.isNullOrBlank()) {
+            runCatching {
+                DocumentFile.fromSingleUri(context, uri)?.name?.trim()
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val name = fromResolver?.takeIf { it.isNotBlank() }
+            ?: fromDocFile?.takeIf { it.isNotBlank() }
+
+        return if (!name.isNullOrBlank()) {
+            name
+        } else {
+            FILENAME_UNAVAILABLE
+        }
+    } else {
+        val directName = runCatching {
+            val path = if (cleanKey.startsWith("file://", ignoreCase = true)) {
+                Uri.parse(cleanKey).path ?: cleanKey.substring(7)
+            } else {
+                cleanKey
+            }
+            File(path).name.trim()
+        }.getOrNull()
+
+        return if (!directName.isNullOrBlank() && directName != "/") {
+            directName
+        } else {
+            FILENAME_UNAVAILABLE
+        }
+    }
+}
+
 /** One label/value pair inside the expanded Book details row. */
 @Composable
 private fun BookDetailLine(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .testTag("book_detail_${label.lowercase()}")
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
@@ -644,7 +747,8 @@ private fun BookDetailLine(label: String, value: String) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("book_detail_${label.lowercase()}_value")
         )
     }
 }

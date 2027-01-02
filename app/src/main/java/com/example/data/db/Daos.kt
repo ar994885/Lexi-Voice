@@ -406,6 +406,9 @@ interface ShelfDao {
     @Query("SELECT * FROM shelves ORDER BY createdAt ASC")
     fun observeShelves(): Flow<List<ShelfEntity>>
 
+    @Query("SELECT * FROM shelves ORDER BY createdAt ASC")
+    suspend fun getAllShelvesOnce(): List<ShelfEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertShelf(shelf: ShelfEntity): Long
 

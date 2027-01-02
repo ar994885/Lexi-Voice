@@ -113,6 +113,9 @@ private class PagedWebView(context: Context) : WebView(context) {
     var pendingLogicalState: LogicalScrollState? = null
     var isLogicalScrollerX: Boolean = false
     var logicalAxis: ReaderDocumentAxis = ReaderDocumentAxis.HORIZONTAL_LTR
+    var lastNaturalAxis: ReaderDocumentAxis = ReaderDocumentAxis.HORIZONTAL_LTR
+    var lastHorizontalOverrideActive: Boolean = false
+    var lastIsFixedLayout: Boolean = false
     var logicalScrollState: LogicalScrollState? = null
     var hasPrevChapter: Boolean = false
     var hasNextChapter: Boolean = false
@@ -476,6 +479,7 @@ private class PagedJsBridge(
     private val onHighlightTappedCallback: (Long) -> Unit,
     private val onActiveSentenceCenterYCallback: (Float) -> Unit,
     private val onRendererAxisChangedCallback: (String, String, Long) -> Unit,
+    private val onChapterAxisInfoCallback: (String, String, Boolean, Boolean, Long) -> Unit = { _, _, _, _, _ -> },
     private val onLogicalScrollChangedCallback: (LogicalScrollState, Long) -> Unit
 ) {
     @JavascriptInterface
@@ -629,6 +633,19 @@ private class PagedJsBridge(
         if (!isAliveProvider()) return
         val token = documentToken.toLongOrNull() ?: return
         onRendererAxisChangedCallback(axis, renderer, token)
+    }
+
+    @JavascriptInterface
+    fun onChapterAxisInfo(
+        naturalAxis: String,
+        effectiveAxis: String,
+        overrideActive: Boolean,
+        isFixedLayout: Boolean,
+        documentToken: String
+    ) {
+        if (!isAliveProvider()) return
+        val token = documentToken.toLongOrNull() ?: return
+        onChapterAxisInfoCallback(naturalAxis, effectiveAxis, overrideActive, isFixedLayout, token)
     }
 
     @JavascriptInterface
@@ -907,6 +924,40 @@ fun PagedReader(
                 // Capture before any style mutation; all updates run together before the
                 // final single geometry measurement. Existing chapter boot stays untouched.
                 val capture = if (preserveAnchor) "window.LexiPaged && window.LexiPaged.captureStyleAnchor();" else ""
+                val isToggleAxisSwitch = previousSettings != null &&
+                    previousSettings.horizontalForVerticalChapters != readerSettings.horizontalForVerticalChapters
+                val captureSwitchSentence = if (isToggleAxisSwitch) {
+                    """
+                    var __lexiSwitchSentenceIdx = -1;
+                    try {
+                      var vcPre = window.LexiCompat && window.LexiCompat.vertical;
+                      if (!(vcPre && vcPre.isActive && vcPre.isActive())) {
+                        var nodes = document.body ? document.body.querySelectorAll('.lexi-s[data-idx]') : [];
+                        var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+                        var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+                        for (var si = 0; si < nodes.length; si++) {
+                          var sr = nodes[si].getClientRects();
+                          var vis = false;
+                          for (var sj = 0; sj < sr.length; sj++) {
+                            var b = sr[sj];
+                            if (b.right > 0 && b.left < vw && b.bottom > 0 && b.top < vh && b.right > b.left) { vis = true; break; }
+                          }
+                          if (vis) { __lexiSwitchSentenceIdx = parseInt(nodes[si].getAttribute('data-idx'), 10); break; }
+                        }
+                      }
+                    } catch (e) {}
+                    """.trimIndent()
+                } else ""
+                val restoreSwitchSentence = if (isToggleAxisSwitch) {
+                    """
+                    try {
+                      var vcPost = window.LexiCompat && window.LexiCompat.vertical;
+                      if (vcPost && vcPost.isActive && vcPost.isActive() && __lexiSwitchSentenceIdx >= 0) {
+                        vcPost.revealSentence(__lexiSwitchSentenceIdx, 'instant');
+                      }
+                    } catch (e) {}
+                    """.trimIndent()
+                } else ""
                 val fonts = buildFontFaceInjectionScript(readerSettings.customFontName, readerSettings.typography.roleFonts, readerSettings.publisherFonts)
                 val theme = buildThemeInjectionScript(readerSettings, forceScrollMode = true)
                 val custom = buildUserCustomCssScript(readerSettings.customCss)
@@ -931,6 +982,7 @@ fun PagedReader(
                     (function(){
                       window.__lexiFlipWrapped = true; window.__lexiPagedMode = true;
                       window.__lexiPagedCondensePct = $condensePctNow;
+                      $captureSwitchSentence
                       $capture
                       $fonts
                       $theme
@@ -956,6 +1008,7 @@ fun PagedReader(
                         });
                         window.LexiPaged.setChapters({ hasPrev: $hasPrevJs, hasNext: $hasNextJs });
                         $finalRefresh
+                        $restoreSwitchSentence
                       }
                     })();
                     """.trimIndent(),
@@ -1328,7 +1381,36 @@ fun PagedReader(
                                             if (isRequested(this@apply) && chapterLoadToken == token) {
                                                 val resolved = ReaderAxisState.resolve(
                                                     preferredMode = latestSettings.readingMode,
-                                                    axis = ReaderDocumentAxis.fromJs(axisRaw)
+                                                    axis = ReaderDocumentAxis.fromJs(axisRaw),
+                                                    naturalAxis = lastNaturalAxis,
+                                                    horizontalOverrideActive = lastHorizontalOverrideActive,
+                                                    isFixedLayout = lastIsFixedLayout
+                                                )
+                                                isLogicalScrollerX = resolved.isLogicalScrollerX
+                                                logicalAxis = resolved.axis
+                                                if (!resolved.isLogicalScrollerX) logicalScrollState = null
+                                                if (token != presentedChapterToken) {
+                                                    pendingAxisState = resolved
+                                                } else {
+                                                    latestOnAxisStateChanged(resolved)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onChapterAxisInfoCallback = { naturalRaw, effectiveRaw, overrideActive, isFixed, token ->
+                                        post {
+                                            if (isRequested(this@apply) && chapterLoadToken == token) {
+                                                val natural = ReaderDocumentAxis.fromJs(naturalRaw)
+                                                val effective = ReaderDocumentAxis.fromJs(effectiveRaw)
+                                                lastNaturalAxis = natural
+                                                lastHorizontalOverrideActive = overrideActive
+                                                lastIsFixedLayout = isFixed
+                                                val resolved = ReaderAxisState.resolve(
+                                                    preferredMode = latestSettings.readingMode,
+                                                    axis = effective,
+                                                    naturalAxis = natural,
+                                                    horizontalOverrideActive = overrideActive,
+                                                    isFixedLayout = isFixed
                                                 )
                                                 isLogicalScrollerX = resolved.isLogicalScrollerX
                                                 logicalAxis = resolved.axis

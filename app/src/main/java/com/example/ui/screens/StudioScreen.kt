@@ -60,7 +60,10 @@ import com.example.data.db.PronunciationScope
 import com.example.data.repo.PronunciationRepository
 import com.example.export.SessionExportHistory
 import com.example.ui.components.BookEditedTermsManagerSheet
+import com.example.ui.components.BookWaveformParticleMark
+import com.example.ui.components.DelayedCenteredParticleLoader
 import com.example.ui.components.LexiCard
+import com.example.ui.components.LexiPullToRefreshBox
 import com.example.ui.components.LexiScreenScaffold
 import com.example.ui.components.LexiSectionHeader
 
@@ -104,7 +107,10 @@ fun StudioScreen(
     onOpenRecentExports: () -> Unit = {},
     onOpenPlayer: (Long) -> Unit = {},
     onOpenPronunciationRules: () -> Unit = {},
-    onExportEditedBook: (Long) -> Unit = {}
+    onExportEditedBook: (Long) -> Unit = {},
+    isLoadingBooks: Boolean = false,
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as LexiVoiceApplication
@@ -123,13 +129,25 @@ fun StudioScreen(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     LexiScreenScaffold(title = stringResource(R.string.studio_title)) { innerPadding ->
-        LazyColumn(
+        LexiPullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(start = chromeSpace(10,16), end = chromeSpace(10,16), top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(chromeSpace(3,8))
+            testTag = "studio_pull_to_refresh"
         ) {
+            if (isLoadingBooks && books.isEmpty()) {
+                DelayedCenteredParticleLoader(
+                    isLoading = true,
+                    label = "Loading Studio…",
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = chromeSpace(10,16), end = chromeSpace(10,16), top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(chromeSpace(3,8))
+            ) {
             item {
                 StudioTile(
                     icon = Icons.Filled.Headphones,
@@ -208,7 +226,11 @@ fun StudioScreen(
                         onClick = onOpenRecentExports,
                         modifier = Modifier.testTag("studio_active_export_banner")
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            BookWaveformParticleMark(size = 32.dp, active = true)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (activeTasks.size == 1) {
@@ -255,6 +277,7 @@ fun StudioScreen(
                     )
                 }
             }
+        }
         }
     }
 

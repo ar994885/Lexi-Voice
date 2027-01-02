@@ -121,7 +121,11 @@ class StudioAndSettingsSearchTest {
             filterSettingsRows("compact", proCapsWithFolders)
         )
         assertEquals(
-            setOf(SettingsRowId.BACKUP_RESTORE),
+            setOf(
+                SettingsRowId.BACKUP_RESTORE,
+                SettingsRowId.AUTO_BACKUP,
+                SettingsRowId.HELP_PERMISSIONS_TOUR
+            ),
             filterSettingsRows("backup", proCapsWithFolders)
         )
     }

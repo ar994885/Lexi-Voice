@@ -82,12 +82,31 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.LexiVoiceApplication
 import com.example.data.db.BookEntity
 import com.example.data.db.LibrarySortOption
 import com.example.data.db.PronunciationRuleEntity
 import com.example.data.db.PronunciationScope
 import com.example.data.repo.BackupSyncRepository
+import com.example.data.prefs.FeatureTourId
+import com.example.data.prefs.PronunciationRulesTourDriver
+import com.example.data.prefs.PronunciationRulesTourPhase
+import com.example.data.prefs.PronunciationRulesTourSnapshot
+import com.example.ui.components.FeatureTourReplayButton
+import com.example.ui.components.FeatureTourSpotlightOverlay
+import com.example.ui.components.SpotlightTargetRegistry
+import com.example.ui.components.rememberSpotlightTargetRegistry
+import com.example.ui.components.rememberTourActivation
+import com.example.ui.components.tourTarget
 import com.example.tts.TtsPlaybackService
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -112,6 +131,15 @@ fun SpeakingTextProcessScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var showRuleActions by remember { mutableStateOf(false) }
+    var rulesTourReplay by remember { mutableIntStateOf(0) }
+    var testTappedCount by remember { mutableIntStateOf(0) }
+    var savedCount by remember { mutableIntStateOf(0) }
+
+    val tourActivation = rememberTourActivation(
+        tourId = FeatureTourId.PRONUNCIATION_RULES,
+        replayRequest = rulesTourReplay
+    )
+    val tourRegistry = rememberSpotlightTargetRegistry()
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -236,8 +264,46 @@ fun SpeakingTextProcessScreen(
         result
     }
 
+    val activeShowBookFilter = allBooks.isNotEmpty() && activeTab != RuleFilterTab.GLOBAL
+    val currentTourSnapshot = remember(
+        showEditorDialog,
+        legacyDisplayMode,
+        activeShowBookFilter,
+        filteredRules.size,
+        testTappedCount,
+        savedCount
+    ) {
+        PronunciationRulesTourSnapshot(
+            isDialogOpen = showEditorDialog,
+            legacyDisplayMode = legacyDisplayMode,
+            showBookFilter = activeShowBookFilter,
+            hasRules = filteredRules.isNotEmpty(),
+            testTappedCount = testTappedCount,
+            savedCount = savedCount
+        )
+    }
+    var tourPhase by remember {
+        mutableStateOf(PronunciationRulesTourDriver.initialPhase(currentTourSnapshot))
+    }
+    var prevTourSnapshot by remember { mutableStateOf(currentTourSnapshot) }
+
+    LaunchedEffect(tourActivation.startGeneration) {
+        if (tourActivation.startGeneration > 0) {
+            tourPhase = PronunciationRulesTourDriver.initialPhase(currentTourSnapshot)
+            prevTourSnapshot = currentTourSnapshot
+        }
+    }
+    LaunchedEffect(currentTourSnapshot, tourActivation.isActive) {
+        if (tourActivation.isActive) {
+            tourPhase = PronunciationRulesTourDriver.reconcile(tourPhase, prevTourSnapshot, currentTourSnapshot)
+        }
+        prevTourSnapshot = currentTourSnapshot
+    }
+    val currentTourStep = PronunciationRulesTourDriver.stepModel(tourPhase, currentTourSnapshot)
+
+    Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -265,7 +331,11 @@ fun SpeakingTextProcessScreen(
                     }
                 },
                 actions = {
-                    Box {
+                    FeatureTourReplayButton(
+                        tourId = FeatureTourId.PRONUNCIATION_RULES,
+                        onClick = { rulesTourReplay++ }
+                    )
+                    Box(modifier = Modifier.tourTarget(tourRegistry, "pronunciation_backup_menu")) {
                         IconButton(onClick = { showRuleActions = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Rule actions")
                         }
@@ -307,6 +377,7 @@ fun SpeakingTextProcessScreen(
                 elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
                 modifier = Modifier
                     .navigationBarsPadding()
+                    .tourTarget(tourRegistry, "add_pronunciation_rule_fab")
                     .testTag("add_pronunciation_rule_fab")
             )
         }
@@ -320,7 +391,9 @@ fun SpeakingTextProcessScreen(
                 labels = RuleFilterTab.entries.map { it.label },
                 selectedIndex = activeTabIdx,
                 onSelect = { activeTabIdx = it },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .tourTarget(tourRegistry, "pronunciation_tabs"),
                 tabModifier = { index ->
                     val tab = RuleFilterTab.entries[index]
                     Modifier.testTag("pronunciation_tab_${tab.name.lowercase()}")
@@ -340,6 +413,7 @@ fun SpeakingTextProcessScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .tourTarget(tourRegistry, "pronunciation_book_filter")
                 ) {
                     ExposedDropdownMenuBox(
                         expanded = bookDropdownExpanded,
@@ -428,12 +502,14 @@ fun SpeakingTextProcessScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(filteredRules, key = { it.id }) { rule ->
+                    items(filteredRules.size, key = { filteredRules[it].id }) { idx ->
+                        val rule = filteredRules[idx]
                         PronunciationRuleCard(
                             rule = rule,
                             bookTitle = rule.bookId?.let { bookTitleMap[it] },
                             duplicateTwinVisible = duplicateTwinVisible[rule.id],
-                            legacyDisplayMode=legacyDisplayMode,
+                            legacyDisplayMode = legacyDisplayMode,
+                            modifier = if (idx == 0) Modifier.tourTarget(tourRegistry, "pronunciation_rules_list") else Modifier,
                             onEdit = {
                                 editingRule = rule
                                 showEditorDialog = true
@@ -463,6 +539,32 @@ fun SpeakingTextProcessScreen(
         }
     }
 
+    val startOverRulesTour = {
+        query = ""
+        activeTabIdx = RuleFilterTab.ALL.ordinal
+        selectedBookId = initialBookId.takeIf { it > 0L }
+        legacyDisplayMode = false
+        showEditorDialog = false
+        editingRule = null
+        tourPhase = PronunciationRulesTourPhase.SCREEN_TABS
+    }
+
+    FeatureTourSpotlightOverlay(
+        tourId = FeatureTourId.PRONUNCIATION_RULES,
+        visible = tourActivation.isActive && !showEditorDialog && !showRuleActions,
+        step = currentTourStep,
+        registry = tourRegistry,
+        onNextStep = {
+            tourPhase = PronunciationRulesTourDriver.nextPhase(tourPhase, currentTourSnapshot)
+        },
+        onBackStep = {
+            tourPhase = PronunciationRulesTourDriver.backPhase(tourPhase, currentTourSnapshot)
+        },
+        onSkip = { tourActivation.completeAndDismiss() },
+        onContinueWithSettings = { tourActivation.completeAndDismiss() },
+        onStartOver = startOverRulesTour
+    )
+
     if (showEditorDialog) {
         PronunciationRuleEditorDialog(
             existingRule = editingRule,
@@ -485,10 +587,30 @@ fun SpeakingTextProcessScreen(
                         applyToAudio = applyToAudio,
                         applyToReaderText = applyToReaderText
                     )
+                    savedCount++
                     showEditorDialog = false
                 }
+            },
+            onTestPronunciation = { testTappedCount++ },
+            tourOverlayContent = { dialogRegistry ->
+                FeatureTourSpotlightOverlay(
+                    tourId = FeatureTourId.PRONUNCIATION_RULES,
+                    visible = tourActivation.isActive,
+                    step = currentTourStep,
+                    registry = dialogRegistry,
+                    onNextStep = {
+                        tourPhase = PronunciationRulesTourDriver.nextPhase(tourPhase, currentTourSnapshot)
+                    },
+                    onBackStep = {
+                        tourPhase = PronunciationRulesTourDriver.backPhase(tourPhase, currentTourSnapshot)
+                    },
+                    onSkip = { tourActivation.completeAndDismiss() },
+                    onContinueWithSettings = { tourActivation.completeAndDismiss() },
+                    onStartOver = startOverRulesTour
+                )
             }
         )
+    }
     }
 }
 
@@ -529,7 +651,8 @@ private fun PronunciationRuleCard(
     onToggleSpoken: (Boolean) -> Unit,
     onToggleShown: (Boolean) -> Unit,
     onTestSpeak: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val active = rule.isEnabled && (legacyDisplayMode || rule.applyToAudio)
     val colors = MaterialTheme.colorScheme
@@ -544,7 +667,7 @@ private fun PronunciationRuleCard(
         ),
         border = BorderStroke(if (active) 2.dp else 1.dp, if (active) colors.primary else colors.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier.fillMaxWidth().testTag("pronunciation_rule_card_${rule.id}")
+        modifier = modifier.fillMaxWidth().testTag("pronunciation_rule_card_${rule.id}")
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -637,9 +760,12 @@ fun PronunciationRuleEditorDialog(
         wholeWordOnly: Boolean,
         applyToAudio: Boolean,
         applyToReaderText: Boolean
-    ) -> Unit
+    ) -> Unit,
+    onTestPronunciation: () -> Unit = {},
+    tourOverlayContent: @Composable (SpotlightTargetRegistry) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val dialogRegistry = rememberSpotlightTargetRegistry()
     var findText by remember(existingRule, defaultFindText) {
         mutableStateOf(existingRule?.findText ?: defaultFindText)
     }
@@ -670,209 +796,273 @@ fun PronunciationRuleEditorDialog(
             ?: if (targetBookId != null) "Current Book (#$targetBookId)" else "Select Book"
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(if(legacyDisplayMode)"Edit previous display rule"else if(existingRule==null)"Add pronunciation"else"Edit pronunciation")
-        },
-        text = {
-            Column(
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = AlertDialogDefaults.shape,
+                color = AlertDialogDefaults.containerColor,
+                tonalElevation = AlertDialogDefaults.TonalElevation,
                 modifier = Modifier
+                    .padding(24.dp)
+                    .widthIn(min = 280.dp, max = 520.dp)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             ) {
-                OutlinedTextField(
-                    value = findText,
-                    onValueChange = { findText = it },
-                    label = { Text("Original word or phrase") },
-                    placeholder = { Text("e.g., martial arts or character name") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("pronunciation_find_input")
-                )
-
-                OutlinedTextField(
-                    value = replaceWith,
-                    onValueChange = { replaceWith = it },
-                    label = { Text(if(legacyDisplayMode)"Replacement"else"Speak as") },
-                    placeholder = { Text("e.g., maartial arts") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("pronunciation_replace_input")
-                )
-
-                OutlinedButton(
-                    onClick = {
-                        val textToSpeak = replaceWith.trim().ifBlank { findText.trim() }
-                        if (textToSpeak.isNotBlank()) {
-                            TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEST_SPEAK) {
-                                putExtra(TtsPlaybackService.EXTRA_TEXT, textToSpeak)
-                            }
-                        }
-                    },
-                    enabled = findText.isNotBlank() || replaceWith.isNotBlank(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("pronunciation_test_button")
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Test Pronunciation")
-                }
-
-                HorizontalDivider()
-
-                if(legacyDisplayMode) {
-                Text("What it changes", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("Spoken", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Changes the voice and the MP3 export",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    LexiSelectionSwitch(
-                        checked = applyToAudio,
-                        onCheckedChange = { applyToAudio = it },
-                        modifier = Modifier.testTag("pronunciation_apply_audio_switch")
+                Column(modifier = Modifier.padding(24.dp)) {
+                    Text(
+                        text = if (legacyDisplayMode) "Edit previous display rule" else if (existingRule == null) "Add pronunciation" else "Edit pronunciation",
+                        style = MaterialTheme.typography.headlineSmall
                     )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("Shown", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Changes the text in the reader and in an exported edited book",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    LexiSelectionSwitch(
-                        checked = applyToReaderText,
-                        onCheckedChange = { applyToReaderText = it },
-                        modifier = Modifier.testTag("pronunciation_apply_reader_switch")
-                    )
-                }
-                HorizontalDivider()
-
-                } else Text("Changes speech only; the book text stays unchanged.",
-                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                HorizontalDivider()
-                Text("Apply to", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LexiChoiceChip(
-                        selected = scopeChoice == PronunciationScope.GLOBAL,
-                        onClick = { scopeChoice = PronunciationScope.GLOBAL },
-                        label = "All books",
-                        modifier = Modifier.testTag("scope_global_chip")
-                    )
-                    LexiChoiceChip(
-                        selected = scopeChoice == PronunciationScope.BOOK,
-                        onClick = { scopeChoice = PronunciationScope.BOOK },
-                        enabled = (targetBookId != null && targetBookId!! > 0L) || availableBooks.isNotEmpty(),
-                        label = "This book",
-                        modifier = Modifier.testTag("scope_book_chip")
-                    )
-                }
-
-                if (scopeChoice == PronunciationScope.BOOK && availableBooks.isNotEmpty()) {
-                    ExposedDropdownMenuBox(
-                        expanded = bookMenuExpanded,
-                        onExpandedChange = { bookMenuExpanded = !bookMenuExpanded }
+                    Spacer(Modifier.height(16.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 460.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        OutlinedTextField(
-                            value = selectedBookTitle,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Target Book") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = bookMenuExpanded) },
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                        )
-                        ExposedDropdownMenu(
-                            expanded = bookMenuExpanded,
-                            onDismissRequest = { bookMenuExpanded = false }
+                                .tourTarget(dialogRegistry, "pronunciation_dialog_inputs"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            availableBooks.forEach { b ->
-                                DropdownMenuItem(
-                                    text = { Text(b.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                                    trailingIcon = { if (targetBookId == b.id) Icon(Icons.Filled.Check, "Selected") },
-                                    onClick = {
-                                        targetBookId = b.id
-                                        bookMenuExpanded = false
+                            OutlinedTextField(
+                                value = findText,
+                                onValueChange = { findText = it },
+                                label = { Text("Original word or phrase") },
+                                placeholder = { Text("e.g., martial arts or character name") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pronunciation_find_input")
+                            )
+
+                            OutlinedTextField(
+                                value = replaceWith,
+                                onValueChange = { replaceWith = it },
+                                label = { Text(if(legacyDisplayMode)"Replacement"else"Speak as") },
+                                placeholder = { Text("e.g., maartial arts") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pronunciation_replace_input")
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val textToSpeak = replaceWith.trim().ifBlank { findText.trim() }
+                                if (textToSpeak.isNotBlank()) {
+                                    onTestPronunciation()
+                                    TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_TEST_SPEAK) {
+                                        putExtra(TtsPlaybackService.EXTRA_TEXT, textToSpeak)
                                     }
+                                }
+                            },
+                            enabled = findText.isNotBlank() || replaceWith.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tourTarget(dialogRegistry, "pronunciation_test_button")
+                                .testTag("pronunciation_test_button")
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Test Pronunciation")
+                        }
+
+                        HorizontalDivider()
+
+                        if(legacyDisplayMode) {
+                        Text("What it changes", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Spoken", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Changes the voice and the MP3 export",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            LexiSelectionSwitch(
+                                checked = applyToAudio,
+                                onCheckedChange = { applyToAudio = it },
+                                modifier = Modifier.testTag("pronunciation_apply_audio_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Shown", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Changes the text in the reader and in an exported edited book",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            LexiSelectionSwitch(
+                                checked = applyToReaderText,
+                                onCheckedChange = { applyToReaderText = it },
+                                modifier = Modifier.testTag("pronunciation_apply_reader_switch")
+                            )
+                        }
+                        HorizontalDivider()
+
+                        } else Text("Changes speech only; the book text stays unchanged.",
+                            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        HorizontalDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tourTarget(dialogRegistry, "pronunciation_scope_section"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Apply to", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LexiChoiceChip(
+                                    selected = scopeChoice == PronunciationScope.GLOBAL,
+                                    onClick = { scopeChoice = PronunciationScope.GLOBAL },
+                                    label = "All books",
+                                    modifier = Modifier.testTag("scope_global_chip")
+                                )
+                                LexiChoiceChip(
+                                    selected = scopeChoice == PronunciationScope.BOOK,
+                                    onClick = { scopeChoice = PronunciationScope.BOOK },
+                                    enabled = (targetBookId != null && targetBookId!! > 0L) || availableBooks.isNotEmpty(),
+                                    label = "This book",
+                                    modifier = Modifier.testTag("scope_book_chip")
+                                )
+                            }
+
+                            if (scopeChoice == PronunciationScope.BOOK && availableBooks.isNotEmpty()) {
+                                ExposedDropdownMenuBox(
+                                    expanded = bookMenuExpanded,
+                                    onExpandedChange = { bookMenuExpanded = !bookMenuExpanded }
+                                ) {
+                                    OutlinedTextField(
+                                        value = selectedBookTitle,
+                                        onValueChange = {},
+                                        readOnly = true,
+                                        label = { Text("Target Book") },
+                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = bookMenuExpanded) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                    )
+                                    ExposedDropdownMenu(
+                                        expanded = bookMenuExpanded,
+                                        onDismissRequest = { bookMenuExpanded = false }
+                                    ) {
+                                        availableBooks.forEach { b ->
+                                            DropdownMenuItem(
+                                                text = { Text(b.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                                trailingIcon = { if (targetBookId == b.id) Icon(Icons.Filled.Check, "Selected") },
+                                                onClick = {
+                                                    targetBookId = b.id
+                                                    bookMenuExpanded = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tourTarget(dialogRegistry, "pronunciation_match_options"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Match case", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                LexiSelectionSwitch(
+                                    checked = matchCase,
+                                    onCheckedChange = { matchCase = it },
+                                    modifier = Modifier.testTag("pronunciation_match_case_switch")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Whole word only", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                LexiSelectionSwitch(
+                                    checked = wholeWordOnly,
+                                    onCheckedChange = { wholeWordOnly = it },
+                                    modifier = Modifier.testTag("pronunciation_whole_word_switch")
                                 )
                             }
                         }
                     }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Match case", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    LexiSelectionSwitch(
-                        checked = matchCase,
-                        onCheckedChange = { matchCase = it },
-                        modifier = Modifier.testTag("pronunciation_match_case_switch")
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Whole word only", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    LexiSelectionSwitch(
-                        checked = wholeWordOnly,
-                        onCheckedChange = { wholeWordOnly = it },
-                        modifier = Modifier.testTag("pronunciation_whole_word_switch")
-                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = onDismiss) { Text("Cancel") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            shape = MaterialTheme.shapes.small,
+                            onClick = {
+                                val bookIdToSave = if (scopeChoice == PronunciationScope.BOOK) targetBookId else null
+                                onSave(
+                                    findText.trim(),
+                                    replaceWith.trim(),
+                                    scopeChoice,
+                                    bookIdToSave,
+                                    matchCase,
+                                    wholeWordOnly,
+                                    applyToAudio,
+                                    applyToReaderText
+                                )
+                            },
+                            enabled = findText.isNotBlank() &&
+                                (applyToAudio || applyToReaderText) &&
+                                (scopeChoice == PronunciationScope.GLOBAL || (targetBookId ?: -1L) > 0L),
+                            modifier = Modifier
+                                .tourTarget(dialogRegistry, "save_pronunciation_rule_button")
+                                .testTag("save_pronunciation_rule_button")
+                        ) {
+                            Text("Save Rule")
+                        }
+                    }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                shape = MaterialTheme.shapes.small,
-                onClick = {
-                    val bookIdToSave = if (scopeChoice == PronunciationScope.BOOK) targetBookId else null
-                    onSave(
-                        findText.trim(),
-                        replaceWith.trim(),
-                        scopeChoice,
-                        bookIdToSave,
-                        matchCase,
-                        wholeWordOnly,
-                        applyToAudio,
-                        applyToReaderText
-                    )
-                },
-                enabled = findText.isNotBlank() &&
-                    (applyToAudio || applyToReaderText) &&
-                    (scopeChoice == PronunciationScope.GLOBAL || (targetBookId ?: -1L) > 0L),
-                modifier = Modifier.testTag("save_pronunciation_rule_button")
-            ) {
-                Text("Save Rule")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            tourOverlayContent(dialogRegistry)
         }
-    )
+    }
 }

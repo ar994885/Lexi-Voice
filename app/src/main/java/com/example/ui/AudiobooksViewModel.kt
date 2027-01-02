@@ -43,6 +43,7 @@ class AudiobooksViewModel(application: Application) : AndroidViewModel(applicati
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     fun scanFoldersForM4b() {
+        if (_isScanning.value) return
         viewModelScope.launch {
             _isScanning.value = true
             runCatching { repo.scanFoldersForM4b() }

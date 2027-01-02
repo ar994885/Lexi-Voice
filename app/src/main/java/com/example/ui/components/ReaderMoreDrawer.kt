@@ -55,6 +55,7 @@ internal fun ReaderToolbarAction.moreGroup(): MoreActionGroup = when (this) {
     ReaderToolbarAction.NOTES,
     ReaderToolbarAction.EDIT_TEXT,
     ReaderToolbarAction.EXPORT_BOOK,
+    ReaderToolbarAction.SHARE_CHAPTER,
     ReaderToolbarAction.BOOK_DETAILS,
     ReaderToolbarAction.PERFORMANCE,
     ReaderToolbarAction.CUSTOMIZE,

@@ -263,7 +263,8 @@ fun wordGlowSpanStyle(
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
+    val appMotionMode = com.example.data.prefs.LocalAppMotionMode.current
+    val systemZero = remember(context) {
         runCatching {
             Settings.Global.getFloat(
                 context.contentResolver,
@@ -272,4 +273,5 @@ fun rememberReducedMotion(): Boolean {
             ) == 0f
         }.getOrDefault(false)
     }
+    return systemZero || appMotionMode != com.example.data.prefs.AppMotionMode.FULL
 }

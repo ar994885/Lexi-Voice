@@ -12,6 +12,15 @@ import androidx.core.view.WindowCompat
 import androidx.compose.ui.semantics.Role
 import com.example.ui.components.LexiChoiceChip
 import com.example.ui.components.LexiChoiceRow
+import com.example.ui.components.FeatureTourReplayButton
+import com.example.ui.components.FeatureTourSpotlightOverlay
+import com.example.ui.components.rememberSpotlightTargetRegistry
+import com.example.ui.components.rememberTourActivation
+import com.example.ui.components.tourTarget
+import com.example.data.prefs.ExportAudioTourDriver
+import com.example.data.prefs.ExportAudioTourPhase
+import com.example.data.prefs.ExportAudioTourSnapshot
+import com.example.data.prefs.FeatureTourId
 import com.example.ui.components.LexiSelectionSwitch
 
 import android.content.Context
@@ -105,6 +114,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.compose.AsyncImage
 import com.example.LexiVoiceApplication
+import com.example.data.prefs.ExportOptionsResolver
+import com.example.data.prefs.RememberedExportOptions
 import com.example.data.prefs.SavedExportFolder
 import com.example.epub.EpubChapterSummary
 import com.example.epub.EpubParser
@@ -116,7 +127,10 @@ import com.example.ui.components.ChapterTitleDialog
 import com.example.ui.theme.LexiVoiceTheme
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ExportChaptersActivity : ComponentActivity() {
 
@@ -288,7 +302,64 @@ private fun ExportChaptersScreen(
     var showVoicePicker by remember { mutableStateOf(false) }
     var showReviewChapters by remember { mutableStateOf(false) }
     var openFolderError by remember { mutableStateOf<String?>(null) }
+    var revokedFolderWarning by remember { mutableStateOf<String?>(null) }
     var showSavedFilesDialog by remember { mutableStateOf(false) }
+    var exportTourReplay by remember { mutableIntStateOf(0) }
+    var previewTriggeredCount by remember { mutableIntStateOf(0) }
+    var voicePickerCompletedCount by remember { mutableIntStateOf(0) }
+    var folderPickCount by remember { mutableIntStateOf(0) }
+    var exportStartedCount by remember { mutableIntStateOf(0) }
+
+    val tourActivation = rememberTourActivation(
+        tourId = FeatureTourId.EXPORT_AUDIO,
+        replayRequest = exportTourReplay
+    )
+    val tourRegistry = rememberSpotlightTargetRegistry()
+    val hasEpubSource = fileKey.isNotBlank()
+    val currentTourSnapshot = remember(
+        step,
+        draft.selectedCount,
+        hasEpubSource,
+        previewTriggeredCount,
+        voicePickerCompletedCount,
+        selectedFolderUri,
+        selectedFolderName,
+        folderPickCount,
+        syncWithEpub,
+        exportStartedCount
+    ) {
+        ExportAudioTourSnapshot(
+            wizardStep = step,
+            selectedChapterCount = draft.selectedCount,
+            hasEpubSource = hasEpubSource,
+            previewTriggeredCount = previewTriggeredCount,
+            voicePickerCompletedCount = voicePickerCompletedCount,
+            folderUri = selectedFolderUri,
+            folderName = selectedFolderName,
+            folderPickCount = folderPickCount,
+            syncWithEpub = syncWithEpub,
+            exportStartedCount = exportStartedCount
+        )
+    }
+    var tourPhase by remember {
+        mutableStateOf(ExportAudioTourDriver.initialPhase(currentTourSnapshot))
+    }
+    var prevTourSnapshot by remember { mutableStateOf(currentTourSnapshot) }
+
+    LaunchedEffect(tourActivation.startGeneration) {
+        if (tourActivation.startGeneration > 0) {
+            tourPhase = ExportAudioTourDriver.initialPhase(currentTourSnapshot)
+            prevTourSnapshot = currentTourSnapshot
+        }
+    }
+
+    LaunchedEffect(currentTourSnapshot, tourActivation.isActive) {
+        if (tourActivation.isActive) {
+            val next = ExportAudioTourDriver.reconcile(tourPhase, prevTourSnapshot, currentTourSnapshot)
+            tourPhase = next
+        }
+        prevTourSnapshot = currentTourSnapshot
+    }
 
     val isOwnedRun = draft.ownedRunId != null &&
         exportProgress.runId == draft.ownedRunId &&
@@ -454,13 +525,26 @@ private fun ExportChaptersScreen(
         }
     }
 
-    LaunchedEffect(savedFolders) {
-        if (savedFolders.isNotEmpty()) {
-            draftViewModel.seedDefaultFolderIfUnset(
-                savedFolders.first().uri,
-                savedFolders.first().displayName
+    LaunchedEffect(draft.sourceKey) {
+        val key = draft.sourceKey ?: return@LaunchedEffect
+        val appContext = context.applicationContext
+        val (remembered, folders) = withContext(Dispatchers.IO) {
+            prefsRepo.getRememberedExportOptionsOnce() to prefsRepo.savedExportFolders.first()
+        }
+        val resolved = withContext(Dispatchers.IO) {
+            ExportOptionsResolver.resolveAudioDefaults(
+                remembered = remembered,
+                savedFolders = folders,
+                isFolderAccessible = { uri -> ExportOptionsResolver.isSafFolderAccessible(appContext, uri) }
             )
         }
+        if (resolved.rejectedRevokedUri != null) {
+            withContext(Dispatchers.IO) {
+                prefsRepo.clearRevokedAudioPreferredFolder(resolved.rejectedRevokedUri)
+            }
+            revokedFolderWarning = "Permission for your previously used export folder was revoked. Choose a folder to continue."
+        }
+        draftViewModel.applyRememberedDefaultsIfFresh(key, resolved)
     }
 
     LaunchedEffect(draft.sourceKey) {
@@ -484,7 +568,9 @@ private fun ExportChaptersScreen(
             val displayName = DocumentFile.fromTreeUri(context, uri)?.name
                 ?: uri.lastPathSegment
                 ?: "Export Folder"
+            revokedFolderWarning = null
             draftViewModel.setFolder(uri.toString(), displayName)
+            folderPickCount++
             scope.launch {
                 prefsRepo.addSavedExportFolder(uri.toString(), displayName)
             }
@@ -514,8 +600,24 @@ private fun ExportChaptersScreen(
 
     fun launchExportNow() {
         openFolderError = null
-        draftViewModel.trySubmitExport(voice = liveVoiceParams) { config ->
+        val started = draftViewModel.trySubmitExport(voice = liveVoiceParams) { config ->
             AudioExportService.startExport(context, config)
+        }
+        if (started) {
+            exportStartedCount++
+            val acceptedDraft = draftViewModel.state.value
+            scope.launch {
+                prefsRepo.updateRememberedExportOptions { cur ->
+                    cur.copy(
+                        audioIncludeBookCover = acceptedDraft.coverMode != ExportCoverMode.NONE,
+                        audioNarrator = acceptedDraft.metaNarrator,
+                        audioGenre = acceptedDraft.metaGenre,
+                        audioPreferredFolderUri = acceptedDraft.selectedFolderUri,
+                        audioPreferredFolderName = acceptedDraft.selectedFolderName,
+                        audioFolderClearedByReset = acceptedDraft.selectedFolderUri.isBlank()
+                    )
+                }
+            }
         }
     }
 
@@ -531,6 +633,7 @@ private fun ExportChaptersScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = MaterialTheme.colorScheme.background,
@@ -540,7 +643,8 @@ private fun ExportChaptersScreen(
                 title = "Choose chapters",
                 sourceTitle = sourceTitle,
                 onBack = onBack,
-                backTag = "export_back_button"
+                backTag = "export_back_button",
+                onReplayTour = { exportTourReplay++ }
             )
         },
         bottomBar = {
@@ -574,68 +678,75 @@ private fun ExportChaptersScreen(
                         }
                     }
                     if (isOwnedRunRunning) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = exportProgress.currentChapterTitle,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = buildString {
-                                        if (exportProgress.isPaused) append("Paused · ")
-                                        append("Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)")
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    if (exportProgress.isPaused) {
-                                        AudioExportService.resumeExport(context)
-                                    } else {
-                                        AudioExportService.pauseExport(context)
-                                    }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = exportProgress.currentChapterTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    if (exportProgress.isPaused) append("Paused · ")
+                                    append("Chapter ${exportProgress.currentChapterNumber} of ${exportProgress.totalChapters} (${exportProgress.currentChapterProgressPercent}%)")
                                 },
-                                modifier = Modifier.testTag("export_pause_button")
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { exportProgress.currentChapterProgressPercent / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { exportProgress.batchProgressPercent / 100f },
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    if (exportProgress.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                    contentDescription = if (exportProgress.isPaused) {
-                                        "Resume export"
-                                    } else {
-                                        "Pause export"
-                                    }
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (exportProgress.isPaused) "Resume" else "Pause")
-                            }
-                            TextButton(
-                                onClick = { AudioExportService.cancelExport(context) },
-                                modifier = Modifier.testTag("export_cancel_button")
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Cancel Export")
-                                Spacer(Modifier.width(4.dp))
-                                Text("Cancel")
+                                OutlinedButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.testTag("export_leave_running_button")
+                                ) {
+                                    Text("Leave export running")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        if (exportProgress.isPaused) {
+                                            AudioExportService.resumeExport(context)
+                                        } else {
+                                            AudioExportService.pauseExport(context)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("export_pause_button")
+                                ) {
+                                    Icon(
+                                        if (exportProgress.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                        contentDescription = if (exportProgress.isPaused) {
+                                            "Resume export"
+                                        } else {
+                                            "Pause export"
+                                        }
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (exportProgress.isPaused) "Resume" else "Pause")
+                                }
+                                TextButton(
+                                    onClick = { AudioExportService.cancelExport(context) },
+                                    modifier = Modifier.testTag("export_cancel_button")
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Cancel Export")
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Cancel")
+                                }
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            progress = { exportProgress.currentChapterProgressPercent / 100f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        LinearProgressIndicator(
-                            progress = { exportProgress.batchProgressPercent / 100f },
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     } else {
                         if (showOwnedTerminalCard && exportProgress.isCompleted) {
                             Card(
@@ -714,6 +825,12 @@ private fun ExportChaptersScreen(
                                         ) {
                                             Text("Create another")
                                         }
+                                        Button(
+                                            onClick = onBack,
+                                            modifier = Modifier.testTag("export_done_button")
+                                        ) {
+                                            Text("Done")
+                                        }
                                     }
                                 }
                             }
@@ -768,6 +885,12 @@ private fun ExportChaptersScreen(
                                         }
                                         TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
                                             Text("Dismiss")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onBack,
+                                            modifier = Modifier.testTag("export_done_button")
+                                        ) {
+                                            Text("Done")
                                         }
                                     }
                                 }
@@ -850,6 +973,12 @@ private fun ExportChaptersScreen(
                                         }
                                         TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
                                             Text("Dismiss")
+                                        }
+                                        OutlinedButton(
+                                            onClick = onBack,
+                                            modifier = Modifier.testTag("export_done_button")
+                                        ) {
+                                            Text("Done")
                                         }
                                     }
                                 }
@@ -964,6 +1093,7 @@ private fun ExportChaptersScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 52.dp)
+                                    .tourTarget(tourRegistry, "export_choose_output_button")
                                     .testTag("export_choose_output_button")
                             ) {
                                 Icon(Icons.Default.AudioFile, contentDescription = null)
@@ -985,7 +1115,9 @@ private fun ExportChaptersScreen(
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tourTarget(tourRegistry, "export_chapter_selectors")
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     // FlowRow, not Row: Select all / Deselect all / Select a range do not fit
@@ -1189,6 +1321,7 @@ private fun ExportChaptersScreen(
             step = 4,
             title = "Review & create",
             onBack = { draftViewModel.setStep(3) },
+            onReplayTour = { exportTourReplay++ },
             footer = {
                 Button(
                     shape = MaterialTheme.shapes.small,
@@ -1197,6 +1330,7 @@ private fun ExportChaptersScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
+                        .tourTarget(tourRegistry, "start_batch_export_button")
                         .testTag("start_batch_export_button")
                 ) {
                     Text(
@@ -1213,6 +1347,11 @@ private fun ExportChaptersScreen(
             if (reviewSnapshot != null) {
                 val cfg = reviewSnapshot.config
                 val meta = cfg.m4aMetadata
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tourTarget(tourRegistry, "export_review_summary")
+                ) {
                 WizardSectionTitle("Chapters")
                 ReviewRow("Book", cfg.sourceTitle)
                 ReviewRow(
@@ -1332,6 +1471,7 @@ private fun ExportChaptersScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp)
                 )
+                }
             } else {
                 Text(
                     text = when {
@@ -1459,6 +1599,12 @@ private fun ExportChaptersScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            OutlinedButton(
+                                onClick = onBack,
+                                modifier = Modifier.testTag("review_leave_running_button")
+                            ) {
+                                Text("Leave export running")
+                            }
                             TextButton(
                                 onClick = {
                                     if (exportProgress.isPaused) AudioExportService.resumeExport(context)
@@ -1541,6 +1687,12 @@ private fun ExportChaptersScreen(
                                 }
                             ) {
                                 Text("Create another")
+                            }
+                            Button(
+                                onClick = onBack,
+                                modifier = Modifier.testTag("review_done_button")
+                            ) {
+                                Text("Done")
                             }
                         }
                     }
@@ -1625,6 +1777,12 @@ private fun ExportChaptersScreen(
                             }
                             TextButton(onClick = { ownedTerminalRunId?.let { draftViewModel.dismissTerminalRun(it) } }) {
                                 Text("Dismiss")
+                            }
+                            OutlinedButton(
+                                onClick = onBack,
+                                modifier = Modifier.testTag("review_done_button")
+                            ) {
+                                Text("Done")
                             }
                         }
                     }
@@ -1721,6 +1879,7 @@ private fun ExportChaptersScreen(
             step = 2,
             title = "Choose a voice",
             onBack = { draftViewModel.setStep(1) },
+            onReplayTour = { exportTourReplay++ },
             footer = {
                 Button(
                     shape = MaterialTheme.shapes.small,
@@ -1728,63 +1887,71 @@ private fun ExportChaptersScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
+                        .tourTarget(tourRegistry, "create_next")
                         .testTag("create_next")
                 ) {
                     Text("Next: Output & details")
                 }
             }
         ) {
-            WizardSectionTitle("Narrator")
-            ReviewRow("Engine", liveVoiceLabels.engineLabel)
-            ReviewRow("Language", liveVoiceLabels.languageLabel)
-            ReviewRow("Voice", liveVoiceLabels.voiceLabel)
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { showVoicePicker = true },
-                // Lock narration choice while an export is writing audio.
-                enabled = !exportProgress.isRunning,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("create_change_voice")
+                    .tourTarget(tourRegistry, "create_voice_controls")
             ) {
-                Text("Change engine, language or voice")
+                WizardSectionTitle("Narrator")
+                ReviewRow("Engine", liveVoiceLabels.engineLabel)
+                ReviewRow("Language", liveVoiceLabels.languageLabel)
+                ReviewRow("Voice", liveVoiceLabels.voiceLabel)
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showVoicePicker = true },
+                    // Lock narration choice while an export is writing audio.
+                    enabled = !exportProgress.isRunning,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_change_voice")
+                ) {
+                    Text("Change engine, language or voice")
+                }
+
+                Spacer(Modifier.height(12.dp))
+                WizardSectionTitle("Voice delivery")
+                Text(
+                    text = "Speed · " + String.format(Locale.US, "%.2f", ttsState.speechRate) + "×",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = ttsState.speechRate.coerceIn(0.5f, 3f),
+                    onValueChange = { rate ->
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_RATE) {
+                            putExtra(TtsPlaybackService.EXTRA_FLOAT, rate)
+                        }
+                    },
+                    valueRange = 0.5f..3f,
+                    modifier = Modifier.testTag("create_speed_slider")
+                )
+
+                Text(
+                    text = "Pitch · " + String.format(Locale.US, "%.2f", ttsState.pitch),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = ttsState.pitch.coerceIn(0.5f, 2f),
+                    onValueChange = { pitch ->
+                        TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_PITCH) {
+                            putExtra(TtsPlaybackService.EXTRA_FLOAT, pitch)
+                        }
+                    },
+                    valueRange = 0.5f..2f,
+                    modifier = Modifier.testTag("create_pitch_slider")
+                )
             }
-
-            Spacer(Modifier.height(12.dp))
-            WizardSectionTitle("Voice delivery")
-            Text(
-                text = "Speed · " + String.format(Locale.US, "%.2f", ttsState.speechRate) + "×",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Slider(
-                value = ttsState.speechRate.coerceIn(0.5f, 3f),
-                onValueChange = { rate ->
-                    TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_RATE) {
-                        putExtra(TtsPlaybackService.EXTRA_FLOAT, rate)
-                    }
-                },
-                valueRange = 0.5f..3f,
-                modifier = Modifier.testTag("create_speed_slider")
-            )
-
-            Text(
-                text = "Pitch · " + String.format(Locale.US, "%.2f", ttsState.pitch),
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Slider(
-                value = ttsState.pitch.coerceIn(0.5f, 2f),
-                onValueChange = { pitch ->
-                    TtsPlaybackService.sendAction(context, TtsPlaybackService.ACTION_SET_PITCH) {
-                        putExtra(TtsPlaybackService.EXTRA_FLOAT, pitch)
-                    }
-                },
-                valueRange = 0.5f..2f,
-                modifier = Modifier.testTag("create_pitch_slider")
-            )
 
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = {
+                    previewTriggeredCount++
                     draftViewModel.prepareAndSpeakPreview(
                         sentenceLoader = { chapter ->
                             if (chapter.plainTextOverride != null) {
@@ -1819,7 +1986,10 @@ private fun ExportChaptersScreen(
                     )
                 },
                 enabled = selectedCount > 0 && !previewState.isLoading && !isLoading,
-                modifier = Modifier.fillMaxWidth().testTag("create_voice_preview")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tourTarget(tourRegistry, "create_voice_preview")
+                    .testTag("create_voice_preview")
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
@@ -1860,7 +2030,10 @@ private fun ExportChaptersScreen(
     if (showVoicePicker) {
         com.example.ui.components.TtsControlsModalSheet(
             ttsState = ttsState,
-            onDismiss = { showVoicePicker = false },
+            onDismiss = {
+                showVoicePicker = false
+                voicePickerCompletedCount++
+            },
             voiceOnly = true
         )
     }
@@ -1871,6 +2044,7 @@ private fun ExportChaptersScreen(
             step = 3,
             title = "Output & details",
             onBack = { draftViewModel.setStep(2) },
+            onReplayTour = { exportTourReplay++ },
             footer = {
                 Button(
                     shape = MaterialTheme.shapes.small,
@@ -1879,6 +2053,7 @@ private fun ExportChaptersScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
+                        .tourTarget(tourRegistry, "export_next_review_button")
                         .testTag("export_next_review_button")
                 ) {
                     Text("Next: Review")
@@ -1931,40 +2106,60 @@ private fun ExportChaptersScreen(
             }
             Spacer(Modifier.height(12.dp))
 
-            // 1-Tap Previously Saved Folders
-            if (savedFolders.isNotEmpty()) {
-                Text(
-                    text = "Saved folders",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.height(6.dp))
-                savedFolders.forEach { folder: SavedExportFolder ->
-                    LexiChoiceRow(
-                        title = folder.displayName,
-                        selected = selectedFolderUri == folder.uri,
-                        enabled = !isOwnedRunRunning,
-                        icon = Icons.Default.FolderOpen,
-                        onClick = { draftViewModel.setFolder(folder.uri, folder.displayName) },
-                        modifier = Modifier.padding(vertical = 3.dp)
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-
-            OutlinedButton(
-                onClick = { openFolderLauncher.launch(null) },
-                enabled = !isOwnedRunRunning,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("pick_new_export_folder_button")
+                    .tourTarget(tourRegistry, "export_folder_picker")
             ) {
-                Icon(Icons.Default.CreateNewFolder, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (selectedFolderName.isBlank()) "Choose Output Folder (SAF)"
-                    else "Change Folder ($selectedFolderName)"
-                )
+                if (revokedFolderWarning != null) {
+                    Text(
+                        text = revokedFolderWarning.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .padding(bottom = 8.dp)
+                            .testTag("export_revoked_folder_warning")
+                    )
+                }
+                // 1-Tap Previously Saved Folders
+                if (savedFolders.isNotEmpty()) {
+                    Text(
+                        text = "Saved folders",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    savedFolders.forEach { folder: SavedExportFolder ->
+                        LexiChoiceRow(
+                            title = folder.displayName,
+                            selected = selectedFolderUri == folder.uri,
+                            enabled = !isOwnedRunRunning,
+                            icon = Icons.Default.FolderOpen,
+                            onClick = {
+                                revokedFolderWarning = null
+                                draftViewModel.setFolder(folder.uri, folder.displayName)
+                                folderPickCount++
+                            },
+                            modifier = Modifier.padding(vertical = 3.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                OutlinedButton(
+                    onClick = { openFolderLauncher.launch(null) },
+                    enabled = !isOwnedRunRunning,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pick_new_export_folder_button")
+                ) {
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (selectedFolderName.isBlank()) "Choose Output Folder (SAF)"
+                        else "Change Folder ($selectedFolderName)"
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -1974,7 +2169,10 @@ private fun ExportChaptersScreen(
             // MP3 chapter export options (M4B creation retired in F01).
             if (fileKey.isNotBlank()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tourTarget(tourRegistry, "export_read_along_sync")
+                        .testTag("export_read_along_sync_row"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -1989,11 +2187,20 @@ private fun ExportChaptersScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    LexiSelectionSwitch(checked = syncWithEpub, onCheckedChange = { draftViewModel.setSyncWithEpub(it) })
+                    LexiSelectionSwitch(
+                        checked = syncWithEpub,
+                        onCheckedChange = { draftViewModel.setSyncWithEpub(it) },
+                        modifier = Modifier.testTag("export_read_along_sync_switch")
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
             }
 
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tourTarget(tourRegistry, "export_audiobook_details")
+            ) {
             WizardSectionTitle("Audiobook details")
             Text(
                 text = "Written into each MP3's tags.",
@@ -2124,6 +2331,21 @@ private fun ExportChaptersScreen(
                     modifier = Modifier.weight(0.6f)
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            TextButton(
+                onClick = {
+                    revokedFolderWarning = null
+                    draftViewModel.resetOutputOptionsToDefaults()
+                    scope.launch { prefsRepo.resetAudioExportOptions() }
+                },
+                enabled = !isOwnedRunRunning,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("export_reset_defaults_button")
+            ) {
+                Text("Reset output options to defaults")
+            }
+            }
         }
     }
 
@@ -2174,6 +2396,35 @@ private fun ExportChaptersScreen(
             }
         )
     }
+
+    val tourStep = ExportAudioTourDriver.stepModel(tourPhase, currentTourSnapshot)
+    FeatureTourSpotlightOverlay(
+        tourId = FeatureTourId.EXPORT_AUDIO,
+        visible = tourActivation.isActive && !showVoicePicker && !showSavedFilesDialog && editingChapterPos < 0,
+        step = tourStep,
+        registry = tourRegistry,
+        onNextStep = {
+            tourPhase = ExportAudioTourDriver.nextPhase(tourPhase, currentTourSnapshot)
+        },
+        onBackStep = {
+            val (prevPhase, targetWizardStep) = ExportAudioTourDriver.backPhase(tourPhase, currentTourSnapshot)
+            tourPhase = prevPhase
+            if (targetWizardStep != null) {
+                draftViewModel.setStep(targetWizardStep)
+            }
+        },
+        onSkip = { tourActivation.completeAndDismiss() },
+        onContinueWithSettings = { tourActivation.completeAndDismiss() },
+        onStartOver = {
+            val defaultFolder = savedFolders.firstOrNull()
+            draftViewModel.resetDraftForTourStartOver(
+                defaultFolderUri = defaultFolder?.uri.orEmpty(),
+                defaultFolderName = defaultFolder?.displayName.orEmpty()
+            )
+            tourPhase = ExportAudioTourPhase.CHAPTER_SELECTORS
+        }
+    )
+    }
 }
 
 /** Fixed step heading and progress track, shared by all four pages. */
@@ -2183,12 +2434,13 @@ private fun WizardHeader(
     title: String,
     onBack: () -> Unit,
     sourceTitle: String? = null,
-    backTag: String = "create_back"
+    backTag: String = "create_back",
+    onReplayTour: (() -> Unit)? = null
 ) {
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().statusBarsPadding().testTag(if (step == 1) "chapter_step_header" else "create_step_header")) {
             Row(
-                Modifier.fillMaxWidth().padding(end = 16.dp, top = 4.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(end = 8.dp, top = 4.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack, modifier = Modifier.testTag(backTag)) {
@@ -2207,6 +2459,12 @@ private fun WizardHeader(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (onReplayTour != null) {
+                    FeatureTourReplayButton(
+                        tourId = FeatureTourId.EXPORT_AUDIO,
+                        onClick = onReplayTour
                     )
                 }
             }
@@ -2232,6 +2490,7 @@ private fun WizardStep(
     step: Int,
     title: String,
     onBack: () -> Unit,
+    onReplayTour: (() -> Unit)? = null,
     footer: @Composable ColumnScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -2239,7 +2498,7 @@ private fun WizardStep(
         modifier = Modifier.fillMaxSize().imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { WizardHeader(step, title, onBack) },
+        topBar = { WizardHeader(step, title, onBack, onReplayTour = onReplayTour) },
         bottomBar = {
             Surface(color = MaterialTheme.colorScheme.surface) {
                 Column(Modifier.navigationBarsPadding()) {

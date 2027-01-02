@@ -125,7 +125,10 @@ fun ReaderSettingsHubSheet(
 fun ReadingModeSection(
     readerSettings: ReaderSettings,
     onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showVerticalLayoutToggle: Boolean = false,
+    isNaturalVerticalChapter: Boolean = true,
+    isFixedLayoutVertical: Boolean = false
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Reading Mode", style = MaterialTheme.typography.titleSmall)
@@ -189,6 +192,41 @@ fun ReadingModeSection(
                 modifier = Modifier.testTag("page_turn_speed_slider")
             )
         }
+        if (showVerticalLayoutToggle) {
+            val verticalToggleEnabled = !isFixedLayoutVertical && isNaturalVerticalChapter
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Horizontal layout for vertical chapters",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = when {
+                            isFixedLayoutVertical ->
+                                "Fixed-layout vertical chapters keep their original layout."
+                            readerSettings.horizontalForVerticalChapters ->
+                                "Reflows vertical chapters horizontally by default. Turn off to read in original vertical columns."
+                            else ->
+                                "Using the chapter’s original vertical columns. Turn on to read horizontally."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = if (isFixedLayoutVertical) false else readerSettings.horizontalForVerticalChapters,
+                    enabled = verticalToggleEnabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings { it.copy(horizontalForVerticalChapters = checked) }
+                    },
+                    modifier = Modifier.testTag("vertical_chapter_horizontal_toggle")
+                )
+            }
+        }
     }
 }
 
@@ -198,7 +236,9 @@ fun ReadingModeSection(
 fun ReaderControlSheet(
     readerSettings: ReaderSettings,
     onUpdateSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isNaturalVerticalChapter: Boolean = false,
+    isFixedLayoutVertical: Boolean = false
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -210,7 +250,13 @@ fun ReaderControlSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("Control", style = MaterialTheme.typography.titleLarge)
-            ReadingModeSection(readerSettings = readerSettings, onUpdateSettings = onUpdateSettings)
+            ReadingModeSection(
+                readerSettings = readerSettings,
+                onUpdateSettings = onUpdateSettings,
+                showVerticalLayoutToggle = isNaturalVerticalChapter,
+                isNaturalVerticalChapter = isNaturalVerticalChapter,
+                isFixedLayoutVertical = isFixedLayoutVertical
+            )
             HorizontalDivider()
             ReaderSwitchRow(
                 title = "Volume keys turn pages",

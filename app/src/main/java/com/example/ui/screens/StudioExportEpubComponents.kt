@@ -191,7 +191,8 @@ internal fun EpubCompletedCard(
     onRunBuiltInCheck: () -> Unit,
     onKeepUnchecked: () -> Unit,
     onExportAgain: () -> Unit,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    onBackToDetails: (() -> Unit)? = null
 ) {
     val destination = remember(state.destinationUriString) {
         runCatching { Uri.parse(state.destinationUriString) }.getOrNull()
@@ -282,7 +283,19 @@ internal fun EpubCompletedCard(
     }
 
     Spacer(Modifier.height(12.dp))
-    LexiPrimaryButton(text = "Done", onClick = onDone, modifier = Modifier.fillMaxWidth())
+    LexiPrimaryButton(
+        text = "Done",
+        onClick = onDone,
+        modifier = Modifier.fillMaxWidth().testTag("epub_done_button")
+    )
+    if (onBackToDetails != null) {
+        Spacer(Modifier.height(8.dp))
+        LexiSecondaryButton(
+            text = "Back to details",
+            onClick = onBackToDetails,
+            modifier = Modifier.fillMaxWidth().testTag("epub_back_to_details_button")
+        )
+    }
     Spacer(Modifier.height(8.dp))
     LexiSecondaryButton(
         text = "Export again",
@@ -297,7 +310,8 @@ internal fun EpubCancelledValidationCard(
     onRunBuiltInCheck: () -> Unit,
     onKeepUnchecked: () -> Unit,
     onExportAgain: () -> Unit,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    onBackToDetails: (() -> Unit)? = null
 ) {
     val destination = remember(state.destinationUriString) {
         runCatching { Uri.parse(state.destinationUriString) }.getOrNull()
@@ -346,7 +360,19 @@ internal fun EpubCancelledValidationCard(
         }
     }
     Spacer(Modifier.height(12.dp))
-    LexiPrimaryButton(text = "Done", onClick = onDone, modifier = Modifier.fillMaxWidth())
+    LexiPrimaryButton(
+        text = "Done",
+        onClick = onDone,
+        modifier = Modifier.fillMaxWidth().testTag("epub_done_button")
+    )
+    if (onBackToDetails != null) {
+        Spacer(Modifier.height(8.dp))
+        LexiSecondaryButton(
+            text = "Back to details",
+            onClick = onBackToDetails,
+            modifier = Modifier.fillMaxWidth().testTag("epub_back_to_details_button")
+        )
+    }
     Spacer(Modifier.height(8.dp))
     LexiSecondaryButton(
         text = "Export again",
@@ -360,7 +386,8 @@ internal fun EpubFailedCard(
     state: EditedBookExportUiState.Failed,
     onRetryWithoutCheck: () -> Unit,
     onReviewAndRetry: () -> Unit,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    onBackToDetails: (() -> Unit)? = null
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -411,11 +438,19 @@ internal fun EpubFailedCard(
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(8.dp))
-    TextButton(
+    LexiSecondaryButton(
+        text = "Done",
         onClick = onDone,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text("Done")
+        modifier = Modifier.fillMaxWidth().testTag("epub_done_button")
+    )
+    if (onBackToDetails != null) {
+        Spacer(Modifier.height(8.dp))
+        TextButton(
+            onClick = onBackToDetails,
+            modifier = Modifier.fillMaxWidth().testTag("epub_back_to_details_button")
+        ) {
+            Text("Back to details")
+        }
     }
 }
 

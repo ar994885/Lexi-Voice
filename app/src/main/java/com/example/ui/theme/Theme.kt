@@ -3,6 +3,9 @@ package com.example.ui.theme
 import androidx.compose.runtime.CompositionLocalProvider
 import com.example.data.prefs.AppUiDensity
 import com.example.data.prefs.AppColorTheme
+import com.example.data.prefs.AppMotionMode
+import com.example.data.prefs.LocalAppMotionMode
+import com.example.data.prefs.LocalTouchVibrationEnabled
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -114,11 +117,17 @@ fun LexiVoiceTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     appColorTheme: AppColorTheme = AppColorTheme.CLASSIC_ORANGE,
     uiDensity: AppUiDensity = AppUiDensity.COMPACT,
+    appMotionMode: AppMotionMode = AppMotionMode.FULL,
+    touchVibrationEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val colorScheme = resolveAppColorScheme(appColorTheme, darkTheme)
 
-    CompositionLocalProvider(LocalAppUiDensity provides uiDensity) {
+    CompositionLocalProvider(
+        LocalAppUiDensity provides uiDensity,
+        LocalAppMotionMode provides appMotionMode,
+        LocalTouchVibrationEnabled provides touchVibrationEnabled
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = if (uiDensity == AppUiDensity.COMPACT) CompactAppTypography else AppTypography,

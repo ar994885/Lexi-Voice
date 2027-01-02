@@ -51,10 +51,14 @@ enum class EffectiveReaderRenderer(val jsName: String) {
 data class ReaderAxisState(
     val axis: ReaderDocumentAxis = ReaderDocumentAxis.HORIZONTAL_LTR,
     val renderer: EffectiveReaderRenderer = EffectiveReaderRenderer.HORIZONTAL_FLOW,
-    val isTemporaryCompatibility: Boolean = false
+    val isTemporaryCompatibility: Boolean = false,
+    val naturalAxis: ReaderDocumentAxis = axis,
+    val horizontalOverrideActive: Boolean = false,
+    val isFixedLayout: Boolean = false
 ) {
     val isLogicalScrollerX: Boolean get() = renderer == EffectiveReaderRenderer.LOGICAL_SCROLLER_X
     val isVerticalAxis: Boolean get() = axis.isVertical
+    val isNaturalVerticalChapter: Boolean get() = naturalAxis.isVertical
     val isRtlHorizontal: Boolean get() = axis == ReaderDocumentAxis.HORIZONTAL_RTL
 
     val compatibilityLabel: String?
@@ -76,12 +80,21 @@ data class ReaderAxisState(
             isTemporaryCompatibility = false
         )
 
-        fun resolve(preferredMode: ReaderMode, axis: ReaderDocumentAxis): ReaderAxisState =
+        fun resolve(
+            preferredMode: ReaderMode,
+            axis: ReaderDocumentAxis,
+            naturalAxis: ReaderDocumentAxis = axis,
+            horizontalOverrideActive: Boolean = false,
+            isFixedLayout: Boolean = false
+        ): ReaderAxisState =
             if (axis.isVertical) {
                 ReaderAxisState(
                     axis = axis,
                     renderer = EffectiveReaderRenderer.LOGICAL_SCROLLER_X,
-                    isTemporaryCompatibility = true
+                    isTemporaryCompatibility = true,
+                    naturalAxis = naturalAxis,
+                    horizontalOverrideActive = false,
+                    isFixedLayout = isFixedLayout
                 )
             } else {
                 ReaderAxisState(
@@ -91,7 +104,10 @@ data class ReaderAxisState(
                     } else {
                         EffectiveReaderRenderer.HORIZONTAL_FLOW
                     },
-                    isTemporaryCompatibility = false
+                    isTemporaryCompatibility = false,
+                    naturalAxis = naturalAxis,
+                    horizontalOverrideActive = horizontalOverrideActive,
+                    isFixedLayout = isFixedLayout
                 )
             }
     }

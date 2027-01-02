@@ -1,19 +1,85 @@
 package com.example.ui.screens
 
+enum class SettingsPageSection(val title: String) {
+    LOOK_AND_FEEL("Look and feel"),
+    LISTENING("Listening"),
+    LIBRARY_AND_PRODUCTION("Library & production"),
+    APP("App")
+}
+
+enum class SettingsPageId(
+    val title: String,
+    val summary: String,
+    val section: SettingsPageSection
+) {
+    APPEARANCE_AND_MOTION(
+        title = "Appearance & motion",
+        summary = "Theme, colours, density, app motion and floating player",
+        section = SettingsPageSection.LOOK_AND_FEEL
+    ),
+    READING(
+        title = "Reading",
+        summary = "Default layout, volume keys and display guide",
+        section = SettingsPageSection.LOOK_AND_FEEL
+    ),
+    VOICES_AND_ENGINES(
+        title = "Voices & speech engines",
+        summary = "Active engine, voice, pronunciation rules and installed engines",
+        section = SettingsPageSection.LISTENING
+    ),
+    PLAYBACK(
+        title = "Playback",
+        summary = "Skip intervals and lock-screen notification cover",
+        section = SettingsPageSection.LISTENING
+    ),
+    LIBRARY_AND_FOLDERS(
+        title = "Library & folders",
+        summary = "Folder filters and indexed book folders",
+        section = SettingsPageSection.LIBRARY_AND_PRODUCTION
+    ),
+    EXPORT_DEFAULTS(
+        title = "Export defaults",
+        summary = "Saved export folders and validator",
+        section = SettingsPageSection.LIBRARY_AND_PRODUCTION
+    ),
+    PERMISSIONS(
+        title = "Permissions",
+        summary = "Notifications, storage, overlay and background access",
+        section = SettingsPageSection.APP
+    ),
+    BACKUP_AND_RESTORE(
+        title = "Backup & restore",
+        summary = "Manual JSON backup, import and automatic backups",
+        section = SettingsPageSection.APP
+    ),
+    HELP_AND_TOURS(
+        title = "Help & tours",
+        summary = "Replay interactive guides and permissions walkthrough",
+        section = SettingsPageSection.APP
+    ),
+    ABOUT_AND_UPDATES(
+        title = "About & updates",
+        summary = "Version, licence, privacy and updates",
+        section = SettingsPageSection.APP
+    )
+}
+
 enum class SettingsGroupId(val title: String) {
     READING("Reading"),
     LISTENING("Listening & voices"),
     PLAYBACK("Playback"),
-    APPEARANCE("Appearance"),
+    APPEARANCE("Appearance & motion"),
     LIBRARY("Library & folders"),
-    PRODUCTION("Production defaults"),
-    STORAGE("Storage & permissions"),
+    PRODUCTION("Export defaults"),
+    STORAGE("Permissions"),
     BACKUP("Backup & restore"),
+    HELP("Help & tours"),
     ABOUT("About & updates")
 }
 
 enum class SettingsRowId {
     READING_MODE,
+    VERTICAL_CHAPTER_LAYOUT,
     VOLUME_KEYS,
     READER_DISPLAY_GUIDE,
     SPEECH_ENGINES,
@@ -25,11 +91,14 @@ enum class SettingsRowId {
     UI_DENSITY,
     APP_THEME,
     APP_COLOR_THEME,
+    APP_MOTION,
+    TOUCH_VIBRATION,
     FLOATING_PLAYER,
     SHOW_LIBRARY_FOLDERS,
     BOOK_FOLDERS,
     SAVED_EXPORT_FOLDERS,
     PRODUCTION_EMPTY_GUIDANCE,
+    REMEMBERED_EXPORT_DEFAULTS,
     PERM_NOTIFICATIONS,
     PERM_ALL_FILES,
     PERM_AUDIO_MEDIA,
@@ -37,8 +106,62 @@ enum class SettingsRowId {
     PERM_BATTERY,
     VALIDATOR,
     BACKUP_RESTORE,
+    AUTO_BACKUP,
+    HELP_PERMISSIONS_TOUR,
+    HELP_EXPORT_AUDIO_TOUR,
+    HELP_EXPORT_EPUB_TOUR,
+    HELP_EDIT_TERMS_TOUR,
+    HELP_PRONUNCIATION_TOUR,
     ABOUT,
     CHECK_UPDATES
+}
+
+fun settingsPageForRow(rowId: SettingsRowId): SettingsPageId = when (rowId) {
+    SettingsRowId.READING_MODE,
+    SettingsRowId.VERTICAL_CHAPTER_LAYOUT,
+    SettingsRowId.VOLUME_KEYS,
+    SettingsRowId.READER_DISPLAY_GUIDE -> SettingsPageId.READING
+
+    SettingsRowId.SPEECH_ENGINES,
+    SettingsRowId.VOICE_AND_ENGINE,
+    SettingsRowId.PRONUNCIATION_RULES -> SettingsPageId.VOICES_AND_ENGINES
+
+    SettingsRowId.REWIND_SECONDS,
+    SettingsRowId.FORWARD_SECONDS,
+    SettingsRowId.TTS_NOTIFICATION_COVER -> SettingsPageId.PLAYBACK
+
+    SettingsRowId.UI_DENSITY,
+    SettingsRowId.APP_THEME,
+    SettingsRowId.APP_COLOR_THEME,
+    SettingsRowId.APP_MOTION,
+    SettingsRowId.TOUCH_VIBRATION,
+    SettingsRowId.FLOATING_PLAYER -> SettingsPageId.APPEARANCE_AND_MOTION
+
+    SettingsRowId.SHOW_LIBRARY_FOLDERS,
+    SettingsRowId.BOOK_FOLDERS -> SettingsPageId.LIBRARY_AND_FOLDERS
+
+    SettingsRowId.SAVED_EXPORT_FOLDERS,
+    SettingsRowId.PRODUCTION_EMPTY_GUIDANCE,
+    SettingsRowId.REMEMBERED_EXPORT_DEFAULTS,
+    SettingsRowId.VALIDATOR -> SettingsPageId.EXPORT_DEFAULTS
+
+    SettingsRowId.PERM_NOTIFICATIONS,
+    SettingsRowId.PERM_ALL_FILES,
+    SettingsRowId.PERM_AUDIO_MEDIA,
+    SettingsRowId.PERM_OVERLAY,
+    SettingsRowId.PERM_BATTERY -> SettingsPageId.PERMISSIONS
+
+    SettingsRowId.BACKUP_RESTORE,
+    SettingsRowId.AUTO_BACKUP -> SettingsPageId.BACKUP_AND_RESTORE
+
+    SettingsRowId.HELP_PERMISSIONS_TOUR,
+    SettingsRowId.HELP_EXPORT_AUDIO_TOUR,
+    SettingsRowId.HELP_EXPORT_EPUB_TOUR,
+    SettingsRowId.HELP_EDIT_TERMS_TOUR,
+    SettingsRowId.HELP_PRONUNCIATION_TOUR -> SettingsPageId.HELP_AND_TOURS
+
+    SettingsRowId.ABOUT,
+    SettingsRowId.CHECK_UPDATES -> SettingsPageId.ABOUT_AND_UPDATES
 }
 
 data class SettingsSearchCapabilities(
@@ -65,6 +188,13 @@ val SETTINGS_SEARCH_CATALOG: List<SettingsRowDescriptor> = listOf(
         title = "Reading mode",
         description = "Default layout for turning pages or scrolling while reading",
         aliases = listOf("scroll", "paged", "page turn", "layout", "default reading mode")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.VERTICAL_CHAPTER_LAYOUT,
+        group = SettingsGroupId.READING,
+        title = "Horizontal layout for vertical chapters",
+        description = "Reflow vertical Japanese/Chinese chapters horizontally by default",
+        aliases = listOf("vertical", "horizontal", "vertical-rl", "vertical-lr", "writing mode", "cjk", "japanese")
     ),
     SettingsRowDescriptor(
         id = SettingsRowId.VOLUME_KEYS,
@@ -144,6 +274,20 @@ val SETTINGS_SEARCH_CATALOG: List<SettingsRowDescriptor> = listOf(
         aliases = listOf("theme", "app theme", "palette", "color", "colour", "classic", "orange", "material you", "wallpaper", "dynamic colors", "monet")
     ),
     SettingsRowDescriptor(
+        id = SettingsRowId.APP_MOTION,
+        group = SettingsGroupId.APPEARANCE,
+        title = "App motion",
+        description = "Full, Reduced, or Off animations for app menus, cards, and guides",
+        aliases = listOf("motion", "animation", "animations", "reduced motion", "off", "full", "transitions", "preview")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.TOUCH_VIBRATION,
+        group = SettingsGroupId.APPEARANCE,
+        title = "Vibration on touch",
+        description = "Subtle haptic pulse when tapping app controls and previews",
+        aliases = listOf("vibration", "haptic", "haptics", "touch", "feedback", "buzz")
+    ),
+    SettingsRowDescriptor(
         id = SettingsRowId.FLOATING_PLAYER,
         group = SettingsGroupId.APPEARANCE,
         title = "Show the floating player",
@@ -219,11 +363,18 @@ val SETTINGS_SEARCH_CATALOG: List<SettingsRowDescriptor> = listOf(
     ),
     SettingsRowDescriptor(
         id = SettingsRowId.VALIDATOR,
-        group = SettingsGroupId.STORAGE,
-        title = "Downloaded validator",
-        description = "Official EPUBCheck download status and removal",
-        aliases = listOf("validator", "epubcheck", "epub check", "remove validator", "check"),
+        group = SettingsGroupId.PRODUCTION,
+        title = "EPUBCheck",
+        description = "Checks exported EPUBs for formatting and compatibility errors. Optional download (~21 MB).",
+        aliases = listOf("validator", "downloaded validator", "epubcheck", "epub check", "remove validator", "download", "check"),
         isVisible = { it.epubCheckEnabled }
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.REMEMBERED_EXPORT_DEFAULTS,
+        group = SettingsGroupId.PRODUCTION,
+        title = "Remembered export choices",
+        description = "Last-used output, text rules, check and share preferences; reset to defaults",
+        aliases = listOf("export options", "reset defaults", "reusable defaults", "narrator", "genre", "share format", "remembered")
     ),
     SettingsRowDescriptor(
         id = SettingsRowId.BACKUP_RESTORE,
@@ -231,6 +382,48 @@ val SETTINGS_SEARCH_CATALOG: List<SettingsRowDescriptor> = listOf(
         title = "Backup & restore",
         description = "Export rules, bookmarks and progress (.json), or import and merge them back",
         aliases = listOf("backup", "restore", "export", "import", "merge", "json", "mirror")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.AUTO_BACKUP,
+        group = SettingsGroupId.BACKUP,
+        title = "Automatic backup",
+        description = "Schedule verified periodic backups to a chosen folder",
+        aliases = listOf("auto backup", "automatic", "schedule", "daily", "weekly", "backup folder", "periodic")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.HELP_PERMISSIONS_TOUR,
+        group = SettingsGroupId.HELP,
+        title = "Permissions walkthrough",
+        description = "Review app permissions and backup setup without resetting anything",
+        aliases = listOf("help", "tour", "walkthrough", "guide", "onboarding", "welcome", "permissions")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.HELP_EXPORT_AUDIO_TOUR,
+        group = SettingsGroupId.HELP,
+        title = "Export Audio walkthrough",
+        description = "Step-by-step interactive guide inside Export Audio",
+        aliases = listOf("help", "tour", "walkthrough", "guide", "export audio", "mp3", "audiobook")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.HELP_EXPORT_EPUB_TOUR,
+        group = SettingsGroupId.HELP,
+        title = "Export EPUB walkthrough",
+        description = "Step-by-step interactive guide inside Export Edited EPUB",
+        aliases = listOf("help", "tour", "walkthrough", "guide", "export epub", "edited epub")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.HELP_EDIT_TERMS_TOUR,
+        group = SettingsGroupId.HELP,
+        title = "Edit Terms walkthrough",
+        description = "Start in the reader to select text and open the terms editor",
+        aliases = listOf("help", "tour", "walkthrough", "guide", "edit terms", "edit text", "replace word")
+    ),
+    SettingsRowDescriptor(
+        id = SettingsRowId.HELP_PRONUNCIATION_TOUR,
+        group = SettingsGroupId.HELP,
+        title = "Pronunciation Rules walkthrough",
+        description = "Start in the reader to select text and add a pronunciation rule",
+        aliases = listOf("help", "tour", "walkthrough", "guide", "pronunciation", "speech rule", "tts rule")
     ),
     SettingsRowDescriptor(
         id = SettingsRowId.ABOUT,
@@ -252,11 +445,16 @@ val SETTINGS_SEARCH_CATALOG: List<SettingsRowDescriptor> = listOf(
 fun filterSettingsRows(
     query: String,
     capabilities: SettingsSearchCapabilities
-): Set<SettingsRowId> {
+): Set<SettingsRowId> = searchSettingsDescriptors(query, capabilities).mapTo(linkedSetOf()) { it.id }
+
+fun searchSettingsDescriptors(
+    query: String,
+    capabilities: SettingsSearchCapabilities
+): List<SettingsRowDescriptor> {
     val trimmed = query.trim()
     val visible = SETTINGS_SEARCH_CATALOG.filter { it.isVisible(capabilities) }
     if (trimmed.isBlank()) {
-        return visible.filter { it.showWhenBlank }.mapTo(linkedSetOf()) { it.id }
+        return visible.filter { it.showWhenBlank }
     }
     val wordStartPattern = Regex("(^|[^a-zA-Z0-9])${Regex.escape(trimmed)}", RegexOption.IGNORE_CASE)
     fun matches(text: String): Boolean = wordStartPattern.containsMatchIn(text)
@@ -267,9 +465,9 @@ fun filterSettingsRows(
             row.aliases.any { matches(it) }
     }
     if (directMatches.isNotEmpty()) {
-        return directMatches.mapTo(linkedSetOf()) { it.id }
+        return directMatches
     }
     return visible.filter { row ->
-        matches(row.group.title)
-    }.mapTo(linkedSetOf()) { it.id }
+        matches(row.group.title) || matches(settingsPageForRow(row.id).title)
+    }
 }

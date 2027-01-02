@@ -55,4 +55,8 @@ internal fun ReaderSettings.forReaderDocument(): ReaderSettings = copy(
 
 /** Paint-only theme changes, sound and animation speed should not reposition the reader. */
 internal fun ReaderSettings.typographyDiffersFrom(previous: ReaderSettings): Boolean =
-    ReaderBookTypography.copyStyle(this, previous) != previous || focus.bionic != previous.focus.bionic || focus.firstWord != previous.focus.firstWord || publisherFonts != previous.publisherFonts
+    ReaderBookTypography.copyStyle(this, previous) != previous ||
+        focus.bionic != previous.focus.bionic ||
+        focus.firstWord != previous.focus.firstWord ||
+        publisherFonts != previous.publisherFonts ||
+        horizontalForVerticalChapters != previous.horizontalForVerticalChapters

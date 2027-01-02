@@ -87,4 +87,55 @@ try {
     assert.ok(!/url\s*\(|@import|<\/?script/i.test(extracted));
     run('uploaded-epub-rules','class="toc"',list,extracted,guard);
   }
+  const stressEpub = process.env.LEXI_STRESS_EPUB || path.join(root, 'dev-epubs', 'LexiVoice-Reader-Compatibility-Stress.epub');
+  if (fs.existsSync(stressEpub)) {
+    function extractStress(entry){const r=spawnSync('unzip',['-p',stressEpub,entry],{encoding:'utf8',maxBuffer:4*1024*1024});assert.equal(r.status,0);return r.stdout;}
+    const c03 = extractStress('OEBPS/Text/c03.xhtml');
+    const c03Common = extractStress('OEBPS/Styles/common.css');
+    const c03Numbers = extractStress('OEBPS/Styles/numbers.css');
+    assert.ok(!/url\s*\(|@import|<\/?script/i.test(c03Common + c03Numbers));
+    const bodyMatch = c03.match(/<body([^>]*)>([\s\S]*?)<\/body>/i);
+    assert.ok(bodyMatch, 'missing c03 body');
+    const c03File = path.join(tmp, 'c03-stress.html');
+    const c03Script = `
+const root=document.body, nav=document.querySelector('nav'), h1=document.querySelector('h1');
+const links=Array.from(nav.querySelectorAll('a[href]'));
+const paras=Array.from(document.querySelectorAll('p'));
+const snapshot=()=>{
+  const br=root.getBoundingClientRect(), bcs=getComputedStyle(root), nr=nav.getBoundingClientRect();
+  const badLinks=links.filter(a=>{
+    const r=a.getBoundingClientRect();
+    return !(r.width>0&&r.height>0&&r.left>=28-0.5&&r.right<=390-37+0.5&&a.scrollWidth<=a.clientWidth+1);
+  }).length;
+  const badParas=paras.filter(p=>{const r=p.getBoundingClientRect();return r.left<28-0.5||r.right>390-37+0.5;}).length;
+  return {
+    linkCount:links.length,
+    padLeft:parseFloat(bcs.paddingLeft),
+    padRight:parseFloat(bcs.paddingRight),
+    navLeft:nr.left,navRight:nr.right,
+    h1Left:h1.getBoundingClientRect().left,
+    badLinks,badParas,
+    scroll:document.documentElement.scrollWidth,
+    client:document.documentElement.clientWidth
+  };
+};
+const before=snapshot();
+LexiCompat.apply(${cfg});
+const after=snapshot();
+LexiCompat.apply({flowTocMarginLeftPx:28,flowTocMarginRightPx:37,isPaged:true});
+const paged=snapshot();
+LexiCompat.apply(${cfg});
+const backToFlow=snapshot();
+const ok=after.linkCount===120&&after.padLeft===28&&after.padRight===37&&after.h1Left>=28&&after.navLeft>=28&&after.navRight<=390-37&&after.badLinks===0&&after.badParas===0&&after.scroll<=after.client&&paged.padLeft===before.padLeft&&paged.padRight===before.padRight&&JSON.stringify(after)===JSON.stringify(backToFlow);
+const out=document.createElement('pre');out.id='result';out.textContent=JSON.stringify({ok,before,after,paged,backToFlow});document.documentElement.appendChild(out);
+`;
+    fs.writeFileSync(c03File,'<!doctype html><html><head><meta charset="utf-8"><style>'+c03Common+'\n'+c03Numbers+'</style><style>'+theme+'</style></head><body'+bodyMatch[1]+'>'+bodyMatch[2]+'<script>'+compat+'</script><script>'+c03Script+'</script></body></html>');
+    const args=['--headless','--disable-gpu','--disable-background-networking','--disable-dev-shm-usage','--window-size=390,800','--virtual-time-budget=3000','--dump-dom','--user-data-dir='+path.join(tmp,'profile-c03')];
+    if(process.env.CHROME_TEST_NO_SANDBOX==='1') args.push('--no-sandbox');
+    const r=spawnSync(binary,[...args,'file://'+c03File],{encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024});
+    assert.equal(r.status,0,r.error?.message||r.stderr?.slice(-500));
+    const m=r.stdout.match(/<pre id="result">([^<]+)<\/pre>/);assert.ok(m,'missing c03 result');
+    const result=JSON.parse(m[1]);assert.ok(result.ok,'c03-stress: '+JSON.stringify(result));
+    console.log('PASS c03-stress',JSON.stringify(result));
+  }
 } finally {fs.rmSync(tmp,{recursive:true,force:true});}

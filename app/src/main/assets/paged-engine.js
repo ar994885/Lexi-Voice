@@ -2704,6 +2704,17 @@
       // changing the viewport width. Refresh its single probe on the final recalc.
       S.neighborLayoutDirty=true;
       if (!S.enabled || S.turn || S.holdingChapter || S.nativeStage || !document.body) return API;
+      var vApi = verticalController();
+      if (vApi && (isVerticalScrollerActive() || (vApi.isActive && vApi.isActive()))) {
+        var vIdx = vApi.getVisibleSentenceIndex ? vApi.getVisibleSentenceIndex() : -1;
+        if (typeof vIdx === 'number' && vIdx >= 0) {
+          var vEl = document.querySelector('.lexi-s[data-idx="' + vIdx + '"]');
+          if (vEl) {
+            S.styleAnchor = { element: vEl, range: null, relativeLine: 0, fromVertical: true };
+            return API;
+          }
+        }
+      }
       S.styleAnchor = findVisibleAnchor();
       return API;
     },
@@ -2838,8 +2849,11 @@
             rect = rects[Math.min(rects.length - 1, Math.floor(anchor.relativeLine * rects.length))];
           }
           if (rect && isFinite(rect.left) && isFinite(rect.right) && rect.bottom > rect.top) {
-            // The old resting translation (prevTranslateX, prevScale) is still applied during this read.
-            styleAnchorPage = logicalPageFromScreenRect(rect, prevTranslateX, prevScale, activeStrip(S.pageW));
+            // The old resting translation (prevTranslateX, prevScale) is still applied during this read;
+            // when coming from LOGICAL_SCROLLER_X, body had no column strip translation.
+            var anchorTx = anchor.fromVertical ? 0 : prevTranslateX;
+            var anchorScale = anchor.fromVertical ? 1 : prevScale;
+            styleAnchorPage = logicalPageFromScreenRect(rect, anchorTx, anchorScale, activeStrip(S.pageW));
             // Replace the old fraction only for a deliberate typography change.
             S.restoreRatio = null;
           }

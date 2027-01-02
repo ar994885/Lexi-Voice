@@ -43,7 +43,21 @@ data class ImportBackupSummary(
     val skippedBookRules: Int = 0,
     val readerOptions: ReaderOptionsRestoreSummary = ReaderOptionsRestoreSummary(),
     val restoredReaderDetails: Int = 0,
-    val skippedReadingPositions:Int=0
+    val skippedReadingPositions: Int = 0,
+    val restoredShelves: Int = 0,
+    val restoredAudioExclusions: Int = 0,
+    val restoredCharacterVoices: Int = 0,
+    val restoredAppPreferences: Boolean = false,
+    val unmatchedBookIdentities: Int = 0
+)
+
+data class AutoBackupRunOutcome(
+    val succeeded: Boolean,
+    val skippedDisabled: Boolean = false,
+    val permissionRevoked: Boolean = false,
+    val fileName: String = "",
+    val message: String = "",
+    val cleanupWarning: String = ""
 )
 
 class BackupSyncRepository(
@@ -54,15 +68,23 @@ class BackupSyncRepository(
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mirrorMutex = Mutex()
 
-    suspend fun exportToJsonString(includeReaderOptions: Boolean = false): String = withContext(Dispatchers.IO) {
+    suspend fun exportToJsonString(
+        includeReaderOptions: Boolean = false,
+        includeFullPortableState: Boolean = false
+    ): String = withContext(Dispatchers.IO) {
         val books = database.bookDao().getAllBooksOnce()
         val booksById = books.associateBy { it.id }
         val rules = database.pronunciationRuleDao().getAllRulesOnce()
         val bookmarks = database.bookmarkDao().getAllBookmarksOnce()
+        val exportedAtMs = System.currentTimeMillis()
+        val effectiveReaderOptions = includeReaderOptions || includeFullPortableState
 
         val root = JSONObject().apply {
             put("version", BACKUP_SCHEMA_VERSION)
-            put("exportedAt", System.currentTimeMillis())
+            put("exportedAt", exportedAtMs)
+            val zone = java.time.ZoneId.systemDefault()
+            put("exportedAtIso", java.time.Instant.ofEpochMilli(exportedAtMs).atZone(zone).toString())
+            put("timeZoneId", zone.id)
 
             val rulesArr = JSONArray()
             rules.forEach { rule ->
@@ -86,7 +108,7 @@ class BackupSyncRepository(
                         put("endOffset", rule.endOffset)
                         put("chapterKey", rule.chapterKey)
                         put("occurrenceIndex", rule.occurrenceIndex)
-                        if (includeReaderOptions || rule.kind == "TERM" && rule.termScope in setOf("PARAGRAPH","RANGE")) {
+                        if (effectiveReaderOptions || rule.kind == "TERM" && rule.termScope in setOf("PARAGRAPH","RANGE")) {
                             put("bookAuthor", matchedBook?.author ?: "")
                             put("bookFileSize", matchedBook?.fileSizeBytes ?: 0L)
                         }
@@ -102,7 +124,7 @@ class BackupSyncRepository(
                     JSONObject().apply {
                         put("bookTitle", matchedBook?.title ?: "")
                         put("bookFileKey", matchedBook?.fileKey ?: "")
-                        if(includeReaderOptions){
+                        if(effectiveReaderOptions){
                             put("bookAuthor",matchedBook?.author.orEmpty())
                             put("bookFileSize",matchedBook?.fileSizeBytes?:0L)
                         }
@@ -138,7 +160,7 @@ class BackupSyncRepository(
                     JSONObject().apply {
                         put("title", book.title)
                         put("fileKey", book.fileKey)
-                        if(includeReaderOptions){
+                        if(effectiveReaderOptions){
                             put("bookAuthor",book.author)
                             put("bookFileSize",book.fileSizeBytes)
                         }
@@ -173,7 +195,7 @@ class BackupSyncRepository(
             }
             put("audiobookProgress", audioProgressArr)
         }
-        if (includeReaderOptions) {
+        if (effectiveReaderOptions) {
             root.put("readerOptions", preferencesRepository.exportReaderOptions(books))
             val details=JSONArray()
             database.readerBookProfileDao().all().forEach { profile ->
@@ -184,6 +206,88 @@ class BackupSyncRepository(
                     .put("readingMillis",profile.readingMillis))
             }
             root.put("readerBookDetails",details)
+        }
+        if (includeFullPortableState) {
+            root.put("backupManifest", JSONObject().apply {
+                put("portableDataOnly", true)
+                put("includesMediaFiles", false)
+                put("includesOsGrants", false)
+                put("includesSecrets", false)
+                put("note", "Does not copy EPUB/audio files, transient caches, API keys, or transferable OS permissions. Restore may require re-selecting folders.")
+            })
+            root.put("appPreferences", preferencesRepository.exportPortableAppPreferencesJson())
+
+            val shelves = database.shelfDao().getAllShelvesOnce()
+            val shelvesById = shelves.associateBy { it.id }
+            val shelvesArr = JSONArray()
+            shelves.forEach { shelf ->
+                shelvesArr.put(
+                    JSONObject()
+                        .put("name", shelf.name)
+                        .put("createdAt", shelf.createdAt)
+                )
+            }
+            root.put("shelves", shelvesArr)
+
+            val bookOrgArr = JSONArray()
+            books.forEach { book ->
+                val shelfName = shelvesById[book.shelfId]?.name ?: return@forEach
+                bookOrgArr.put(
+                    JSONObject()
+                        .put("book", com.example.data.prefs.ReaderOptionsBackup.identity(book))
+                        .put("shelfName", shelfName)
+                        .put("isFinished", book.isFinished)
+                )
+            }
+            root.put("bookOrganization", bookOrgArr)
+
+            val exclArr = JSONArray()
+            database.folderScopeDao()
+                .getScopesByTypeOnce(com.example.audiobook.FolderScopeType.AUDIO_EXCLUDED.name)
+                .forEach { scope ->
+                    exclArr.put(
+                        JSONObject()
+                            .put("canonicalFolderKey", scope.canonicalFolderKey ?: "")
+                            .put("rawUriOrPath", scope.rawUriOrPath)
+                            .put("displayName", scope.displayName)
+                            .put("isDirectPath", scope.isDirectPath)
+                            .put("addedAt", scope.addedAt)
+                    )
+                }
+            root.put("audioFolderExclusions", exclArr)
+
+            val castsArr = JSONArray()
+            books.forEach { book ->
+                val chars = database.characterVoiceDao().getCharactersForBook(book.id)
+                if (chars.isEmpty()) return@forEach
+                val charList = JSONArray()
+                chars.forEach { ch ->
+                    charList.put(
+                        JSONObject()
+                            .put("canonicalName", ch.canonicalName)
+                            .put("aliasesJson", ch.aliasesJson)
+                            .put("gender", ch.gender)
+                            .put("archetype", ch.archetype)
+                            .put("colorHex", ch.colorHex)
+                            .put("geminiVoiceName", ch.geminiVoiceName)
+                            .put("localVoiceName", ch.localVoiceName)
+                            .put("localEnginePackage", ch.localEnginePackage)
+                            .put("localLocaleTag", ch.localLocaleTag)
+                            .put("pitchOffset", ch.pitchOffset.toDouble())
+                            .put("rateOffset", ch.rateOffset.toDouble())
+                            .put("isUserCustomized", ch.isUserCustomized)
+                            .put("firstSeenChapter", ch.firstSeenChapter)
+                            .put("confidence", ch.confidence.toDouble())
+                            .put("mentionCount", ch.mentionCount)
+                    )
+                }
+                castsArr.put(
+                    JSONObject()
+                        .put("book", com.example.data.prefs.ReaderOptionsBackup.identity(book))
+                        .put("characters", charList)
+                )
+            }
+            root.put("bookCharacterCasts", castsArr)
         }
         root.toString(2)
     }
@@ -475,6 +579,123 @@ class BackupSyncRepository(
                 restoredReaderDetails++
             }
         }
+        var restoredShelves = 0
+        var restoredAudioExclusions = 0
+        var restoredCharacterVoices = 0
+        var restoredAppPreferences = false
+        var unmatchedBookIdentities = 0
+
+        if (restoreReaderOptions) {
+            root.optJSONObject("appPreferences")?.let { appPrefs ->
+                preferencesRepository.restorePortableAppPreferencesJson(appPrefs)
+                restoredAppPreferences = true
+            }
+        }
+
+        // Shelves and audio exclusions are portable organizational metadata (never OS grants).
+        root.optJSONArray("shelves")?.let { shelvesArr ->
+            val existingShelves = database.shelfDao().getAllShelvesOnce().associateBy { it.name.trim().lowercase() }.toMutableMap()
+            for (i in 0 until minOf(shelvesArr.length(), 500)) {
+                val obj = shelvesArr.optJSONObject(i) ?: continue
+                val name = obj.optString("name").trim()
+                if (name.isEmpty()) continue
+                val key = name.lowercase()
+                if (key !in existingShelves) {
+                    val created = com.example.data.db.ShelfEntity(
+                        name = name,
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    )
+                    val newId = database.shelfDao().insertShelf(created)
+                    existingShelves[key] = created.copy(id = newId)
+                    restoredShelves++
+                }
+            }
+            root.optJSONArray("bookOrganization")?.let { orgArr ->
+                for (i in 0 until minOf(orgArr.length(), 10000)) {
+                    val entry = orgArr.optJSONObject(i) ?: continue
+                    val bookId = entry.optJSONObject("book")?.let(paragraphBookResolver::resolve)
+                    if (bookId == null) {
+                        unmatchedBookIdentities++
+                        continue
+                    }
+                    val shelfName = entry.optString("shelfName").trim().lowercase()
+                    val shelf = existingShelves[shelfName] ?: continue
+                    database.bookDao().updateBookShelf(bookId, shelf.id)
+                    if (entry.optBoolean("isFinished", false)) {
+                        database.bookDao().updateBookFinished(bookId, true)
+                    }
+                }
+            }
+        }
+
+        root.optJSONArray("audioFolderExclusions")?.let { exclArr ->
+            val existing = database.folderScopeDao()
+                .getScopesByTypeOnce(com.example.audiobook.FolderScopeType.AUDIO_EXCLUDED.name)
+                .map { it.rawUriOrPath }
+                .toMutableSet()
+            for (i in 0 until minOf(exclArr.length(), 1000)) {
+                val obj = exclArr.optJSONObject(i) ?: continue
+                val rawUri = obj.optString("rawUriOrPath").trim()
+                if (rawUri.isEmpty() || rawUri in existing) continue
+                database.folderScopeDao().insertScopeIgnore(
+                    com.example.data.db.FolderScopeEntity(
+                        canonicalFolderKey = obj.optString("canonicalFolderKey").takeIf { it.isNotBlank() },
+                        rawUriOrPath = rawUri,
+                        scope = com.example.audiobook.FolderScopeType.AUDIO_EXCLUDED.name,
+                        displayName = obj.optString("displayName").ifBlank { "Excluded Folder" },
+                        isDirectPath = obj.optBoolean("isDirectPath", false),
+                        addedAt = obj.optLong("addedAt", System.currentTimeMillis()),
+                        provenance = "BACKUP_RESTORE"
+                    )
+                )
+                existing.add(rawUri)
+                restoredAudioExclusions++
+            }
+        }
+
+        if (restoreReaderOptions) {
+            root.optJSONArray("bookCharacterCasts")?.let { castsArr ->
+                for (i in 0 until minOf(castsArr.length(), 5000)) {
+                    val entry = castsArr.optJSONObject(i) ?: continue
+                    val bookId = entry.optJSONObject("book")?.let(paragraphBookResolver::resolve)
+                    if (bookId == null) {
+                        unmatchedBookIdentities++
+                        continue
+                    }
+                    val charsArr = entry.optJSONArray("characters") ?: continue
+                    val existingByName = database.characterVoiceDao().getCharactersForBook(bookId)
+                        .associateBy { it.canonicalName.lowercase() }
+                    for (j in 0 until minOf(charsArr.length(), 500)) {
+                        val ch = charsArr.optJSONObject(j) ?: continue
+                        val canonical = ch.optString("canonicalName").trim()
+                        if (canonical.isEmpty()) continue
+                        if (canonical.lowercase() in existingByName) continue
+                        database.characterVoiceDao().upsertCharacter(
+                            com.example.data.db.BookCharacterEntity(
+                                bookId = bookId,
+                                canonicalName = canonical,
+                                aliasesJson = ch.optString("aliasesJson", "[]"),
+                                gender = ch.optString("gender", "NEUTRAL"),
+                                archetype = ch.optString("archetype", ""),
+                                colorHex = ch.optString("colorHex", "#C96528"),
+                                geminiVoiceName = ch.optString("geminiVoiceName", ""),
+                                localVoiceName = ch.optString("localVoiceName", ""),
+                                localEnginePackage = ch.optString("localEnginePackage", ""),
+                                localLocaleTag = ch.optString("localLocaleTag", ""),
+                                pitchOffset = ch.optDouble("pitchOffset", 1.0).toFloat().coerceIn(0.3f, 2.5f),
+                                rateOffset = ch.optDouble("rateOffset", 1.0).toFloat().coerceIn(0.3f, 4.0f),
+                                isUserCustomized = ch.optBoolean("isUserCustomized", false),
+                                firstSeenChapter = ch.optInt("firstSeenChapter", 0).coerceAtLeast(0),
+                                confidence = ch.optDouble("confidence", 1.0).toFloat().coerceIn(0f, 1f),
+                                mentionCount = ch.optInt("mentionCount", 0).coerceAtLeast(0)
+                            )
+                        )
+                        restoredCharacterVoices++
+                    }
+                }
+            }
+        }
+
         ImportBackupSummary(
             addedRules = addedRules,
             skippedRules = skippedRules,
@@ -487,7 +708,12 @@ class BackupSyncRepository(
                 preferencesRepository.restoreReaderOptions(it, books)
             } ?: ReaderOptionsRestoreSummary() else ReaderOptionsRestoreSummary(),
             restoredReaderDetails = restoredReaderDetails,
-            skippedReadingPositions = skippedReadingPositions
+            skippedReadingPositions = skippedReadingPositions,
+            restoredShelves = restoredShelves,
+            restoredAudioExclusions = restoredAudioExclusions,
+            restoredCharacterVoices = restoredCharacterVoices,
+            restoredAppPreferences = restoredAppPreferences,
+            unmatchedBookIdentities = unmatchedBookIdentities
         )
     }
 
@@ -555,9 +781,12 @@ class BackupSyncRepository(
                 val jsonBytes = exportToJsonString().toByteArray(StandardCharsets.UTF_8)
                 var wroteAny = false
 
-                // 1. Write to saved SAF export folder safely via SafPromoteHelper
+                // 1. Write to saved SAF export folder safely via SafPromoteHelper unless
+                //    periodic automatic backup is already targeting the exact same folder.
+                val autoBackup = preferencesRepository.getAutoBackupStateOnce()
                 val folders = preferencesRepository.savedExportFolders.first()
                 for (folder in folders.take(1)) {
+                    if (autoBackup.isScheduled && autoBackup.treeUri == folder.uri) continue
                     runCatching {
                         val tree = DocumentFile.fromTreeUri(context, Uri.parse(folder.uri)) ?: return@runCatching
                         if (!tree.canWrite()) return@runCatching
@@ -607,6 +836,183 @@ class BackupSyncRepository(
             }.getOrDefault(false)
         }
     }
+
+    /**
+     * Serialized entry point shared by WorkManager periodic backups and manual "Backup now".
+     * Always uses SAF tree URI independently of All Files Access across all editions.
+     */
+    suspend fun runAutomaticBackupOnce(): AutoBackupRunOutcome = withContext(Dispatchers.IO) {
+        mirrorMutex.withLock {
+            val state = preferencesRepository.getAutoBackupStateOnce()
+            if (!state.enabled || state.treeUri.isBlank()) {
+                return@withLock AutoBackupRunOutcome(
+                    succeeded = false,
+                    skippedDisabled = true,
+                    message = "Automatic backup is turned off."
+                )
+            }
+            val nowMs = System.currentTimeMillis()
+            preferencesRepository.updateAutoBackupState { it.copy(lastAttemptEpochMs = nowMs) }
+
+            val treeUri = runCatching { Uri.parse(state.treeUri) }.getOrNull()
+                ?: return@withLock failAutoBackup("Saved backup folder URI is invalid.", permissionRevoked = true)
+
+            val hasPersistedGrant = context.contentResolver.persistedUriPermissions.any {
+                it.uri == treeUri && it.isWritePermission
+            }
+            val tree = runCatching { DocumentFile.fromTreeUri(context, treeUri) }.getOrNull()
+            if (!hasPersistedGrant || tree == null || !tree.exists() || !tree.canWrite()) {
+                return@withLock failAutoBackup(
+                    "Backup folder permission was revoked or the folder is unavailable. Select it again in Settings.",
+                    permissionRevoked = true
+                )
+            }
+
+            val jsonBytes = try {
+                exportToJsonString(
+                    includeReaderOptions = true,
+                    includeFullPortableState = true
+                ).toByteArray(StandardCharsets.UTF_8)
+            } catch (t: Throwable) {
+                return@withLock failAutoBackup(
+                    t.message ?: "Could not prepare backup snapshot.",
+                    permissionRevoked = false
+                )
+            }
+
+            val ops = autoBackupOpsForTree(tree)
+            var committedDocId = ""
+            var committedFileName = ""
+            var committedBytes = 0L
+            val result = AutoBackupEngine.publishAndRotate(
+                jsonBytes = jsonBytes,
+                previousCommittedDocId = state.lastSuccessDocUri,
+                previousCleanupPendingDocId = state.pendingCleanupOldUri,
+                epochMs = nowMs,
+                ops = ops,
+                onCommitLatest = { docId, fileName, bytesWritten, ts ->
+                    committedDocId = docId
+                    committedFileName = fileName
+                    committedBytes = bytesWritten
+                    kotlinx.coroutines.runBlocking {
+                        preferencesRepository.updateAutoBackupState {
+                            it.copy(
+                                lastSuccessEpochMs = ts,
+                                lastSuccessDocUri = docId,
+                                lastSuccessFileName = fileName,
+                                lastSuccessBytes = bytesWritten,
+                                lastError = "",
+                                lastErrorIsPermissionRevoked = false,
+                                pendingCleanupOldUri = "",
+                                pendingCleanupWarning = ""
+                            )
+                        }
+                    }
+                },
+                onClearPendingCleanup = {
+                    kotlinx.coroutines.runBlocking {
+                        preferencesRepository.updateAutoBackupState {
+                            it.copy(pendingCleanupOldUri = "", pendingCleanupWarning = "")
+                        }
+                    }
+                },
+                onRecordPendingCleanup = { oldDocId, warning ->
+                    kotlinx.coroutines.runBlocking {
+                        preferencesRepository.updateAutoBackupState {
+                            it.copy(pendingCleanupOldUri = oldDocId, pendingCleanupWarning = warning)
+                        }
+                    }
+                }
+            )
+
+            when (result) {
+                is AutoBackupEngine.PublishResult.Success -> {
+                    AutoBackupRunOutcome(
+                        succeeded = true,
+                        fileName = committedFileName.ifBlank { result.committedFileName },
+                        message = "Saved ${committedFileName.ifBlank { result.committedFileName }} (${committedBytes / 1024L} KB).",
+                        cleanupWarning = result.cleanupWarning
+                    )
+                }
+                is AutoBackupEngine.PublishResult.Failure -> {
+                    failAutoBackup(result.message, permissionRevoked = result.isPermissionRevoked)
+                }
+            }
+        }
+    }
+
+    private suspend fun failAutoBackup(message: String, permissionRevoked: Boolean): AutoBackupRunOutcome {
+        preferencesRepository.updateAutoBackupState {
+            it.copy(
+                lastError = message,
+                lastErrorIsPermissionRevoked = permissionRevoked
+            )
+        }
+        return AutoBackupRunOutcome(
+            succeeded = false,
+            permissionRevoked = permissionRevoked,
+            message = message
+        )
+    }
+
+    private fun autoBackupOpsForTree(tree: DocumentFile): AutoBackupEngine.Ops<Uri> =
+        object : AutoBackupEngine.Ops<Uri> {
+            override fun canWrite(): Boolean = runCatching { tree.exists() && tree.canWrite() }.getOrDefault(false)
+
+            override fun preflightFits(neededBytes: Long, keepExistingBytes: Long): Boolean {
+                val totalNeeded = neededBytes + keepExistingBytes
+                val verdict = StoragePreflight.preflightBackupUri(context, tree.uri, totalNeeded)
+                return verdict !is PreflightVerdict.Insufficient
+            }
+
+            override fun findByName(name: String): Uri? = runCatching { tree.findFile(name)?.uri }.getOrNull()
+
+            override fun createDocument(name: String, mimeType: String): Uri? =
+                runCatching { tree.createFile(mimeType, name)?.uri }.getOrNull()
+
+            override fun writeAllBytes(doc: Uri, bytes: ByteArray): Long = try {
+                val out = context.contentResolver.openOutputStream(doc, "wt")
+                    ?: context.contentResolver.openOutputStream(doc)
+                    ?: return -1L
+                out.use { stream ->
+                    stream.write(bytes)
+                    stream.flush()
+                }
+                bytes.size.toLong()
+            } catch (_: Throwable) {
+                -1L
+            }
+
+            override fun readAllBytes(doc: Uri): ByteArray? = runCatching {
+                context.contentResolver.openInputStream(doc)?.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        if (out.size() + n > MAX_BACKUP_IMPORT_BYTES) return@runCatching null
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            }.getOrNull()
+
+            override fun renameDocument(doc: Uri, newName: String): Uri? =
+                runCatching { DocumentsContract.renameDocument(context.contentResolver, doc, newName) }.getOrNull()
+
+            override fun deleteDocument(doc: Uri): Boolean =
+                runCatching { DocumentFile.fromSingleUri(context, doc)?.delete() == true }.getOrDefault(false)
+
+            override fun displayNameOf(doc: Uri): String? =
+                runCatching { DocumentFile.fromSingleUri(context, doc)?.name }.getOrNull()
+
+            override fun idOf(doc: Uri): String = doc.toString()
+
+            override fun findById(id: String): Uri? = runCatching {
+                val uri = Uri.parse(id)
+                if (DocumentFile.fromSingleUri(context, uri)?.exists() == true) uri else null
+            }.getOrNull()
+        }
 
     private fun safOpsForFolder(folderDoc: DocumentFile, jsonBytes: ByteArray): SafPromoteHelper.Ops<Uri> =
         object : SafPromoteHelper.Ops<Uri> {
@@ -698,7 +1104,7 @@ class BackupSyncRepository(
     }
 
     companion object {
-        const val BACKUP_SCHEMA_VERSION = 2
+        const val BACKUP_SCHEMA_VERSION = 3
         const val AUTO_MIRROR_FILENAME = "lexivoice_sync_backup.json"
         const val MAX_BACKUP_IMPORT_BYTES = 64L * 1024L * 1024L
     }

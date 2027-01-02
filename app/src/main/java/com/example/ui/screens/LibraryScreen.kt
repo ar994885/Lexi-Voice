@@ -122,10 +122,12 @@ import com.example.data.db.LibrarySortOption
 import com.example.data.db.ShelfEntity
 import com.example.ui.LibraryViewModel
 import com.example.ui.components.readerLibraryBackdrop
+import com.example.ui.components.DelayedCenteredParticleLoader
 import com.example.ui.components.LexiBookCard
 import com.example.ui.components.LexiBookRow
 import com.example.ui.components.LexiChip
 import com.example.ui.components.LexiEmptyState
+import com.example.ui.components.LexiPullToRefreshBox
 import com.example.data.repo.WholeBookCastStateHolder
 import com.example.ui.components.LexiProgressRow
 import java.io.File
@@ -179,6 +181,7 @@ fun LibraryScreen(
     val gridColumns by viewModel.gridColumns.collectAsStateWithLifecycle()
     val showLibraryFolders by viewModel.showLibraryFolders.collectAsStateWithLifecycle()
     val libraryTexture by viewModel.libraryTexture.collectAsStateWithLifecycle()
+    val hasLoadedLibrary by viewModel.hasLoadedLibrary.collectAsStateWithLifecycle()
     val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
     // Global library count, not the current search/filter results. In a hidden
     // books view, a displayed book still means the compact actions are useful.
@@ -642,39 +645,69 @@ fun LibraryScreen(
                 }
             }
 
-            Box(modifier = Modifier.weight(1f)) {
-                if (books.isEmpty() && !scanProgress.isScanning) {
-                    if (isUnfiltered && totalCount == 0) {
-                        EmptyLibrary(
-                            onAddBooks = { showAddMenu = true },
-                            onOpenFolders = onNavigateToFolders
-                        )
-                    } else {
-                        val trimmedQuery = searchQuery.trim()
-                        val noMatchBody = buildLibraryNoMatchBody(trimmedQuery, activeFilterCount)
-                        val hasQuery = trimmedQuery.isNotBlank()
-                        val hasFilters = activeFilterCount > 0
-                        LexiEmptyState(
-                            icon = Icons.Default.Search,
-                            title = stringResource(R.string.library_no_match_title),
-                            body = noMatchBody,
-                            primaryLabel = if (hasQuery) "Clear search" else stringResource(R.string.library_clear_filters),
-                            onPrimary = if (hasQuery) {
-                                { viewModel.setSearchQuery("") }
-                            } else {
-                                { clearAllFilters() }
-                            },
-                            secondaryLabel = if (hasQuery && hasFilters) {
-                                stringResource(R.string.library_clear_filters)
-                            } else {
-                                null
-                            },
-                            onSecondary = if (hasQuery && hasFilters) {
-                                { clearAllFilters() }
-                            } else {
-                                null
+            LexiPullToRefreshBox(
+                isRefreshing = scanProgress.isScanning,
+                onRefresh = {
+                    viewModel.scanDeviceForEpubs()
+                    viewModel.syncNow()
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                if (!hasLoadedLibrary || (books.isEmpty() && scanProgress.isScanning)) {
+                    val scanDetail = if (scanProgress.isScanning) {
+                        buildString {
+                            append("${scanProgress.scannedFiles} files · ${scanProgress.newlyIndexed} indexed")
+                            if (scanProgress.currentFolderName.isNotBlank()) {
+                                append(" · ")
+                                append(scanProgress.currentFolderName)
                             }
-                        )
+                        }
+                    } else null
+                    DelayedCenteredParticleLoader(
+                        isLoading = true,
+                        label = if (scanProgress.isScanning) stringResource(R.string.library_scanning) else "Loading library…",
+                        detail = scanDetail,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (books.isEmpty() && !scanProgress.isScanning) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isUnfiltered && totalCount == 0) {
+                            EmptyLibrary(
+                                onAddBooks = { showAddMenu = true },
+                                onOpenFolders = onNavigateToFolders
+                            )
+                        } else {
+                            val trimmedQuery = searchQuery.trim()
+                            val noMatchBody = buildLibraryNoMatchBody(trimmedQuery, activeFilterCount)
+                            val hasQuery = trimmedQuery.isNotBlank()
+                            val hasFilters = activeFilterCount > 0
+                            LexiEmptyState(
+                                icon = Icons.Default.Search,
+                                title = stringResource(R.string.library_no_match_title),
+                                body = noMatchBody,
+                                primaryLabel = if (hasQuery) "Clear search" else stringResource(R.string.library_clear_filters),
+                                onPrimary = if (hasQuery) {
+                                    { viewModel.setSearchQuery("") }
+                                } else {
+                                    { clearAllFilters() }
+                                },
+                                secondaryLabel = if (hasQuery && hasFilters) {
+                                    stringResource(R.string.library_clear_filters)
+                                } else {
+                                    null
+                                },
+                                onSecondary = if (hasQuery && hasFilters) {
+                                    { clearAllFilters() }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
                     }
                 } else if (isGridView) {
                     LazyVerticalGrid(

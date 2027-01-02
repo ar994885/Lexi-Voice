@@ -42,6 +42,7 @@ internal object ReaderOptionsBackup {
         .put("decor", JSONObject(s.themeDecor.encode()).apply { remove("backgroundId") })
         .put("focus", JSONObject(s.focus.encode()))
         .put("gestures", JSONObject(s.gestures.encode()))
+        .put("horizontalVerticalChapters", s.horizontalForVerticalChapters)
 
     // Merge a versioned object into the current valid settings, then pass through the
     // existing bounded codecs. Missing subobjects mean "leave unchanged", not "reset".
@@ -81,7 +82,8 @@ internal object ReaderOptionsBackup {
             footer = value.optJSONObject("footer")?.let { ReaderFooterSettings.decode(merge(current.footer.encode(),it)) } ?: current.footer,
             themeDecor = decor,
             focus = value.optJSONObject("focus")?.let { ReaderFocusOptions.decode(merge(current.focus.encode(),it)) } ?: current.focus,
-            gestures = value.optJSONObject("gestures")?.let { ReaderGestureOptions.decode(merge(current.gestures.encode(),it)) } ?: current.gestures
+            gestures = value.optJSONObject("gestures")?.let { ReaderGestureOptions.decode(merge(current.gestures.encode(),it)) } ?: current.gestures,
+            horizontalForVerticalChapters = value.optBoolean("horizontalVerticalChapters", current.horizontalForVerticalChapters)
         )
     }
 

@@ -122,17 +122,24 @@ object Routes {
     const val FOLDERS = "folders"
     const val AUDIO_FOLDERS = "audio_folders"
     const val SETTINGS = "settings"
+    const val PERMISSIONS_REVIEW = "permissions_review"
     const val STUDIO = "studio"
     const val RECENT_EXPORTS = "recent_exports"
     const val BOOK = "book/{bookId}"
     const val EXPORT_EPUB = "export_epub/{bookId}"
-    const val READER = "reader/{bookId}?marks={marks}"
+    const val READER = "reader/{bookId}?marks={marks}&tour={tour}"
     const val M4B_PLAYER = "m4b_player/{audiobookId}"
     const val PRONUNCIATION_RULES = "pronunciation_rules?bookId={bookId}"
 
     fun bookRoute(bookId: Long): String = "book/$bookId"
     fun exportEpubRoute(bookId: Long): String = "export_epub/$bookId"
-    fun readerRoute(bookId: Long,marks:Boolean=false): String = if(marks)"reader/$bookId?marks=true" else "reader/$bookId"
+    fun readerRoute(bookId: Long, marks: Boolean = false, tour: String = ""): String {
+        val params = buildList {
+            if (marks) add("marks=true")
+            if (tour.isNotBlank()) add("tour=${android.net.Uri.encode(tour)}")
+        }
+        return if (params.isEmpty()) "reader/$bookId" else "reader/$bookId?${params.joinToString("&")}"
+    }
     fun m4bPlayerRoute(audiobookId: Long): String = "m4b_player/$audiobookId"
     fun pronunciationRulesRoute(bookId: Long = -1L): String = "pronunciation_rules?bookId=$bookId"
 }
@@ -210,7 +217,8 @@ private val BAR_HIDDEN_ROUTES = setOf(
     Routes.PRONUNCIATION_RULES,
     Routes.BOOK,
     Routes.M4B_BUILDER,
-    Routes.EXPORT_EPUB
+    Routes.EXPORT_EPUB,
+    Routes.PERMISSIONS_REVIEW
 )
 
 /**
@@ -272,13 +280,25 @@ class MainActivity : ComponentActivity() {
             val uiDensity by prefsRepo.appUiDensity.collectAsStateWithLifecycle(
                 initialValue = AppUiDensity.COMPACT
             )
+            val appMotionMode by prefsRepo.appMotionMode.collectAsStateWithLifecycle(
+                initialValue = com.example.data.prefs.AppMotionMode.FULL
+            )
+            val touchVibrationEnabled by prefsRepo.touchVibrationEnabled.collectAsStateWithLifecycle(
+                initialValue = true
+            )
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !darkTheme
                     isAppearanceLightNavigationBars = !darkTheme
                 }
             }
-            LexiVoiceTheme(darkTheme = darkTheme, appColorTheme = appColorTheme, uiDensity = uiDensity) {
+            LexiVoiceTheme(
+                darkTheme = darkTheme,
+                appColorTheme = appColorTheme,
+                uiDensity = uiDensity,
+                appMotionMode = appMotionMode,
+                touchVibrationEnabled = touchVibrationEnabled
+            ) {
                 LexiVoiceAppRoot(
                     deepLinkFlow = deepLinkFlow,
                     onConsumeDeepLink = { deepLinkFlow.value = null },
@@ -388,6 +408,7 @@ private fun LexiVoiceAppRoot(
     // this list and open the Book screen.
     val recentBooks by libraryViewModel.recentBooks.collectAsStateWithLifecycle()
     val libraryBooks by libraryViewModel.libraryBooks.collectAsStateWithLifecycle()
+    val hasLoadedLibrary by libraryViewModel.hasLoadedLibrary.collectAsStateWithLifecycle()
     val studioBooks = remember(recentBooks, libraryBooks) {
         (recentBooks + libraryBooks).distinctBy { it.id }
     }
@@ -547,6 +568,55 @@ private fun LexiVoiceAppRoot(
 
     // Export state recording runs once at process scope in LexiVoiceApplication.onCreate().
 
+    // Resolve onboarding gate once before showing either the wizard or the main Scaffold.
+    // Existing installs with books/audiobooks/preferences auto-complete silently and never replay.
+    var onboardingResolved by remember { mutableStateOf(false) }
+    var showOnboarding by remember { mutableStateOf(false) }
+    var onboardingInitialStep by remember { mutableStateOf(com.example.data.prefs.OnboardingStep.WELCOME) }
+    LaunchedEffect(Unit) {
+        val state = app.preferencesRepository.getOnboardingStateOnce()
+        val hasExisting = if (state.completedVersion >= com.example.data.prefs.ONBOARDING_SCHEMA_VERSION) {
+            true
+        } else {
+            app.hasExistingUserData()
+        }
+        val needed = com.example.data.prefs.shouldShowOnboarding(
+            storedCompletedVersion = state.completedVersion,
+            hasExistingUserData = hasExisting,
+            inProgress = state.inProgress
+        )
+        if (!needed && state.completedVersion < com.example.data.prefs.ONBOARDING_SCHEMA_VERSION) {
+            app.preferencesRepository.completeOnboarding()
+        }
+        onboardingInitialStep = if (state.inProgress) state.currentStep else com.example.data.prefs.OnboardingStep.WELCOME
+        showOnboarding = needed
+        onboardingResolved = true
+    }
+
+    if (!onboardingResolved) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        )
+        return
+    }
+
+    if (showOnboarding) {
+        com.example.ui.screens.OnboardingScreen(
+            audiobooksViewModel = audiobooksViewModel,
+            initialStep = onboardingInitialStep,
+            onCompleted = { autoBackupEnabled ->
+                showOnboarding = false
+                runCatching { com.example.library.FolderSyncWorker.schedulePeriodic(context) }
+                if (autoBackupEnabled) {
+                    runCatching { com.example.backup.AutoBackupWorker.enqueueImmediate(context) }
+                }
+            }
+        )
+        return
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -649,6 +719,7 @@ private fun LexiVoiceAppRoot(
 
                 composable(Routes.STUDIO) {
                     BarPaddedDestination(innerPadding) {
+                        val studioScanProgress by libraryViewModel.scanProgress.collectAsStateWithLifecycle()
                         StudioScreen(
                             books = studioBooks,
                             onOpenBook = { bookId, action ->
@@ -675,7 +746,10 @@ private fun LexiVoiceAppRoot(
                                 navController.navigate(Routes.exportEpubRoute(bookId)) {
                                     launchSingleTop = true
                                 }
-                            }
+                            },
+                            isLoadingBooks = !hasLoadedLibrary,
+                            isRefreshing = studioScanProgress.isScanning,
+                            onRefresh = { libraryViewModel.syncNow() }
                         )
                     }
                 }
@@ -741,9 +815,33 @@ private fun LexiVoiceAppRoot(
                             },
                             onOpenBookFolders = { navigateTopLevel(Routes.FOLDERS) },
                             onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
-                            onOpenStudio = { navigateTopLevel(Routes.STUDIO) }
+                            onOpenStudio = { navigateTopLevel(Routes.STUDIO) },
+                            onOpenPermissionsWalkthrough = {
+                                navController.navigate(Routes.PERMISSIONS_REVIEW) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenExportEpub = { bookId ->
+                                navController.navigate(Routes.exportEpubRoute(bookId)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenReaderForTour = { bookId, tourKey ->
+                                navController.navigate(Routes.readerRoute(bookId, tour = tourKey)) {
+                                    launchSingleTop = true
+                                }
+                            }
                         )
                     }
+                }
+
+                composable(Routes.PERMISSIONS_REVIEW) {
+                    com.example.ui.screens.OnboardingScreen(
+                        audiobooksViewModel = audiobooksViewModel,
+                        initialStep = com.example.data.prefs.OnboardingStep.WELCOME,
+                        reviewMode = true,
+                        onCompleted = { navController.popBackStack() }
+                    )
                 }
 
                 composable(
@@ -833,13 +931,17 @@ private fun LexiVoiceAppRoot(
 
                 composable(
                     route = Routes.READER,
-                    arguments = listOf(navArgument("bookId") { type = NavType.LongType },
-                        navArgument("marks"){type=NavType.BoolType;defaultValue=false})
+                    arguments = listOf(
+                        navArgument("bookId") { type = NavType.LongType },
+                        navArgument("marks") { type = NavType.BoolType; defaultValue = false },
+                        navArgument("tour") { type = NavType.StringType; defaultValue = "" }
+                    )
                 ) { entry ->
                     val bookId = entry.arguments?.getLong("bookId") ?: -1L
                     ReaderScreen(
                         bookId = bookId,
-                        initialBookmarks=entry.arguments?.getBoolean("marks") ?: false,
+                        initialBookmarks = entry.arguments?.getBoolean("marks") ?: false,
+                        initialReaderTour = entry.arguments?.getString("tour").orEmpty(),
                         viewModel = readerViewModel,
                         onBack = { navController.popBackStack() },
                         onOpenBookDetails = { id ->

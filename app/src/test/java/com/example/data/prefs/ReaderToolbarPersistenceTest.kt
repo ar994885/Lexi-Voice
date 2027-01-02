@@ -40,6 +40,9 @@ class ReaderToolbarPersistenceTest {
     @Test fun normalReaderRouteIsUnchangedAndBookMarksHasExplicitArgument(){
         assertEquals("reader/17",Routes.readerRoute(17))
         assertEquals("reader/17?marks=true",Routes.readerRoute(17,marks=true))
-        assertTrue(Routes.READER.endsWith("?marks={marks}"))
+        assertEquals("reader/17?tour=edit_terms",Routes.readerRoute(17,tour="edit_terms"))
+        assertTrue(Routes.READER.startsWith("reader/{bookId}?"))
+        assertTrue(Routes.READER.contains("marks={marks}"))
+        assertTrue(Routes.READER.contains("tour={tour}"))
     }
 }

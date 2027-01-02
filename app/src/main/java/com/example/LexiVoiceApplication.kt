@@ -204,8 +204,17 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
             }
         }
         sessionExportObserver.start()
-        runCatching {
-            FolderSyncWorker.schedulePeriodic(this)
+        appScope.launch {
+            runCatching {
+                val onboarding = preferencesRepository.getOnboardingStateOnce()
+                val existingUserData = onboarding.completedVersion >= com.example.data.prefs.ONBOARDING_SCHEMA_VERSION ||
+                    hasExistingUserData()
+                if (com.example.data.prefs.shouldRunStartupBackgroundSync(onboarding, existingUserData)) {
+                    FolderSyncWorker.schedulePeriodic(this@LexiVoiceApplication)
+                }
+                val autoBackup = preferencesRepository.getAutoBackupStateOnce()
+                com.example.backup.AutoBackupWorker.reconcileSchedule(this@LexiVoiceApplication, autoBackup)
+            }
         }
         // Post-open idempotent B1–B3 backfill (mirrors DataStore export folders into
         // folder_scopes + uri_grants and backfills provable canonical keys/aliases).
@@ -243,6 +252,22 @@ class LexiVoiceApplication : Application(), Configuration.Provider, ImageLoaderF
                         "${report.audiobooksUnlinked} audiobooks unlinked"
                 )
             }.onFailure { Log.w(TAG, "chapter index migration failed", it) }
+        }
+    }
+
+    /**
+     * True when this install already holds genuine user-authored or user-configured data.
+     * Excludes startup migration flags and Downloads files staged by the debug EPUB seeder.
+     */
+    suspend fun hasExistingUserData(): Boolean {
+        if (preferencesRepository.hasExistingUserPreferenceSignals()) return true
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            database.bookDao().getAllBooksOnce().isNotEmpty() ||
+                database.audiobookDao().getAllAudiobooksOnce().isNotEmpty() ||
+                database.bookmarkDao().getAllBookmarksOnce().isNotEmpty() ||
+                database.pronunciationRuleDao().getAllRulesOnce().isNotEmpty() ||
+                database.shelfDao().getAllShelvesOnce().isNotEmpty() ||
+                database.folderScopeDao().getAllScopesOnce().isNotEmpty()
         }
     }
 

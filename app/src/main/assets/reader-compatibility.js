@@ -24,6 +24,8 @@
   var DIR_ATTR = 'data-lexi-dir';
   var AXIS_ATTR = 'data-lexi-axis';
   var VERTICAL_STYLE_ID = 'lexi-vertical-style';
+  var VERTICAL_OVERRIDE_ATTR = 'data-lexi-vertical-override';
+  var HORIZONTAL_VERTICAL_STYLE_ID = 'lexi-horiz-for-vertical-style';
   var COMPAT_NODE_LIMIT = 400;
   var COMPAT_CONTAINER_LIMIT = 1000;
   var COMPAT_TOTAL_NODE_LIMIT = 8000;
@@ -89,6 +91,15 @@
     prevHtmlAxisAttr: null,
     axisStampedBody: null,
     prevBodyAxisAttr: null,
+    overrideStampedHtml: null,
+    prevHtmlOverrideAttr: null,
+    overrideStampedBody: null,
+    prevBodyOverrideAttr: null,
+    lastNaturalAxis: 'horizontal-ltr',
+    lastEffectiveAxis: 'horizontal-ltr',
+    lastHorizontalOverrideActive: false,
+    lastIsFixedLayout: false,
+    lastAxisInfoKey: null,
     vertical: {
       active: false,
       axis: 'horizontal-ltr',
@@ -452,12 +463,51 @@
       hasTocToken(node.getAttribute('role'), 'doc-toc');
   }
 
+  function isTocOrBodyTocRoot(node) {
+    if (!node) return false;
+    return isSemanticToc(node) ||
+      !!(node.classList && node.classList.contains('toc') && node.querySelectorAll &&
+         node.querySelectorAll('ol, ul').length && node.querySelectorAll('a[href]').length);
+  }
+
+  function isDenseNumericNav(nav) {
+    if (!nav || !nav.tagName || String(nav.tagName).toUpperCase() !== 'NAV') return false;
+    if (isSemanticToc(nav) || !nav.querySelectorAll) return false;
+    var ancestor = nav.parentElement;
+    while (ancestor) {
+      if (isSemanticToc(ancestor)) return false;
+      ancestor = ancestor.parentElement;
+    }
+    var links = nav.querySelectorAll('a[href]');
+    if (links.length < 12) return false;
+    var numericCount = 0;
+    var numericChars = 0;
+    for (var i = 0; i < links.length; i++) {
+      var label = String(links[i].textContent || '').trim();
+      if (isNumericChipText(label)) {
+        numericCount++;
+        numericChars += label.length;
+      }
+    }
+    if (numericCount / links.length < 0.85) return false;
+    var totalChars = String(nav.textContent || '').replace(/\s+/g, '').length;
+    return totalChars > 0 && numericChars / totalChars >= 0.7;
+  }
+
+  function hasDenseNumericNav(root) {
+    if (!root || !root.querySelectorAll) return false;
+    var navs = root.querySelectorAll('nav');
+    for (var i = 0; i < navs.length; i++) {
+      if (isDenseNumericNav(navs[i])) return true;
+    }
+    return false;
+  }
+
   function flowTocTargets(root) {
-    // Match explicit EPUB semantics or the conventional body.toc with an actual
-    // linked list. No title/filename inference (normal chapter lists are unchanged).
-    if (isSemanticToc(root) ||
-        (root.classList && root.classList.contains('toc') && root.querySelectorAll &&
-         root.querySelectorAll('ol, ul').length && root.querySelectorAll('a[href]').length)) {
+    // Match explicit EPUB semantics, the conventional body.toc with an actual
+    // linked list, or a chapter containing a dense numeric navigation index
+    // (<nav> dominated by numeric chip links). No title/filename inference.
+    if (isTocOrBodyTocRoot(root) || hasDenseNumericNav(root)) {
       return [root];
     }
     if (!root.querySelectorAll) return [];
@@ -582,9 +632,21 @@
       // margins, top/bottom padding, list indentation, or alignment.
       var padLeft = parsePx(cs.paddingLeft);
       var padRight = parsePx(cs.paddingRight);
-      var listInsets = effectiveTocListInsets(el, viewport);
+      var isNumericIndexRoot = (el === root) && !isTocOrBodyTocRoot(el) && hasDenseNumericNav(el);
+      var listInsets = isNumericIndexRoot ? null : effectiveTocListInsets(el, viewport);
       var gapLeft = listInsets ? listInsets.left : rect.left + padLeft + parsePx(cs.borderLeftWidth);
       var gapRight = listInsets ? listInsets.right : viewport - rect.right + padRight + parsePx(cs.borderRightWidth);
+      if (isNumericIndexRoot && el.querySelectorAll) {
+        var indexNavs = el.querySelectorAll('nav');
+        for (var n = 0; n < indexNavs.length; n++) {
+          if (!isDenseNumericNav(indexNavs[n]) || !indexNavs[n].getBoundingClientRect) continue;
+          var nr = indexNavs[n].getBoundingClientRect();
+          if (nr && nr.width > 0 && isFinite(nr.left) && isFinite(nr.right)) {
+            gapLeft = Math.min(gapLeft, nr.left);
+            gapRight = Math.min(gapRight, viewport - nr.right);
+          }
+        }
+      }
       // Preserve a safe existing list inset; only add the missing distance.
       var needLeft = Math.ceil(padLeft + Math.max(0, Math.min(64, left - gapLeft)));
       var needRight = Math.ceil(padRight + Math.max(0, Math.min(64, right - gapRight)));
@@ -1655,6 +1717,137 @@
     }
   }
 
+  function isFixedLayoutDocument(doc) {
+    var d = doc || global.document;
+    if (!d || !d.head) return false;
+    var html = d.documentElement;
+    var body = d.body;
+    if (html && html.getAttribute && (html.getAttribute('data-lexi-fixed-layout') === '1' || html.getAttribute('data-fxl') === '1')) {
+      return true;
+    }
+    if (body && body.getAttribute && (body.getAttribute('data-lexi-fixed-layout') === '1' || body.getAttribute('data-fxl') === '1')) {
+      return true;
+    }
+    var metas = d.head.querySelectorAll ? d.head.querySelectorAll('meta') : [];
+    for (var i = 0; i < metas.length; i++) {
+      var m = metas[i];
+      if (!m || !m.getAttribute) continue;
+      var name = String(m.getAttribute('name') || m.getAttribute('property') || '').trim().toLowerCase();
+      var content = String(m.getAttribute('content') || '').trim().toLowerCase();
+      if (name === 'rendition:layout' && content === 'pre-paginated') return true;
+      if (name === 'viewport' && /(?:^|[,\s])width\s*=\s*\d+/i.test(content) && /(?:^|[,\s])height\s*=\s*\d+/i.test(content)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function restoreVerticalOverrideAttrs() {
+    var html = state.overrideStampedHtml;
+    if (html) {
+      if (state.prevHtmlOverrideAttr === null) {
+        if (html.removeAttribute) html.removeAttribute(VERTICAL_OVERRIDE_ATTR);
+      } else if (html.setAttribute) {
+        html.setAttribute(VERTICAL_OVERRIDE_ATTR, state.prevHtmlOverrideAttr);
+      }
+      state.overrideStampedHtml = null;
+      state.prevHtmlOverrideAttr = null;
+    }
+    var body = state.overrideStampedBody;
+    if (body) {
+      if (state.prevBodyOverrideAttr === null) {
+        if (body.removeAttribute) body.removeAttribute(VERTICAL_OVERRIDE_ATTR);
+      } else if (body.setAttribute) {
+        body.setAttribute(VERTICAL_OVERRIDE_ATTR, state.prevBodyOverrideAttr);
+      }
+      state.overrideStampedBody = null;
+      state.prevBodyOverrideAttr = null;
+    }
+  }
+
+  function syncVerticalOverrideAttrs(doc, active) {
+    restoreVerticalOverrideAttrs();
+    if (!doc || !active) return;
+    var html = doc.documentElement;
+    var body = doc.body;
+    if (html && html.setAttribute) {
+      state.overrideStampedHtml = html;
+      state.prevHtmlOverrideAttr = html.hasAttribute && html.hasAttribute(VERTICAL_OVERRIDE_ATTR) ? html.getAttribute(VERTICAL_OVERRIDE_ATTR) : null;
+      html.setAttribute(VERTICAL_OVERRIDE_ATTR, 'horizontal');
+    }
+    if (body && body.setAttribute) {
+      state.overrideStampedBody = body;
+      state.prevBodyOverrideAttr = body.hasAttribute && body.hasAttribute(VERTICAL_OVERRIDE_ATTR) ? body.getAttribute(VERTICAL_OVERRIDE_ATTR) : null;
+      body.setAttribute(VERTICAL_OVERRIDE_ATTR, 'horizontal');
+    }
+  }
+
+  function ensureHorizontalForVerticalStyle(doc) {
+    var d = doc || global.document;
+    var parent = d && (d.head || d.documentElement);
+    if (!parent) return;
+    var el = d.getElementById ? d.getElementById(HORIZONTAL_VERTICAL_STYLE_ID) : null;
+    if (!el) {
+      el = d.createElement('style');
+      el.id = HORIZONTAL_VERTICAL_STYLE_ID;
+    }
+    var css =
+      'html[' + VERTICAL_OVERRIDE_ATTR + '="horizontal"],' +
+      'body[' + VERTICAL_OVERRIDE_ATTR + '="horizontal"],' +
+      'body[' + VERTICAL_OVERRIDE_ATTR + '="horizontal"] :not(rt):not(rp):not(svg):not(svg *){' +
+        'writing-mode:horizontal-tb!important;-webkit-writing-mode:horizontal-tb!important;}';
+    if (el.textContent !== css) el.textContent = css;
+    if (el.parentNode !== parent || parent.lastChild !== el) parent.appendChild(el);
+  }
+
+  function removeHorizontalForVerticalStyle(doc) {
+    var d = doc || global.document;
+    var el = d && d.getElementById ? d.getElementById(HORIZONTAL_VERTICAL_STYLE_ID) : null;
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function detectNaturalDocumentAxis(doc) {
+    var d = doc || global.document;
+    var overrideEl = d && d.getElementById ? d.getElementById(HORIZONTAL_VERTICAL_STYLE_ID) : null;
+    var hadOverride = !!(overrideEl && overrideEl.parentNode);
+    var prevParent = hadOverride ? overrideEl.parentNode : null;
+    var prevNext = hadOverride ? overrideEl.nextSibling : null;
+    var html = d && d.documentElement;
+    var body = d && d.body;
+    var hadHtmlAttr = !!(html && html.hasAttribute && html.hasAttribute(VERTICAL_OVERRIDE_ATTR));
+    var prevHtmlVal = hadHtmlAttr ? html.getAttribute(VERTICAL_OVERRIDE_ATTR) : null;
+    var hadBodyAttr = !!(body && body.hasAttribute && body.hasAttribute(VERTICAL_OVERRIDE_ATTR));
+    var prevBodyVal = hadBodyAttr ? body.getAttribute(VERTICAL_OVERRIDE_ATTR) : null;
+    if (hadHtmlAttr && html.removeAttribute) html.removeAttribute(VERTICAL_OVERRIDE_ATTR);
+    if (hadBodyAttr && body.removeAttribute) body.removeAttribute(VERTICAL_OVERRIDE_ATTR);
+    if (hadOverride && prevParent && prevParent.removeChild) {
+      try { prevParent.removeChild(overrideEl); } catch (e) {}
+    }
+    var naturalInfo = detectDocumentAxis(d);
+    if (hadHtmlAttr && html.setAttribute) html.setAttribute(VERTICAL_OVERRIDE_ATTR, prevHtmlVal);
+    if (hadBodyAttr && body.setAttribute) body.setAttribute(VERTICAL_OVERRIDE_ATTR, prevBodyVal);
+    if (hadOverride && prevParent) {
+      try {
+        if (typeof prevParent.insertBefore === 'function') prevParent.insertBefore(overrideEl, prevNext || null);
+        else if (typeof prevParent.appendChild === 'function') prevParent.appendChild(overrideEl);
+      } catch (e) {}
+    }
+    return naturalInfo;
+  }
+
+  function emitChapterAxisInfo(naturalAxis, effectiveAxis, overrideActive, isFixedLayout) {
+    var token = docToken();
+    var key = [token, naturalAxis, effectiveAxis, !!overrideActive, !!isFixedLayout].join(':');
+    if (state.lastAxisInfoKey === key) return;
+    state.lastAxisInfoKey = key;
+    var b = global.LexiBridge;
+    if (b && typeof b.onChapterAxisInfo === 'function') {
+      try {
+        b.onChapterAxisInfo(naturalAxis, effectiveAxis, !!overrideActive, !!isFixedLayout, token);
+      } catch (e) {}
+    }
+  }
+
   function verticalScrollElement() {
     var doc = global.document;
     if (!doc) return null;
@@ -2091,6 +2284,13 @@
     restorePagedFragmentation();
     restoreDirAttribute();
     verticalDeactivate();
+    removeHorizontalForVerticalStyle(global.document);
+    restoreVerticalOverrideAttrs();
+    state.lastNaturalAxis = 'horizontal-ltr';
+    state.lastEffectiveAxis = 'horizontal-ltr';
+    state.lastHorizontalOverrideActive = false;
+    state.lastIsFixedLayout = false;
+    state.lastAxisInfoKey = null;
   }
 
   function apply(config) {
@@ -2102,8 +2302,36 @@
 
     ensureCompatStyle(doc);
     installScrollGestureGuard();
-    var axisInfo = detectDocumentAxis(doc);
+    var naturalInfo = detectNaturalDocumentAxis(doc);
+    var isFixed = isFixedLayoutDocument(doc);
+    var wantsHorizontalForVertical = cfg.horizontalForVerticalChapters === true;
+    var applyHorizontalOverride = !!(naturalInfo.isVertical && !isFixed && wantsHorizontalForVertical);
+
+    if (applyHorizontalOverride) {
+      syncVerticalOverrideAttrs(doc, true);
+      ensureHorizontalForVerticalStyle(doc);
+      if (state.vertical.active) verticalDeactivate();
+    } else {
+      removeHorizontalForVerticalStyle(doc);
+      restoreVerticalOverrideAttrs();
+    }
+
+    var axisInfo = applyHorizontalOverride
+      ? {
+          axis: naturalInfo.direction === 'rtl' ? 'horizontal-rtl' : 'horizontal-ltr',
+          writingMode: 'horizontal-tb',
+          direction: naturalInfo.direction,
+          isRtl: naturalInfo.direction === 'rtl',
+          isVertical: false
+        }
+      : naturalInfo;
+
+    state.lastNaturalAxis = naturalInfo.axis;
+    state.lastEffectiveAxis = axisInfo.axis;
+    state.lastHorizontalOverrideActive = applyHorizontalOverride;
+    state.lastIsFixedLayout = isFixed;
     syncBodyDirAttribute(doc, axisInfo);
+    emitChapterAxisInfo(naturalInfo.axis, axisInfo.axis, applyHorizontalOverride, isFixed);
 
     // Re-evaluate after theme/settings updates; never retain Flow edits in Paged or vertical.
     restoreBucket(state.edits.tocGutter);
@@ -2154,7 +2382,10 @@
       oversizedRows: state.lastStats.oversizedRows,
       unresolved: state.lastStats.unresolved,
       verticalActive: !!state.vertical.active,
-      axis: state.vertical.active ? state.vertical.axis : detectDocumentAxis(global.document).axis
+      axis: state.vertical.active ? state.vertical.axis : state.lastEffectiveAxis,
+      naturalAxis: state.lastNaturalAxis,
+      horizontalOverrideActive: !!state.lastHorizontalOverrideActive,
+      isFixedLayout: !!state.lastIsFixedLayout
     };
   }
 
@@ -2198,8 +2429,13 @@
       pickReadableColor: pickReadableColor,
       pickReadableLinkColor: pickReadableLinkColor,
       isNumericChipText: isNumericChipText,
+      isDenseNumericNav: isDenseNumericNav,
+      hasDenseNumericNav: hasDenseNumericNav,
+      flowTocTargets: flowTocTargets,
       shouldFragmentBlock: shouldFragmentBlock,
       detectDocumentAxis: detectDocumentAxis,
+      detectNaturalDocumentAxis: detectNaturalDocumentAxis,
+      isFixedLayoutDocument: isFixedLayoutDocument,
       computeHorizontalStripMetrics: computeHorizontalStripMetrics,
       pageContentOrigin: pageContentOrigin,
       pageTranslateX: pageTranslateX,

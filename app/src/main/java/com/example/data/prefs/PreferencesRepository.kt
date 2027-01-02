@@ -85,7 +85,8 @@ data class ReaderSettings(
     val themeDecor: ReaderThemeDecor = ReaderThemeDecor(),
     val focus: ReaderFocusOptions = ReaderFocusOptions(),
     val gestures: ReaderGestureOptions = ReaderGestureOptions(),
-    val publisherFonts: ReaderPublisherFonts = ReaderPublisherFonts()
+    val publisherFonts: ReaderPublisherFonts = ReaderPublisherFonts(),
+    val horizontalForVerticalChapters: Boolean = true
 )
 
 data class TtsSettings(
@@ -143,6 +144,7 @@ class PreferencesRepository(private val context: Context) {
         val READER_TEXT_ALIGN = stringPreferencesKey("reader_text_align")
         val READER_BRIGHTNESS = floatPreferencesKey("reader_brightness")
         val READER_MODE = stringPreferencesKey("reader_reading_mode")
+        val READER_HORIZONTAL_VERTICAL_CHAPTERS = booleanPreferencesKey("reader_horizontal_vertical_chapters")
         val READER_CUSTOM_CSS = stringPreferencesKey("reader_custom_css")
         val VOLUME_KEYS_TURN_PAGES = booleanPreferencesKey("volume_keys_turn_pages")
         val SHOW_LIBRARY_FOLDERS = booleanPreferencesKey("show_library_folders")
@@ -170,6 +172,8 @@ class PreferencesRepository(private val context: Context) {
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val APP_COLOR_THEME = stringPreferencesKey("app_color_theme")
         val APP_UI_DENSITY = stringPreferencesKey("app_ui_density")
+        val APP_MOTION_MODE = stringPreferencesKey("app_motion_mode")
+        val APP_TOUCH_VIBRATION = booleanPreferencesKey("app_touch_vibration")
         val LIBRARY_GRID_COLUMNS = intPreferencesKey("library_grid_columns")
         val SAVED_EXPORT_FOLDERS = stringPreferencesKey("saved_export_folders_json")
         val PASTE_SCRATCHPAD_TEXT = stringPreferencesKey("paste_scratchpad_text")
@@ -185,6 +189,13 @@ class PreferencesRepository(private val context: Context) {
         val AUDIOBOOK_FORWARD_SEC = intPreferencesKey("audiobook_forward_sec")
 
         val CHAPTER_INDEX_VERSION = intPreferencesKey("chapter_index_version")
+
+        val ONBOARDING_COMPLETED_VERSION = intPreferencesKey("onboarding_completed_version")
+        val ONBOARDING_CURRENT_STEP = stringPreferencesKey("onboarding_current_step")
+        val ONBOARDING_IN_PROGRESS = booleanPreferencesKey("onboarding_in_progress")
+        val AUTO_BACKUP_STATE = stringPreferencesKey("auto_backup_state_json")
+        val FEATURE_TOUR_STATE = stringPreferencesKey("feature_tour_state_json")
+        val REMEMBERED_EXPORT_OPTIONS = stringPreferencesKey("remembered_export_options_json")
     }
 
     private fun decodeReaderSettings(prefs: Preferences): ReaderSettings {
@@ -249,7 +260,8 @@ class PreferencesRepository(private val context: Context) {
             typography = ReaderTypographySettings.decode(prefs[Keys.READER_TYPOGRAPHY]),
             themeDecor = ReaderThemeDecor.decode(prefs[Keys.READER_THEME_DECOR]),
             focus = ReaderFocusOptions.decode(prefs[Keys.READER_FOCUS]),
-            gestures = ReaderGestureOptions.decode(prefs[Keys.READER_GESTURES])
+            gestures = ReaderGestureOptions.decode(prefs[Keys.READER_GESTURES]),
+            horizontalForVerticalChapters = prefs[Keys.READER_HORIZONTAL_VERTICAL_CHAPTERS] ?: true
         )
     }
 
@@ -424,6 +436,22 @@ class PreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.APP_UI_DENSITY] = density.name }
     }
 
+    val appMotionMode: Flow<AppMotionMode> = context.dataStore.data.map {
+        AppMotionMode.fromStored(it[Keys.APP_MOTION_MODE])
+    }.distinctUntilChanged()
+
+    suspend fun setAppMotionMode(mode: AppMotionMode) {
+        context.dataStore.edit { it[Keys.APP_MOTION_MODE] = mode.name }
+    }
+
+    val touchVibrationEnabled: Flow<Boolean> = context.dataStore.data.map {
+        it[Keys.APP_TOUCH_VIBRATION] ?: true
+    }.distinctUntilChanged()
+
+    suspend fun setTouchVibrationEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.APP_TOUCH_VIBRATION] = enabled }
+    }
+
     val isGridView: Flow<Boolean> = context.dataStore.data.map { it[Keys.LIBRARY_GRID_VIEW] ?: true }
     val libraryGridColumns: Flow<Int> = context.dataStore.data.map { (it[Keys.LIBRARY_GRID_COLUMNS] ?: 3).coerceIn(2, 5) }
 
@@ -492,6 +520,7 @@ class PreferencesRepository(private val context: Context) {
         prefs[Keys.READER_THEME_DECOR] = updated.themeDecor.encode()
         prefs[Keys.READER_FOCUS] = updated.focus.encode()
         prefs[Keys.READER_GESTURES] = updated.gestures.encode()
+        prefs[Keys.READER_HORIZONTAL_VERTICAL_CHAPTERS] = updated.horizontalForVerticalChapters
     }
 
     suspend fun updateTtsSettings(transform: (TtsSettings) -> TtsSettings) {
@@ -588,6 +617,12 @@ class PreferencesRepository(private val context: Context) {
                 )
             }
             prefs[Keys.SAVED_EXPORT_FOLDERS] = jsonArray.toString()
+            val curExport = RememberedExportOptions.decode(prefs[Keys.REMEMBERED_EXPORT_OPTIONS])
+            prefs[Keys.REMEMBERED_EXPORT_OPTIONS] = curExport.copy(
+                audioPreferredFolderUri = uri,
+                audioPreferredFolderName = displayName,
+                audioFolderClearedByReset = false
+            ).sanitized().encode()
         }
     }
 
@@ -606,6 +641,280 @@ class PreferencesRepository(private val context: Context) {
                 )
             }
             prefs[Keys.SAVED_EXPORT_FOLDERS] = jsonArray.toString()
+            val curExport = RememberedExportOptions.decode(prefs[Keys.REMEMBERED_EXPORT_OPTIONS])
+            if (curExport.audioPreferredFolderUri == uri) {
+                prefs[Keys.REMEMBERED_EXPORT_OPTIONS] = curExport.copy(
+                    audioPreferredFolderUri = "",
+                    audioPreferredFolderName = ""
+                ).sanitized().encode()
+            }
+        }
+    }
+
+    val onboardingState: Flow<OnboardingState> = context.dataStore.data.map { prefs ->
+        OnboardingState(
+            completedVersion = prefs[Keys.ONBOARDING_COMPLETED_VERSION] ?: 0,
+            currentStep = OnboardingStep.fromStored(prefs[Keys.ONBOARDING_CURRENT_STEP]),
+            inProgress = prefs[Keys.ONBOARDING_IN_PROGRESS] ?: false
+        )
+    }.distinctUntilChanged()
+
+    suspend fun getOnboardingStateOnce(): OnboardingState = onboardingState.first()
+
+    suspend fun saveOnboardingProgress(step: OnboardingStep) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ONBOARDING_CURRENT_STEP] = step.name
+            prefs[Keys.ONBOARDING_IN_PROGRESS] = true
+        }
+    }
+
+    suspend fun completeOnboarding(version: Int = ONBOARDING_SCHEMA_VERSION) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ONBOARDING_COMPLETED_VERSION] = version
+            prefs[Keys.ONBOARDING_CURRENT_STEP] = OnboardingStep.DONE.name
+            prefs[Keys.ONBOARDING_IN_PROGRESS] = false
+        }
+    }
+
+    /**
+     * True if this install already contains persisted user configuration from before onboarding existed.
+     * Excludes startup-written internal migration flags such as [Keys.CHAPTER_INDEX_VERSION], which
+     * [com.example.epub.ChapterIndexMigrator] advances even on an empty fresh install.
+     */
+    suspend fun hasExistingUserPreferenceSignals(): Boolean {
+        val prefs = context.dataStore.data.first()
+        return prefs[Keys.SAVED_EXPORT_FOLDERS]?.isNotBlank() == true ||
+            prefs[Keys.READER_MODE] != null ||
+            prefs[Keys.APP_THEME_MODE] != null ||
+            prefs[Keys.TTS_ENGINE]?.isNotBlank() == true ||
+            prefs[Keys.TTS_VOICE]?.isNotBlank() == true
+    }
+
+    internal suspend fun clearAllForTest() {
+        context.dataStore.edit { it.clear() }
+    }
+
+    val featureTourState: Flow<FeatureTourState> = context.dataStore.data.map { prefs ->
+        FeatureTourState.decode(prefs[Keys.FEATURE_TOUR_STATE])
+    }.distinctUntilChanged()
+
+    suspend fun getFeatureTourStateOnce(): FeatureTourState = featureTourState.first()
+
+    suspend fun markFeatureTourCompleted(
+        id: FeatureTourId,
+        version: Int = FEATURE_TOUR_SCHEMA_VERSION
+    ): FeatureTourState {
+        var result = FeatureTourState()
+        context.dataStore.edit { prefs ->
+            val current = FeatureTourState.decode(prefs[Keys.FEATURE_TOUR_STATE])
+            result = current.markCompleted(id, version)
+            prefs[Keys.FEATURE_TOUR_STATE] = result.encode()
+        }
+        return result
+    }
+
+    suspend fun resetFeatureTour(id: FeatureTourId): FeatureTourState {
+        var result = FeatureTourState()
+        context.dataStore.edit { prefs ->
+            val current = FeatureTourState.decode(prefs[Keys.FEATURE_TOUR_STATE])
+            result = current.reset(id)
+            prefs[Keys.FEATURE_TOUR_STATE] = result.encode()
+        }
+        return result
+    }
+
+    suspend fun resetAllFeatureTours(): FeatureTourState {
+        val result = FeatureTourState()
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FEATURE_TOUR_STATE] = result.encode()
+        }
+        return result
+    }
+
+    val autoBackupState: Flow<AutoBackupState> = context.dataStore.data.map { prefs ->
+        AutoBackupState.decode(prefs[Keys.AUTO_BACKUP_STATE])
+    }.distinctUntilChanged()
+
+    suspend fun getAutoBackupStateOnce(): AutoBackupState = autoBackupState.first()
+
+    suspend fun updateAutoBackupState(transform: (AutoBackupState) -> AutoBackupState): AutoBackupState {
+        var result = AutoBackupState()
+        context.dataStore.edit { prefs ->
+            val current = AutoBackupState.decode(prefs[Keys.AUTO_BACKUP_STATE])
+            result = transform(current)
+            prefs[Keys.AUTO_BACKUP_STATE] = result.encode()
+        }
+        return result
+    }
+
+    val rememberedExportOptions: Flow<RememberedExportOptions> = context.dataStore.data.map { prefs ->
+        RememberedExportOptions.decode(prefs[Keys.REMEMBERED_EXPORT_OPTIONS])
+    }.distinctUntilChanged()
+
+    suspend fun getRememberedExportOptionsOnce(): RememberedExportOptions = rememberedExportOptions.first()
+
+    suspend fun updateRememberedExportOptions(
+        transform: (RememberedExportOptions) -> RememberedExportOptions
+    ): RememberedExportOptions {
+        var result = RememberedExportOptions()
+        context.dataStore.edit { prefs ->
+            val current = RememberedExportOptions.decode(prefs[Keys.REMEMBERED_EXPORT_OPTIONS])
+            result = transform(current).sanitized()
+            prefs[Keys.REMEMBERED_EXPORT_OPTIONS] = result.encode()
+        }
+        return result
+    }
+
+    suspend fun clearRevokedAudioPreferredFolder(revokedUri: String) {
+        if (revokedUri.isBlank()) return
+        updateRememberedExportOptions { cur ->
+            if (cur.audioPreferredFolderUri == revokedUri) {
+                cur.copy(audioPreferredFolderUri = "", audioPreferredFolderName = "")
+            } else {
+                cur
+            }
+        }
+    }
+
+    suspend fun resetAudioExportOptions(): RememberedExportOptions =
+        updateRememberedExportOptions { cur ->
+            val defaults = RememberedExportOptions()
+            cur.copy(
+                audioIncludeBookCover = defaults.audioIncludeBookCover,
+                audioNarrator = defaults.audioNarrator,
+                audioGenre = defaults.audioGenre,
+                audioPreferredFolderUri = "",
+                audioPreferredFolderName = "",
+                audioFolderClearedByReset = true
+            )
+        }
+
+    suspend fun resetEpubExportOptions(): RememberedExportOptions =
+        updateRememberedExportOptions { cur ->
+            val defaults = RememberedExportOptions()
+            cur.copy(
+                epubApplyRules = defaults.epubApplyRules,
+                epubCheckMode = defaults.epubCheckMode,
+                epubShowMoreDetails = defaults.epubShowMoreDetails
+            )
+        }
+
+    suspend fun resetAllExportOptions(): RememberedExportOptions =
+        updateRememberedExportOptions { cur ->
+            RememberedExportOptions(
+                audioFolderClearedByReset = true
+            ).also { _ -> cur }
+        }
+
+    /** Exports non-secret, portable app-level preferences for full JSON backups. */
+    suspend fun exportPortableAppPreferencesJson(): JSONObject {
+        val prefs = context.dataStore.data.first()
+        return JSONObject().apply {
+            put("appThemeMode", AppThemeMode.fromStored(prefs[Keys.APP_THEME_MODE]).name)
+            put("appColorTheme", AppColorTheme.fromStored(prefs[Keys.APP_COLOR_THEME]).name)
+            put("appUiDensity", AppUiDensity.fromStored(prefs[Keys.APP_UI_DENSITY]).name)
+            put("appMotionMode", AppMotionMode.fromStored(prefs[Keys.APP_MOTION_MODE]).name)
+            put("appTouchVibration", prefs[Keys.APP_TOUCH_VIBRATION] ?: true)
+            put("isGridView", prefs[Keys.LIBRARY_GRID_VIEW] ?: true)
+            put("libraryGridColumns", (prefs[Keys.LIBRARY_GRID_COLUMNS] ?: 3).coerceIn(2, 5))
+            put("showLibraryFolders", prefs[Keys.SHOW_LIBRARY_FOLDERS] ?: true)
+            put("audiobookRewindSec", (prefs[Keys.AUDIOBOOK_REWIND_SEC] ?: 10).coerceIn(1, 300))
+            put("audiobookForwardSec", (prefs[Keys.AUDIOBOOK_FORWARD_SEC] ?: 30).coerceIn(1, 300))
+            put("ttsShowBookCoverInNotification", prefs[Keys.TTS_SHOW_BOOK_COVER_IN_NOTIFICATION] ?: true)
+            put("tts", JSONObject().apply {
+                put("enginePackage", prefs[Keys.TTS_ENGINE] ?: "")
+                put("voiceName", prefs[Keys.TTS_VOICE] ?: "")
+                put("localeTag", prefs[Keys.TTS_LOCALE] ?: "")
+                put("speechRate", (prefs[Keys.TTS_RATE] ?: 1.0f).toDouble())
+                put("pitch", (prefs[Keys.TTS_PITCH] ?: 1.0f).toDouble())
+                put("multiVoiceEnabled", prefs[Keys.TTS_MULTI_VOICE_ENABLED] ?: false)
+                val disabled = JSONArray()
+                (prefs[Keys.TTS_DISABLED_ENGINES] ?: emptySet()).sorted().forEach { disabled.put(it) }
+                put("disabledEngines", disabled)
+            })
+            put("floatingOverlay", JSONObject().apply {
+                put("masterEnabled", prefs[Keys.OVERLAY_MASTER_ENABLED] ?: true)
+                put("appearanceMode", prefs[Keys.OVERLAY_APPEARANCE_MODE] ?: FloatingAppearanceMode.DEFAULT_THEME.name)
+                put("backgroundColorArgb", prefs[Keys.OVERLAY_BG_ARGB] ?: 0xE61E1E24.toInt())
+                put("borderColorArgb", prefs[Keys.OVERLAY_BORDER_ARGB] ?: 0x33FFFFFF.toInt())
+                put("borderWidthDp", (prefs[Keys.OVERLAY_BORDER_WIDTH_DP] ?: 1).coerceIn(0, 2))
+            })
+            put(
+                "exportDefaults",
+                RememberedExportOptions.decode(prefs[Keys.REMEMBERED_EXPORT_OPTIONS]).encodePortableJson()
+            )
+        }
+    }
+
+    /** Restores portable app-level preferences without copying credentials or OS grants. */
+    suspend fun restorePortableAppPreferencesJson(raw: JSONObject) {
+        context.dataStore.edit { prefs ->
+            raw.optString("appThemeMode").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.APP_THEME_MODE] = AppThemeMode.fromStored(it).name
+            }
+            raw.optString("appColorTheme").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.APP_COLOR_THEME] = AppColorTheme.fromStored(it).name
+            }
+            raw.optString("appUiDensity").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.APP_UI_DENSITY] = AppUiDensity.fromStored(it).name
+            }
+            raw.optString("appMotionMode").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.APP_MOTION_MODE] = AppMotionMode.fromStored(it).name
+            }
+            if (raw.has("appTouchVibration")) {
+                prefs[Keys.APP_TOUCH_VIBRATION] = raw.optBoolean("appTouchVibration", true)
+            }
+            if (raw.has("isGridView")) prefs[Keys.LIBRARY_GRID_VIEW] = raw.optBoolean("isGridView", true)
+            if (raw.has("libraryGridColumns")) {
+                prefs[Keys.LIBRARY_GRID_COLUMNS] = raw.optInt("libraryGridColumns", 3).coerceIn(2, 5)
+            }
+            if (raw.has("showLibraryFolders")) {
+                prefs[Keys.SHOW_LIBRARY_FOLDERS] = raw.optBoolean("showLibraryFolders", true)
+            }
+            if (raw.has("audiobookRewindSec")) {
+                prefs[Keys.AUDIOBOOK_REWIND_SEC] = raw.optInt("audiobookRewindSec", 10).coerceIn(1, 300)
+            }
+            if (raw.has("audiobookForwardSec")) {
+                prefs[Keys.AUDIOBOOK_FORWARD_SEC] = raw.optInt("audiobookForwardSec", 30).coerceIn(1, 300)
+            }
+            if (raw.has("ttsShowBookCoverInNotification")) {
+                prefs[Keys.TTS_SHOW_BOOK_COVER_IN_NOTIFICATION] = raw.optBoolean("ttsShowBookCoverInNotification", true)
+            }
+            raw.optJSONObject("tts")?.let { tts ->
+                prefs[Keys.TTS_ENGINE] = tts.optString("enginePackage", "")
+                prefs[Keys.TTS_VOICE] = tts.optString("voiceName", "")
+                prefs[Keys.TTS_LOCALE] = tts.optString("localeTag", "")
+                val rate = tts.optDouble("speechRate", 1.0).toFloat()
+                if (rate.isFinite()) prefs[Keys.TTS_RATE] = rate.coerceIn(0.3f, 4.0f)
+                val pitch = tts.optDouble("pitch", 1.0).toFloat()
+                if (pitch.isFinite()) prefs[Keys.TTS_PITCH] = pitch.coerceIn(0.3f, 2.5f)
+                prefs[Keys.TTS_MULTI_VOICE_ENABLED] = tts.optBoolean("multiVoiceEnabled", false)
+                val disabledSet = linkedSetOf<String>()
+                tts.optJSONArray("disabledEngines")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val pkg = arr.optString(i)
+                        if (pkg.isNotBlank()) disabledSet.add(pkg)
+                    }
+                }
+                prefs[Keys.TTS_DISABLED_ENGINES] = disabledSet
+            }
+            raw.optJSONObject("floatingOverlay")?.let { ov ->
+                prefs[Keys.OVERLAY_MASTER_ENABLED] = ov.optBoolean("masterEnabled", true)
+                val mode = runCatching {
+                    FloatingAppearanceMode.valueOf(ov.optString("appearanceMode", FloatingAppearanceMode.DEFAULT_THEME.name))
+                }.getOrDefault(FloatingAppearanceMode.DEFAULT_THEME)
+                prefs[Keys.OVERLAY_APPEARANCE_MODE] = mode.name
+                if (ov.has("backgroundColorArgb")) prefs[Keys.OVERLAY_BG_ARGB] = ov.optInt("backgroundColorArgb")
+                if (ov.has("borderColorArgb")) prefs[Keys.OVERLAY_BORDER_ARGB] = ov.optInt("borderColorArgb")
+                if (ov.has("borderWidthDp")) prefs[Keys.OVERLAY_BORDER_WIDTH_DP] = ov.optInt("borderWidthDp", 1).coerceIn(0, 2)
+            }
+            raw.optJSONObject("exportDefaults")?.let { exp ->
+                val currentLocal = RememberedExportOptions.decode(prefs[Keys.REMEMBERED_EXPORT_OPTIONS])
+                prefs[Keys.REMEMBERED_EXPORT_OPTIONS] = RememberedExportOptions.decodePortableJson(
+                    raw = exp,
+                    preserveLocal = currentLocal
+                ).encode()
+            }
         }
     }
 
